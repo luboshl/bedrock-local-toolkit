@@ -9,7 +9,7 @@ internal sealed class ToolkitSettings
     internal static string FilePath { get; } = Path.Combine(AppContext.BaseDirectory, "bedrock-toolkit.ini");
     internal const string ShortcutHelp =
         "Use A–Z, 0–9, F1–F24, Space, Tab, Insert, Home, End, PageUp, PageDown, Delete or Backspace. " +
-        "Each binding must be unique. K also opens Client Menu when no other shortcut uses it.";
+        "Each binding must be unique. K is reserved for Client Menu.";
 
     private const string Zoom = "Zoom";
     private const string Shortcuts = "Shortcuts";
@@ -27,7 +27,6 @@ internal sealed class ToolkitSettings
         AddShortcut("Nametag", "Nametag", "F7");
         AddShortcut("Always day", "AlwaysDay", "F6");
         AddShortcut("Full Bright", "FullBright", "F8");
-        AddShortcut("Client Menu (alternate)", "StatusIndicator", "F9");
         AddShortcut("Safe detach", "SafeDetach", "F10");
 
         var fov = NumberInRange(1, 120);
@@ -88,6 +87,9 @@ internal sealed class ToolkitSettings
         foreach (var group in duplicates)
             foreach (var field in group)
                 field.Error = $"{group.Key} is also used by {string.Join(", ", group.Where(other => other != field).Select(other => other.Label))}.";
+
+        foreach (var field in ShortcutsFields.Where(field => field.Normalized == "K"))
+            field.Error = "K is reserved for Client Menu. Choose another key.";
 
         return fields.All(field => field.Error.Length == 0);
     }

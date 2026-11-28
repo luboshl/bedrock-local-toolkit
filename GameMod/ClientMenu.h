@@ -1,0 +1,87 @@
+#pragma once
+
+#include <algorithm>
+#include <vector>
+
+namespace clientmenu
+{
+    enum class Page { Home, General, Zoom, Nametag, Fps };
+    enum Control {
+        Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,
+        ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition, MenuSensitivity,
+        MenuScaling, MenuSmoothing, MenuSmoothingStrength, MenuNametagHud, MenuFpsSize,
+        OpenKey, CloseKeys
+    };
+
+    inline const std::vector<Control>& Controls(Page page)
+    {
+        static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings};
+        static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition,
+            MenuSensitivity, MenuScaling, MenuSmoothing, MenuSmoothingStrength};
+        static const std::vector<Control> nametag{Avatar, MenuNametagHud};
+        static const std::vector<Control> fps{Avatar, MenuFpsSize};
+        static const std::vector<Control> general{Avatar, OpenKey, CloseKeys};
+        switch (page)
+        {
+        case Page::Home: return home;
+        case Page::Zoom: return zoom;
+        case Page::Nametag: return nametag;
+        case Page::Fps: return fps;
+        default: return general;
+        }
+    }
+
+    struct Navigation
+    {
+        Page page = Page::Home;
+        int index = 1;
+        Control Selected() const { return Controls(page)[index]; }
+
+        void Show(Page next)
+        {
+            page = next;
+            index = next == Page::General ? 0 : 1;
+        }
+
+        bool OpenSettings()
+        {
+            switch (Selected())
+            {
+            case MenuZoom: Show(Page::Zoom); return true;
+            case MenuNametag: Show(Page::Nametag); return true;
+            case MenuFps: Show(Page::Fps); return true;
+            case Settings: Show(Page::General); return true;
+            default: return false;
+            }
+        }
+
+        void Move(int horizontal, int vertical)
+        {
+            if (page == Page::General) return;
+            const int last = static_cast<int>(Controls(page).size()) - 1;
+            if (page == Page::Home && vertical)
+            {
+                if (index == 0) index = vertical > 0 ? 1 : 4;
+                else if (vertical > 0) index = index <= 3 ? index + 3 : 0;
+                else index = index > 3 ? index - 3 : 0;
+            }
+            else
+            {
+                const int delta = horizontal + vertical;
+                index = (index + delta + last + 1) % (last + 1);
+            }
+        }
+    };
+
+    inline const wchar_t* Label(Control control)
+    {
+        static constexpr const wchar_t* labels[] = {
+            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
+            L"Activation key", L"First-person FOV", L"Third-person FOV", L"Animation time (ms)",
+            L"Sensitivity (%)", L"Sensitivity scaling strength", L"Camera smoothing", L"Camera smoothing strength",
+            L"Show when HUD hidden", L"Font size (px)", L"Open key", L"Close keys"
+        };
+        static_assert(sizeof(labels) / sizeof(*labels) == CloseKeys + 1);
+        return labels[control];
+    }
+}

@@ -10,6 +10,7 @@
 #include <iterator>
 #include <string>
 #include "ToolkitIni.h"
+#include "ToolkitFont.h"
 
 namespace fpscounter
 {
@@ -182,36 +183,6 @@ namespace fpscounter
             return DefWindowProcW(window, message, wParam, lParam);
         }
 
-        HFONT CreateCounterFont(HDC dc, int fontSize)
-        {
-            for (const wchar_t* face : {L"Minecraftia", L"Mojangles"})
-            {
-                HFONT font = CreateFontW(-fontSize, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY,
-                    DEFAULT_PITCH, face);
-                if (font == nullptr) continue;
-                HGDIOBJ old = SelectObject(dc, font);
-                wchar_t actual[LF_FACESIZE]{};
-                GetTextFaceW(dc, LF_FACESIZE, actual);
-                SelectObject(dc, old);
-                if (_wcsicmp(actual, face) == 0) return font;
-                DeleteObject(font);
-            }
-            return nullptr;
-        }
-
-        void LoadGameFont()
-        {
-            wchar_t path[MAX_PATH]{};
-            const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
-            if (length == 0 || length >= MAX_PATH) return;
-            const std::wstring gamePath(path, length);
-            const size_t separator = gamePath.find_last_of(L"\\/");
-            if (separator == std::wstring::npos) return;
-            const std::wstring fontPath = gamePath.substr(0, separator + 1) + L"data\\fonts\\Mojangles.ttf";
-            if (AddFontResourceExW(fontPath.c_str(), FR_PRIVATE, nullptr) != 0) fontPath_ = fontPath;
-        }
-
         bool Draw(HWND window, HDC dc, HFONT font, const RECT& client, int value)
         {
             wchar_t text[16]{};
@@ -358,8 +329,8 @@ namespace fpscounter
                     }
                     if (enabled_.load() && font == nullptr)
                     {
-                        if (fontPath_.empty()) LoadGameFont();
-                        font = CreateCounterFont(dc, fontSize);
+                        if (fontPath_.empty()) toolkitfont::LoadGameFont(fontPath_);
+                        font = toolkitfont::Create(dc, fontSize);
                     }
                     const bool fontAvailable = font != nullptr;
                     if (!fontStatusKnown || fontAvailable != fontWasAvailable)

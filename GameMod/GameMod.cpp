@@ -12,6 +12,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <fstream>
+#include <deque>
 #include <iterator>
 #include <sstream>
 #include <intrin.h>
@@ -33,6 +34,8 @@
 #include "DiagnosticWriter.h"
 #include "ToolkitIni.h"
 #include "FpsCounter.h"
+#include "ClientMenuPainter.h"
+#include "ToolkitVersion.h"
 #include "FpsProfile.h"
 #include "CameraRotationProfile.h"
 #include "CameraRotationSmoothing.h"
@@ -131,7 +134,6 @@ namespace
         int nametagKey = VK_F7;
         int alwaysDayKey = VK_F6;
         int fullBrightKey = VK_F8;
-        int indicatorKey = VK_F9;
         int exitKey = VK_F10;
         bool allowUnsupportedGameVersion = false;
     };
@@ -321,8 +323,20 @@ namespace
     volatile LONG g_stopRequested = 0;
     std::atomic<bool> g_menuOpen{false};
     std::atomic<bool> g_zoomEnabled{true};
-    int g_menuSelection = 0;
-    int g_menuKeyPending = 0;
+    using namespace clientmenu;
+    Navigation g_menuNavigation;
+    Painter g_menuPainter;
+    int g_menuHover = -1;
+    int g_menuScroll = -1;
+    int g_menuWheelRemainder = 0;
+
+    bool MenuHostReady()
+    {
+        return g_overlayWindow && g_menuPainter.Ready();
+    }
+    bool g_menuEditing = false;
+    std::wstring g_menuEditValue;
+    std::deque<int> g_menuKeysPending;
     std::array<bool, 256> g_menuKeysDown{};
     std::array<bool, 256> g_menuKeysCaptured{};
     std::wstring g_menuFeedback;
@@ -1258,9 +1272,9 @@ namespace
         }
         if (!readKey(L"Zoom", loaded.zoomKey) || !readKey(L"Nametag", loaded.nametagKey) ||
             !readKey(L"AlwaysDay", loaded.alwaysDayKey) || !readKey(L"FullBright", loaded.fullBrightKey) ||
-            !readKey(L"StatusIndicator", loaded.indicatorKey) || !readKey(L"SafeDetach", loaded.exitKey)) return false;
+            !readKey(L"SafeDetach", loaded.exitKey)) return false;
         const int keys[] = {loaded.zoomKey, loaded.nametagKey, loaded.alwaysDayKey, loaded.fullBrightKey,
-            loaded.indicatorKey, loaded.exitKey};
+            'K', loaded.exitKey};
         for (size_t i = 0; i < std::size(keys); ++i)
             for (size_t j = i + 1; j < std::size(keys); ++j)
                 if (keys[i] == keys[j]) return false;
@@ -3044,28 +3058,23 @@ namespace
 
     bool IsMenuShortcut(DWORD key)
     {
-        return key == static_cast<DWORD>(g_zoomConfig.indicatorKey) ||
-            (key == 'K' && g_zoomConfig.zoomKey != 'K' && g_zoomConfig.nametagKey != 'K' &&
-                g_zoomConfig.alwaysDayKey != 'K' && g_zoomConfig.fullBrightKey != 'K' &&
-                g_zoomConfig.exitKey != 'K');
+        return key == 'K';
     }
 
     bool CaptureMenuKey(const KBDLLHOOKSTRUCT& key, bool down, bool up)
     {
         const DWORD vk = key.vkCode;
+        if (!MenuHostReady() && !g_menuOpen.load()) return false;
         if (vk >= g_menuKeysDown.size() || (!down && !up)) return false;
-        const bool shortcut = IsMenuShortcut(vk);
-        const bool navigation = vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT ||
-            vk == VK_RIGHT || vk == VK_RETURN || vk == VK_ESCAPE;
-        if (!shortcut && !navigation) return false;
+        if (!IsMenuShortcut(vk)) return false;
         bool& captured = g_menuKeysCaptured[vk];
         const bool alreadyDown = std::exchange(g_menuKeysDown[vk], down);
         if (up) return std::exchange(captured, false);
         if (alreadyDown) return captured;
-        if ((key.flags & LLKHF_ALTDOWN) || (!shortcut && !g_menuOpen.load())) return false;
+        if ((key.flags & LLKHF_ALTDOWN) || g_menuOpen.load()) return false;
         const HWND game = g_trackedGameWindow;
         if (!IsGameActive(game) || !screens::AllowsShortcuts()) return false;
-        if (g_menuKeyPending == 0) g_menuKeyPending = shortcut ? 'K' : static_cast<int>(vk);
+        g_menuKeysPending.push_back(static_cast<int>(vk));
         captured = true;
         return true;
     }
@@ -3078,13 +3087,14 @@ namespace
             const bool keyDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             const bool keyUp = message == WM_KEYUP || message == WM_SYSKEYUP;
             if (CaptureMenuKey(*keyboard, keyDown, keyUp)) return 1;
+            if (g_menuOpen.load()) return CallNextHookEx(g_zoomKeyboardHook, code, message, data);
             if (keyboard->vkCode == VK_ESCAPE && keyDown) g_pendingZoomPress = {};
             const bool neededRelease = ShortcutNeedsRelease(static_cast<int>(keyboard->vkCode));
             bool shortcutsAllowed = false;
             if (keyboard->vkCode == static_cast<DWORD>(g_zoomConfig.zoomKey) && keyUp && neededRelease)
                 InterlockedExchange(&g_zoomReleasePassPending, kZoomReleasePassAll);
             for (const int key : {g_zoomConfig.zoomKey, g_zoomConfig.nametagKey, g_zoomConfig.alwaysDayKey,
-                g_zoomConfig.fullBrightKey, g_zoomConfig.indicatorKey, g_zoomConfig.exitKey})
+                g_zoomConfig.fullBrightKey, g_zoomConfig.exitKey})
             {
                 if (keyboard->vkCode == static_cast<DWORD>(key) && (keyDown || keyUp))
                 {
@@ -3445,13 +3455,6 @@ namespace
             OverlayPositionFlags(g_menuOpen.load()));
     }
 
-    enum MenuRow
-    {
-        MenuZoom, MenuFirstFov, MenuThirdFov, MenuTransition, MenuSensitivity, MenuScaling,
-        MenuSmoothing, MenuSmoothingStrength, MenuNametag, MenuNametagHud,
-        MenuDay, MenuBright, MenuFps, MenuFpsSize, MenuRowCount
-    };
-
     struct MenuSetting
     {
         const wchar_t* section;
@@ -3468,6 +3471,7 @@ namespace
     int g_menuFpsSize = fpscounter::kDefaultFontSize;
     bool g_menuFpsReady = false;
     bool g_menuPainted = false;
+    std::wstring g_menuFontPath;
 
     MenuSetting SettingForRow(int row)
     {
@@ -3488,26 +3492,20 @@ namespace
         }
     }
 
-    void UpdateMenuSetting(int row, int direction)
+    void SaveMenuNumber(Control row, double next)
     {
         const MenuSetting setting = SettingForRow(row);
-        if (!setting.key || (setting.step != 0 && direction == 0)) return;
-        const double next = setting.step == 0 ? double(setting.value == 0) :
-            std::clamp(setting.value + direction * setting.step, setting.minimum, setting.maximum);
-        if (next == setting.value) return;
-
-        // The Win32 INI writer does not recognize UTF-8 BOM files.
-        std::wstring decoded;
-        if (!ReadUtf8BomConfig(g_toolkitConfigPath, decoded) || !decoded.empty())
+        if (!setting.key || !std::isfinite(next) || next < setting.minimum || next > setting.maximum ||
+            ((row == MenuTransition || row == MenuFpsSize) && next != std::trunc(next)))
         {
-            g_menuFeedback = L"Cannot save this INI encoding";
+            g_menuFeedback = L"Enter a value within the supported range.";
             return;
         }
+
         wchar_t numeric[32]{};
         swprintf_s(numeric, L"%.6g", next);
         const wchar_t* value = setting.step == 0 ? (next != 0 ? L"true" : L"false") : numeric;
-        if (g_toolkitConfigPath.empty() ||
-            !WritePrivateProfileStringW(setting.section, setting.key, value, g_toolkitConfigPath.c_str()))
+        if (!toolkitini::SaveValue(g_toolkitConfigPath, setting.section, setting.key, value))
         {
             g_menuFeedback = L"Could not save bedrock-toolkit.ini";
             return;
@@ -3529,170 +3527,276 @@ namespace
         case MenuFps: g_menuFpsEnabled = next != 0; break;
         case MenuFpsSize: g_menuFpsSize = static_cast<int>(next); break;
         }
+        g_menuEditing = false;
         LogZoomStatus("client-menu-setting-saved");
         g_menuFeedback = setting.restart ? L"Saved. Restart the toolkit to apply Zoom settings." : L"Setting saved";
+    }
+
+    std::wstring KeyName(int key)
+    {
+        if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return std::wstring(1, wchar_t(key));
+        if (key >= VK_F1 && key <= VK_F24) return L"F" + std::to_wstring(key - VK_F1 + 1);
+        for (const wchar_t* name : {L"SPACE", L"TAB", L"INSERT", L"HOME", L"END", L"PAGEUP", L"PAGEDOWN", L"DELETE", L"BACKSPACE"})
+        {
+            int parsed = 0;
+            if (ParseVirtualKey(name, parsed) && key == parsed) return name;
+        }
+        return {};
+    }
+
+    void EditMenuValue(Control row, int key)
+    {
+        if (row == ActivationKey)
+        {
+            const auto name = KeyName(key);
+            if (name.empty() || key == 'K' || key == g_menuConfig.nametagKey || key == g_menuConfig.alwaysDayKey ||
+                key == g_menuConfig.fullBrightKey || key == g_menuConfig.exitKey)
+            {
+                g_menuFeedback = L"Choose a supported, unused shortcut.";
+                return;
+            }
+            if (!toolkitini::SaveValue(g_toolkitConfigPath, L"Shortcuts", L"Zoom", name.c_str()))
+            {
+                g_menuFeedback = L"Could not save the shortcut.";
+                return;
+            }
+            g_menuConfig.zoomKey = key;
+            g_menuEditing = false;
+            g_menuFeedback = L"Saved. Restart the toolkit to apply Zoom settings.";
+            return;
+        }
+        if (key == VK_RETURN)
+        {
+            wchar_t* end = nullptr;
+            double value = std::wcstod(g_menuEditValue.c_str(), &end);
+            if (end == g_menuEditValue.c_str() || *end)
+                g_menuFeedback = L"Enter a number.";
+            else SaveMenuNumber(row, value);
+        }
+        else if (key == VK_BACK && !g_menuEditValue.empty()) g_menuEditValue.pop_back();
+        else if (g_menuEditValue.size() < 16)
+        {
+            if (key >= '0' && key <= '9') g_menuEditValue += wchar_t(key);
+            else if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) g_menuEditValue += wchar_t('0' + key - VK_NUMPAD0);
+            else if (key == VK_OEM_PERIOD || key == VK_DECIMAL) g_menuEditValue += L'.';
+        }
+    }
+
+    void ActivateMenuControl(Control control)
+    {
+        const MenuSetting setting = SettingForRow(control);
+        switch (control)
+        {
+        case Avatar: g_menuNavigation.Show(Page::Home); break;
+        case Settings: g_menuNavigation.Show(Page::General); break;
+        case MenuZoom:
+            if (g_zoomReadiness == 2) g_zoomEnabled.store(!g_zoomEnabled.load());
+            break;
+        case MenuNametag: LogNametagStatus(nametag::Toggle() ? "menu-toggle" : "menu-toggle-refused"); break;
+        case MenuDay: LogAlwaysDayStatus(alwaysday::Toggle() ? "menu-toggle" : "menu-toggle-refused"); break;
+        case MenuBright: LogFullBrightStatus(fullbright::Toggle() ? "menu-toggle" : "menu-toggle-refused"); break;
+        case MenuFps:
+            if (g_menuFpsReady) SaveMenuNumber(control, !g_menuFpsEnabled);
+            break;
+        case MenuNametagHud: case MenuSmoothing: SaveMenuNumber(control, !setting.value); break;
+        default:
+            if (setting.key || control == ActivationKey)
+            {
+                g_menuEditing = true;
+                g_menuEditValue.clear();
+                g_menuFeedback = control == ActivationKey ? L"Press a new shortcut." : L"Type a value and press Enter.";
+            }
+        }
+    }
+
+    void CloseMenu(bool returnToGame)
+    {
+        if (!g_menuOpen.exchange(false)) return;
+        const bool ownedFocus = GetForegroundWindow() == g_overlayWindow;
+        g_menuEditing = false;
+        g_menuKeysPending.clear();
+        if (returnToGame && ownedFocus && IsWindow(g_trackedGameWindow))
+            SetForegroundWindow(g_trackedGameWindow);
+        ShowWindow(g_overlayWindow, SW_HIDE);
+        LogZoomStatus("client-menu-closed");
     }
 
     void ApplyMenuKey(int key, HWND gameWindow, bool fpsReady)
     {
         if (key == 'K' || key == VK_ESCAPE)
         {
-            const bool open = key != VK_ESCAPE && !g_menuOpen.load();
-            g_menuOpen.store(open);
-            if (open)
-            {
-                g_menuFpsReady = fpsReady;
-                const auto fpsSettings = fpscounter::LoadSettings(g_toolkitConfigPath);
-                g_menuFpsEnabled = fpsSettings.enabled;
-                g_menuFpsSize = fpsSettings.fontSize;
-                g_menuPainted = false;
-                UpdateOverlayBounds(gameWindow);
-                LogZoomStatus("client-menu-opened");
-            }
-            else
-            {
-                ShowWindow(g_overlayWindow, SW_HIDE);
-                LogZoomStatus("client-menu-closed");
-            }
+            const bool open = key == 'K' && !g_menuOpen.load() && MenuHostReady();
+            if (!open) { CloseMenu(true); return; }
+            g_menuOpen.store(true);
+            g_menuScroll = g_menuHover = -1;
+            g_menuWheelRemainder = 0;
+            g_menuEditing = false;
+            g_menuFeedback.clear();
+            g_menuNavigation.Show(Page::Home);
+            g_menuFpsReady = fpsReady;
+            const auto fpsSettings = fpscounter::LoadSettings(g_toolkitConfigPath);
+            g_menuFpsEnabled = fpsSettings.enabled;
+            g_menuFpsSize = fpsSettings.fontSize;
+            g_menuPainted = false;
+            UpdateOverlayBounds(gameWindow);
+            SetForegroundWindow(g_overlayWindow);
+            SetFocus(g_overlayWindow);
+            if (GetForegroundWindow() != g_overlayWindow) { CloseMenu(false); return; }
+            LogZoomStatus("client-menu-opened");
         }
         else if (g_menuOpen.load())
         {
-            if (key == VK_DOWN || key == VK_UP)
-                g_menuSelection = (g_menuSelection + (key == VK_DOWN ? 1 : MenuRowCount - 1)) % MenuRowCount;
-            else if (key == VK_RETURN || key == VK_LEFT || key == VK_RIGHT)
+            g_menuHover = g_menuScroll = -1;
+            auto control = g_menuNavigation.Selected();
+            if (g_menuEditing) EditMenuValue(control, key);
+            else if (key == VK_RETURN) ActivateMenuControl(control);
+            else if (key == VK_APPS) { g_menuNavigation.OpenSettings(); g_menuFeedback.clear(); }
+            else if (key == VK_UP || key == VK_DOWN) g_menuNavigation.Move(0, key == VK_DOWN ? 1 : -1);
+            else if (key == VK_LEFT || key == VK_RIGHT)
             {
-                const bool activate = key == VK_RETURN;
-                switch (g_menuSelection)
-                {
-                case MenuZoom:
-                    if (activate)
-                    {
-                        const bool enabled = !g_zoomEnabled.load();
-                        g_zoomEnabled.store(enabled);
-                        LogZoomStatus(enabled ? "client-menu-zoom-enabled" : "client-menu-zoom-disabled");
-                    }
-                    break;
-                case MenuNametag:
-                    if (activate) LogNametagStatus(nametag::Toggle() ? "menu-toggle" : "menu-toggle-refused");
-                    break;
-                case MenuDay:
-                    if (activate) LogAlwaysDayStatus(alwaysday::Toggle() ? "menu-toggle" : "menu-toggle-refused");
-                    break;
-                case MenuBright:
-                    if (activate) LogFullBrightStatus(fullbright::Toggle() ? "menu-toggle" : "menu-toggle-refused");
-                    break;
-                default:
-                    UpdateMenuSetting(g_menuSelection, activate ? 0 : (key == VK_LEFT ? -1 : 1));
-                    break;
-                }
+                auto setting = SettingForRow(control);
+                if (g_menuNavigation.page == Page::Home || !setting.key) g_menuNavigation.Move(key == VK_RIGHT ? 1 : -1, 0);
+                else if (setting.step) SaveMenuNumber(control, std::clamp(setting.value +
+                    (key == VK_RIGHT ? setting.step : -setting.step), setting.minimum, setting.maximum));
             }
         }
         InvalidateRect(g_overlayWindow, nullptr, FALSE);
     }
 
-    void PaintClientMenu(HDC dc, const RECT& client, UINT dpi)
+    View MenuView()
     {
-        constexpr const wchar_t* labels[] = {
-            L"Zoom", L"   First-person FOV", L"   Third-person FOV", L"   Transition (ms)",
-            L"   Mouse sensitivity (%)", L"   Sensitivity scaling", L"   Camera smoothing",
-            L"   Smoothing strength", L"Nametag", L"   Show with HUD hidden",
-            L"Always day", L"Full Bright", L"FPS counter", L"   Text size (px)"
-        };
-        static_assert(std::size(labels) == MenuRowCount);
-        const auto px = [dpi](int value) { return MulDiv(value, dpi ? static_cast<int>(dpi) : 96, 96); };
-        const int top = px(12), left = px(12), header = px(82), rowHeight = px(23), footer = px(62);
-        const int visible = std::clamp((static_cast<int>(client.bottom) - top - header - footer) / rowHeight,
-            1, static_cast<int>(MenuRowCount));
-        const int first = std::clamp(g_menuSelection - visible + 1, 0, MenuRowCount - visible);
-        RECT panel{left, top, (std::min)(client.right, static_cast<LONG>(px(570))), top + header + visible * rowHeight + footer};
-        SetDCBrushColor(dc, kPanelColor);
-        FillRect(dc, &panel, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-        SetBkMode(dc, TRANSPARENT);
-        const HFONT font = CreateFontW(-px(17), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-        const HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
-        auto text = [&](const wchar_t* value, int y, COLORREF color, UINT flags, int height)
+        View view;
+        view.navigation = g_menuNavigation;
+        view.hover = g_menuHover;
+        view.feedback = view.navigation.page == Page::General ? kToolkitVersion : g_menuFeedback;
+        auto status = [&](Control control, LONG readiness, bool enabled)
         {
-            RECT bounds{left + px(14), y, panel.right - px(14), y + height};
-            SetTextColor(dc, color);
-            DrawTextW(dc, value, -1, &bounds, flags | DT_NOPREFIX);
+            view.enabled[control] = enabled;
+            if (readiness != 2) view.values[control] = L"(unavailable)";
         };
-        const COLORREF white = RGB(235, 241, 249);
-        text(L"Client Menu", top + px(9), white, DT_SINGLELINE, px(24));
-        text(g_overlayMessage, top + px(35), g_overlayTextColor, DT_WORDBREAK, px(43));
-        const auto status = [](LONG state, bool enabled)
+        status(MenuZoom, g_zoomReadiness, g_zoomEnabled.load());
+        status(MenuNametag, nametag::readiness, nametag::enabled != 0);
+        status(MenuDay, alwaysday::readiness, alwaysday::enabled != 0);
+        status(MenuBright, fullbright::readiness, fullbright::enabled != 0);
+        status(MenuFps, g_menuFpsReady ? 2 : 3, g_menuFpsEnabled);
+        for (auto control : Controls(view.navigation.page))
         {
-            if (state != 2) return enabled ? L"On (unavailable)" : L"Off (unavailable)";
-            return enabled ? L"On" : L"Off";
-        };
-        for (int row = first; row < first + visible; ++row)
-        {
-            const int y = top + header + (row - first) * rowHeight;
-            if (row == g_menuSelection)
+            if (view.navigation.page == Page::Home) break;
+            const auto setting = SettingForRow(control);
+            if (setting.key)
             {
-                const RECT highlight{left + px(6), y, panel.right - px(6), y + rowHeight};
-                SetDCBrushColor(dc, RGB(50, 76, 105));
-                FillRect(dc, &highlight, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+                wchar_t numeric[32]{};
+                swprintf_s(numeric, L"%.6g", setting.value);
+                view.values[control] = setting.step ? numeric : setting.value ? L"On" : L"Off";
             }
-            text(labels[row], y + px(2), white, DT_SINGLELINE | DT_END_ELLIPSIS, rowHeight);
-            wchar_t numeric[32]{};
-            const wchar_t* value = numeric;
-            switch (row)
-            {
-            case MenuZoom: value = status(g_zoomReadiness, g_zoomEnabled.load()); break;
-            case MenuNametag: value = status(nametag::readiness, nametag::enabled != 0); break;
-            case MenuDay: value = status(alwaysday::readiness, alwaysday::enabled != 0); break;
-            case MenuBright: value = status(fullbright::readiness, fullbright::enabled != 0); break;
-            case MenuFps: value = status(g_menuFpsReady ? 2 : 3, g_menuFpsEnabled); break;
-            default:
-                const MenuSetting setting = SettingForRow(row);
-                if (setting.step == 0) value = setting.value != 0 ? L"On" : L"Off";
-                else swprintf_s(numeric, L"%.6g", setting.value);
-                break;
-            }
-            text(value, y + px(2), white, DT_SINGLELINE | DT_RIGHT, rowHeight);
         }
-        const int bottom = top + header + visible * rowHeight;
-        text(L"Up / Down: select     Enter: toggle     Left / Right: adjust", bottom + px(5),
-            white, DT_SINGLELINE | DT_END_ELLIPSIS, px(20));
-        text(g_menuFeedback.empty() ? L"Esc: close     Zoom settings apply after restart" : g_menuFeedback.c_str(),
-            bottom + px(27), RGB(170, 201, 229), DT_WORDBREAK, px(35));
-        if (oldFont) SelectObject(dc, oldFont);
-        if (font) DeleteObject(font);
+        view.values[ActivationKey] = KeyName(g_menuConfig.zoomKey);
+        view.values[OpenKey] = L"K";
+        view.values[CloseKeys] = L"Esc / K";
+        if (g_menuEditing) view.values[view.navigation.Selected()] = g_menuEditValue + L"_";
+        return view;
+    }
+
+    void PaintClientMenu(HWND window, const RECT& rect)
+    {
+        const int w = rect.right, h = rect.bottom;
+        if (w <= 0 || h <= 0) return;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* pixels = nullptr;
+        HDC dc = CreateCompatibleDC(nullptr);
+        HBITMAP dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        bool painted = false;
+        if (dc && dib)
+        {
+            auto previous = SelectObject(dc, dib);
+            {
+                Gdiplus::Bitmap canvas(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(pixels));
+                Gdiplus::Graphics graphics(&canvas);
+                // Nonzero alpha outside the panel keeps clicks inside the menu window.
+                graphics.Clear(Gdiplus::Color(1,0,0,0));
+                auto view = MenuView();
+                g_menuPainter.Draw(graphics, Layout(w, h, view.navigation, g_menuScroll), view);
+            }
+            SIZE size{w,h};
+            POINT origin{};
+            BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+            painted = UpdateLayeredWindow(window, nullptr, nullptr, &size, dc, &origin, 0, &blend, ULW_ALPHA) != FALSE;
+            SelectObject(dc, previous);
+        }
+        if (dib) DeleteObject(dib);
+        if (dc) DeleteDC(dc);
+        if (!painted) CloseMenu(true);
+        else if (!g_menuPainted) { g_menuPainted = true; LogZoomStatus("client-menu-painted"); }
     }
 
     LRESULT CALLBACK OverlayWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     {
+        RECT rect{};
         switch (message)
         {
-        case WM_NCHITTEST:
-            return HTTRANSPARENT;
-        case WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE;
-        case WM_ERASEBKGND:
-            return 1;
+        case WM_ACTIVATE:
+            if (LOWORD(wParam) == WA_INACTIVE) CloseMenu(false);
+            return 0;
+        case WM_SETCURSOR:
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
+        case WM_KEYDOWN:
+            if (g_menuOpen.load() && !(lParam & (1UL << 30)))
+                ApplyMenuKey(static_cast<int>(wParam), g_trackedGameWindow, g_menuFpsReady);
+            return 0;
+        case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MOUSEWHEEL:
+            if (g_menuOpen.load() && GetClientRect(window, &rect))
+            {
+                Layout layout(rect.right, rect.bottom, g_menuNavigation, g_menuScroll);
+                if (message == WM_MOUSEWHEEL)
+                {
+                    g_menuWheelRemainder += GET_WHEEL_DELTA_WPARAM(wParam);
+                    int rows = g_menuWheelRemainder / WHEEL_DELTA;
+                    g_menuWheelRemainder %= WHEEL_DELTA;
+                    g_menuScroll = Layout(rect.right, rect.bottom, g_menuNavigation,
+                        (std::max)(0,layout.firstRow - rows)).firstRow;
+                    g_menuHover = -1;
+                }
+                else
+                {
+                    int hit = layout.Hit(short(LOWORD(lParam)), short(HIWORD(lParam)));
+                    if (message == WM_MOUSEMOVE && hit == g_menuHover) return 0;
+                    g_menuHover = hit;
+                    if (message != WM_MOUSEMOVE && hit >= 0)
+                    {
+                        g_menuEditing = false;
+                        g_menuNavigation.index = hit;
+                        auto page = g_menuNavigation.page;
+                        if (message == WM_LBUTTONDOWN) ActivateMenuControl(g_menuNavigation.Selected());
+                        else if (g_menuNavigation.Selected() != Settings) g_menuNavigation.OpenSettings();
+                        if (page != g_menuNavigation.page)
+                        {
+                            g_menuScroll = g_menuHover = -1;
+                            g_menuWheelRemainder = 0;
+                            g_menuFeedback.clear();
+                        }
+                    }
+                }
+                InvalidateRect(window, nullptr, FALSE);
+            }
+            return 0;
+        case WM_ERASEBKGND: return 1;
         case WM_PAINT:
         {
             PAINTSTRUCT paint{};
-            HDC dc = BeginPaint(window, &paint);
-            RECT clientRect{};
-            GetClientRect(window, &clientRect);
-            FillRect(dc, &clientRect, g_transparentBrush);
-
-            if (g_menuOpen.load())
-            {
-                PaintClientMenu(dc, clientRect, GetDpiForWindow(window));
-                if (!g_menuPainted)
-                {
-                    g_menuPainted = true;
-                    LogZoomStatus("client-menu-painted");
-                }
-            }
+            BeginPaint(window, &paint);
+            GetClientRect(window, &rect);
+            if (g_menuOpen.load()) PaintClientMenu(window, rect);
             EndPaint(window, &paint);
             return 0;
         }
         case WM_CLOSE:
+            CloseMenu(true);
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
@@ -3726,7 +3830,7 @@ namespace
         }
 
         g_overlayWindow = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW,
             kWindowClassName,
             L"GameMod local controls",
             WS_POPUP,
@@ -3736,8 +3840,7 @@ namespace
             g_module,
             nullptr);
 
-        if (g_overlayWindow == nullptr ||
-            !SetLayeredWindowAttributes(g_overlayWindow, kTransparentColor, 0, LWA_COLORKEY))
+        if (g_overlayWindow == nullptr)
         {
             if (g_overlayWindow != nullptr)
             {
@@ -3754,6 +3857,9 @@ namespace
         // Diagnostics are optional; failed startup drops logs without falling
         // back to synchronous writes on the keyboard-hook owner.
         g_diagnosticWriter.Start();
+        toolkitfont::LoadGameFont(g_menuFontPath);
+        const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);
+        g_menuPainter.Start(configFolder + L"menu-avatar.bmp", g_menuFontPath);
         g_menuConfig = g_zoomConfig;
         const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
             [](const char* event) { LogZoomStatus(event); }) && InstallMinecraftGameUpdateHook();
@@ -3850,13 +3956,17 @@ namespace
                 detachWasDown = detachDown;
             }
             const bool gameplay = foreground && screens::AllowsShortcuts();
-            if (!gameplay || stopWhenRestored)
+            if ((!gameplay && !g_menuOpen.load()) || stopWhenRestored || !MenuHostReady() ||
+                (g_menuOpen.load() && (GetForegroundWindow() != g_overlayWindow || !gameWindow || IsIconic(gameWindow))))
             {
-                g_menuOpen.store(false);
-                g_menuKeyPending = 0;
+                CloseMenu(false);
+                g_menuEditing = false;
+                g_menuKeysPending.clear();
             }
-            else if (const int key = std::exchange(g_menuKeyPending, 0))
+            else while (!g_menuKeysPending.empty())
             {
+                const int key = g_menuKeysPending.front();
+                g_menuKeysPending.pop_front();
                 ApplyMenuKey(key, gameWindow, fpsFrameSourceReady);
             }
             if (g_menuOpen.load() && loopTime - lastOverlayUpdateAt >= 100)
@@ -3873,7 +3983,7 @@ namespace
                 shortcutsWereAllowed = active;
             }
             for (const int key : {g_zoomConfig.zoomKey, g_zoomConfig.nametagKey, g_zoomConfig.alwaysDayKey,
-                g_zoomConfig.fullBrightKey, g_zoomConfig.indicatorKey, g_zoomConfig.exitKey})
+                g_zoomConfig.fullBrightKey, g_zoomConfig.exitKey})
                 ObserveShortcut(key, key == g_zoomConfig.zoomKey ? IsZoomKeyDown() :
                     (GetAsyncKeyState(key) & 0x8000) != 0, active);
 
@@ -4235,6 +4345,8 @@ namespace
         g_transparentBrush = nullptr;
         UnregisterClassW(kWindowClassName, g_module);
         InterlockedExchange(&g_workerStarted, 0);
+        g_menuPainter.Stop();
+        if (!g_menuFontPath.empty()) RemoveFontResourceExW(g_menuFontPath.c_str(), FR_PRIVATE, nullptr);
         FreeLibraryAndExitThread(g_module, 0);
     }
 }
@@ -4249,8 +4361,9 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
     InterlockedExchange(&g_stopRequested, 0);
     g_menuOpen.store(false);
     g_zoomEnabled.store(true);
-    g_menuSelection = 0;
-    g_menuKeyPending = 0;
+    g_menuNavigation.Show(Page::Home);
+    g_menuEditing = false;
+    g_menuKeysPending.clear();
     g_menuKeysDown.fill(false);
     g_menuKeysCaptured.fill(false);
     g_menuFeedback.clear();

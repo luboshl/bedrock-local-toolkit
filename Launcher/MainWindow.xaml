@@ -63,7 +63,7 @@
                                AutomationProperties.LiveSetting="Polite" />
                     <ProgressBar x:Name="StartupProgress" Height="5" Width="200"
                                  HorizontalAlignment="Left" IsIndeterminate="True" Margin="0,0,0,12" />
-                    <TextBlock Text="Use the toolkit in local single-player worlds." Style="{StaticResource HelpText}" />
+                    <TextBlock Text="The toolkit applies changes only to this Minecraft client." Style="{StaticResource HelpText}" />
                     <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                         <Button x:Name="GameActionButton" Content="Starting Minecraft…" MinWidth="165"
                                 IsEnabled="False" Click="OnGameAction" />

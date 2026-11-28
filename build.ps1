@@ -104,6 +104,13 @@ foreach ($minHookSource in $minHookSources) {
     $minHookObjects += $minHookObject
 }
 
+$toolkitVersion = git -C $repoRoot describe --tags --always --dirty
+if ($LASTEXITCODE -ne 0 -or $toolkitVersion -notmatch '^[A-Za-z0-9.-]+$') {
+    $toolkitVersion = 'development'
+}
+$versionHeader = Join-Path $artifacts 'ToolkitVersion.h'
+Set-Content -LiteralPath $versionHeader -Encoding ascii -Value ('constexpr wchar_t kToolkitVersion[] = L"{0}";' -f $toolkitVersion)
+
 $compilerArgs = @(
     '/nologo',
     '/LD',
@@ -116,6 +123,7 @@ $compilerArgs = @(
     '/DUNICODE',
     '/D_UNICODE',
     "/Fo$objectFile",
+    "/I$artifacts"
     $sourceFile
 )
 $compilerArgs += $minHookObjects
@@ -143,11 +151,11 @@ if ($Test) {
     $dayBridgeTestObject = Join-Path $artifacts 'AlwaysDayBridgeTests.obj'
     & (Join-Path $compilerBin 'ml64.exe') /nologo /c "/Fo$dayBridgeTestObject" (Join-Path $repoRoot 'tests\AlwaysDayBridgeTests.asm')
     if ($LASTEXITCODE -ne 0) { throw "Always day bridge test assembly failed: $LASTEXITCODE" }
-    foreach ($testName in @('FovDiscoveryTests', 'NametagTests', 'FullBrightTests', 'AlwaysDayTests')) {
+    foreach ($testName in @('FovDiscoveryTests', 'NametagTests', 'FullBrightTests', 'AlwaysDayTests', 'ClientMenuTests')) {
         $testExecutable = Join-Path $artifacts "$testName.exe"
         $testArgs = @('/nologo', '/MT', '/EHsc', '/std:c++17', '/O2', '/W4',
             '/DWIN32_LEAN_AND_MEAN', '/DUNICODE', '/D_UNICODE',
-            "/Fo$(Join-Path $artifacts "$testName.obj")",
+            "/I$artifacts", "/Fo$(Join-Path $artifacts "$testName.obj")",
             (Join-Path $repoRoot "tests\$testName.cpp"))
         if ($testName -eq 'NametagTests') { $testArgs += $bridgeTestObject }
         if ($testName -eq 'FullBrightTests') { $testArgs += $brightBridgeTestObject }
@@ -156,7 +164,17 @@ if ($Test) {
         $testArgs += @('/link', "/OUT:$testExecutable", 'user32.lib', 'gdi32.lib')
         & $cl.FullName @testArgs
         if ($LASTEXITCODE -ne 0) { throw "Native test build failed: $LASTEXITCODE" }
-        & $testExecutable
+        $testInputs = @()
+        if ($testName -eq 'ClientMenuTests' -and (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) {
+            $installedGame = Get-AppxPackage Microsoft.MinecraftUWP | Select-Object -First 1
+            if ($installedGame) {
+                $gameFont = Join-Path $installedGame.InstallLocation 'data/fonts/Mojangles.ttf'
+                if (Test-Path -LiteralPath $gameFont) {
+                    $testInputs = @((Join-Path $repoRoot 'GameMod/menu-avatar.bmp'), $gameFont)
+                }
+            }
+        }
+        & $testExecutable @testInputs
         if ($LASTEXITCODE -ne 0) { throw "$testName failed: $LASTEXITCODE" }
     }
 }
@@ -221,4 +239,5 @@ try {
 catch {
     throw "The DLL was compiled, but Windows could not replace '$launcherOutput\GameMod.dll'. Save and close Minecraft, then rerun build.ps1. Details: $($_.Exception.Message)"
 }
+Copy-Item -LiteralPath (Join-Path $repoRoot "GameMod/menu-avatar.bmp") -Destination $launcherOutput -Force
 Write-Host "Build complete: $launcherOutput"

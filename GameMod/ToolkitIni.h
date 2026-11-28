@@ -64,4 +64,99 @@ namespace toolkitini
         }
         return false;
     }
+
+    // The Windows profile writer handles ANSI and UTF-16. UTF-8 BOM files need
+    // a byte-preserving edit so unrelated Unicode text and line endings survive.
+    inline bool SaveValue(const std::wstring& path, const wchar_t* section, const wchar_t* key,
+        const wchar_t* value)
+    {
+        if (path.empty()) return false;
+        auto toAscii = [](const wchar_t* text)
+        {
+            std::string result;
+            for (; *text; ++text)
+            {
+                if (*text < 32 || *text > 126) return std::string{};
+                result.push_back(static_cast<char>(*text));
+            }
+            return result;
+        };
+        std::ifstream original(path, std::ios::binary);
+        char bom[3]{};
+        if (!original.read(bom, 3) || std::memcmp(bom, "\xEF\xBB\xBF", 3) != 0)
+        {
+            original.close();
+            return WritePrivateProfileStringW(section, key, value, path.c_str()) != FALSE;
+        }
+        std::string bytes{"\xEF\xBB\xBF"};
+        bytes.append(std::istreambuf_iterator<char>(original), std::istreambuf_iterator<char>());
+        if (original.bad()) return false;
+        original.close();
+        const std::string previous = bytes;
+        const auto sectionName = toAscii(section), keyName = toAscii(key), newValue = toAscii(value);
+        if (sectionName.empty() || keyName.empty() || newValue.empty()) return false;
+        auto trim = [](const std::string& text)
+        {
+            auto first = text.find_first_not_of(" \t");
+            return first == std::string::npos ? std::string{} : text.substr(first, text.find_last_not_of(" \t") - first + 1);
+        };
+        bool inside = false, found = false;
+        size_t insertion = std::string::npos;
+        const std::string newline = bytes.find("\r\n") == std::string::npos ? "\n" : "\r\n";
+        for (size_t start = 3; start < bytes.size();)
+        {
+            const auto eol = bytes.find_first_of("\r\n", start);
+            const auto end = eol == std::string::npos ? bytes.size() : eol;
+            const auto line = trim(bytes.substr(start, end - start));
+            if (line.size() >= 2 && line.front() == '[' && line.back() == ']')
+            {
+                if (inside && insertion == std::string::npos) insertion = start;
+                inside = !_stricmp(trim(line.substr(1, line.size()-2)).c_str(), sectionName.c_str());
+            }
+            else if (inside)
+            {
+                const auto eq = bytes.find('=', start);
+                if (eq < end && !_stricmp(trim(bytes.substr(start, eq-start)).c_str(), keyName.c_str()))
+                {
+                    auto lo = eq + 1, hi = end;
+                    while (lo < hi && (bytes[lo] == ' ' || bytes[lo] == '\t')) ++lo;
+                    while (hi > lo && (bytes[hi-1] == ' ' || bytes[hi-1] == '\t')) --hi;
+                    bytes.replace(lo, hi-lo, newValue);
+                    found = true;
+                    break;
+                }
+            }
+            start = end;
+            while (start < bytes.size() && (bytes[start] == '\r' || bytes[start] == '\n')) ++start;
+        }
+        if (!found)
+        {
+            if (insertion == std::string::npos)
+            {
+                if (bytes.size() > 3 && bytes.back() != '\n' && bytes.back() != '\r') bytes += newline;
+                if (!inside) bytes += "[" + sectionName + "]" + newline;
+                insertion = bytes.size();
+            }
+            bytes.insert(insertion, keyName + "=" + newValue + newline);
+        }
+        const auto slash = path.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) return false;
+        wchar_t temporary[MAX_PATH]{};
+        if (!GetTempFileNameW(path.substr(0, slash + 1).c_str(), L"blt", 0, temporary)) return false;
+        bool saved = false;
+        {
+            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+            output.write(bytes.data(), bytes.size());
+            output.close();
+            std::ifstream current(path, std::ios::binary);
+            const std::string latest{std::istreambuf_iterator<char>(current), std::istreambuf_iterator<char>()};
+            const bool matches = current.is_open() && !current.bad() && latest == previous;
+            current.close();
+            if (output && matches)
+                saved = ReplaceFileW(path.c_str(), temporary, nullptr, 0, nullptr, nullptr) != FALSE;
+        }
+        if (!saved) DeleteFileW(temporary);
+        return saved;
+    }
+
 }

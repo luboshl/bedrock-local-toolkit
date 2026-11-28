@@ -36,22 +36,25 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 
 | Control | Key (default) | Behavior |
 | --- | --- | --- |
-| Client Menu | K or F9 | Shows local status, module switches, and settings over the game window. |
+| Client Menu | K | Shows local status, module switches, and settings over the game window. |
 | Safe detach | F10 | Restores modified values and hooks, then detaches the module when restoration is safe. |
 
-Open **Client Menu** during gameplay with **K**. Use **Up / Down** to select a row,
-**Enter** to toggle a module, **Left / Right** to change a number, and **Esc** or
-the menu shortcut to close. The menu also opens with the existing
-`[Shortcuts] StatusIndicator` key (F9 by default). If another shortcut already
-uses K, use this alternate key. The menu closes when gameplay or focus is lost.
-It runs locally and requires no server pack. The toolkit's gameplay features
-remain supported only in local single-player worlds.
+Press **K** during gameplay to open the toolkit window over Minecraft. Use it
+in windowed or borderless play. Left-click a module to toggle it, right-click
+Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
+Scroll the wheel to reach additional rows in smaller windows. Use the arrows to navigate Home,
+**Enter** to toggle the selected module, and the keyboard **Menu** key to open its
+settings. Select the avatar and press **Enter** to return Home. In a settings page,
+press **Enter** to edit the selected value. **Esc** and **K** close the menu.
+Closing returns focus to Minecraft. Switching to another application dismisses the menu.
+Minecraft can show its pause screen when the menu takes focus. Select **Resume Game** to continue.
+K is reserved for the menu. The launcher flags conflicting shortcuts in older
+configurations. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 
 Zoom, Nametag, Always day, and Full Bright switches apply for the current
 session. Menu settings are saved to `bedrock-toolkit.ini`. Zoom settings apply
 after restarting the module. Nametag's HUD setting applies immediately, and
-FPS counter changes apply on its next configuration refresh. The menu can
-read existing UTF-8 INI files with a BOM, but cannot save changes into them.
+FPS counter changes apply on its next configuration refresh. The menu preserves the BOM when saving UTF-8 configuration files.
 
 Open **Settings** in Bedrock Local Toolkit to edit shortcuts, Zoom, Nametag, the FPS counter, and experimental compatibility. The editor updates `bedrock-toolkit.ini` next to the launcher and keeps other entries and comments. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Use **Reload from disk** to pick up external edits while the window is open. FPS counter settings apply live. For the other settings, restart the module by using Safe detach in gameplay, then close and reopen the toolkit. Restarting both Minecraft and the toolkit also applies the changes. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
 
@@ -88,7 +91,7 @@ Module shortcuts work only on verified gameplay screens. In chat, menus, and oth
 
 - **Operating system:** Windows, x64.
 - **Verified game build:** `Microsoft.MinecraftUWP_1.26.6501.0_x64__8wekyb3d8bbwe`. Other versions are unsupported; the opt-in below permits an experimental launch attempt only.
-- **Game mode:** Local single-player worlds only. Multiplayer is unsupported, and the add-on cannot reliably detect the current game mode.
+- **Game modes:** The toolkit targets local single-player and multiplayer without server setup or operator privileges. In-game verification to date covers local worlds.
 
 The launcher checks the exact game build and rejects unsupported versions by default. Do not assume another game version is compatible.
 
@@ -112,7 +115,7 @@ Alternatively, build the project locally:
 2. Run the build and test command below.
 3. Run `artifacts\launcher\Launcher.exe`.
 
-The launcher rejects game builds other than the one listed above by default. The optional `[Compatibility] AllowUnsupportedGameVersion=true` setting permits an experimental attempt, but does not provide compatibility or bypass feature profile checks. Do not use the add-on in multiplayer or on a world you are not willing to use with unsupported software.
+The launcher rejects game builds other than the one listed above by default. The optional `[Compatibility] AllowUnsupportedGameVersion=true` setting permits an experimental attempt, but does not provide compatibility or bypass feature profile checks. Use the add-on only in worlds where you accept the risks of unofficial software.
 
 ## Build from source
 
@@ -149,8 +152,7 @@ GitHub Actions builds the project and runs the automated tests for pull requests
 
 ## Safety and limitations
 
-- Use this project only in a local single-player world. Multiplayer is unsupported.
-- Features affect local controls or rendering. The add-on does not intentionally modify the server protocol, world time, saved world, player attributes, or persistent game objects.
+- Features affect only local controls or rendering. The toolkit leaves the server protocol, world time, saved world, player attributes, and persistent game objects untouched.
 - The project has verified profiles for one exact game build. A game update may make it incompatible. The optional `AllowUnsupportedGameVersion` setting only permits an experimental launch attempt; unmatched feature profiles continue to disable their feature.
 - Some features or rendering combinations still need in-game verification. The feature table distinguishes verified behavior from outstanding checks.
 - Safe detach may defer restoration and detachment if another party has changed the relevant code or a callback is still running. Do not force-unload the module in that state.

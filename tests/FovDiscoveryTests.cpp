@@ -154,6 +154,111 @@ namespace
         std::wstring Path() const { return path; }
     };
 
+    void TestMenuIniEdit()
+    {
+        TemporaryToolkitConfig config;
+        const std::string original = "\xEF\xBB\xBF[Zoom]\r\nFirstPersonFov = 19 \r\n"
+            "; caf\xC3\xA9\r\n[Other]\r\nfirst=one\r\n";
+        { std::ofstream file(config.Path(), std::ios::binary); file << original; }
+        Check(toolkitini::SaveValue(config.Path(), L"Zoom", L"FirstPersonFov", L"26"), "edit UTF-8 menu setting");
+        Check(toolkitini::SaveValue(config.Path(), L"Zoom", L"ThirdPersonFov", L"29"), "insert missing setting");
+        Check(toolkitini::SaveValue(config.Path(), L"Shortcuts", L"Zoom", L"Z"), "insert missing section");
+        auto expected = original;
+        expected.replace(expected.find("19"), 2, "26");
+        expected.insert(expected.find("[Other]"), "ThirdPersonFov=29\r\n");
+        expected += "[Shortcuts]\r\nZoom=Z\r\n";
+        std::ifstream file(config.Path(), std::ios::binary);
+        Check(std::string(std::istreambuf_iterator<char>(file), {}) == expected, "menu edit preserves unrelated UTF-8 bytes");
+    }
+
+    void TestMenuEditor()
+    {
+        TemporaryToolkitConfig config;
+        KBDLLHOOKSTRUCT openKey{};
+        openKey.vkCode = 'K';
+        Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
+            "unavailable frame or input integration leaves the opening shortcut to the game");
+        auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        auto previousConfig = g_menuConfig;
+        g_menuConfig = ZoomConfig{};
+        g_menuEditing = true;
+        EditMenuValue(ActivationKey, g_menuConfig.exitKey);
+        Check(g_menuEditing && g_menuConfig.zoomKey == 'T', "conflicting shortcut preserves old binding");
+        EditMenuValue(ActivationKey, 'C');
+        Check(!g_menuEditing && g_menuConfig.zoomKey == 'C', "supported shortcut saved");
+        g_menuEditing = true;
+        g_menuEditValue = L"12.5";
+        EditMenuValue(MenuTransition, VK_RETURN);
+        Check(g_menuEditing, "animation duration rejects fractional milliseconds");
+        g_menuEditValue = L"120";
+        EditMenuValue(MenuTransition, VK_RETURN);
+        Check(!g_menuEditing && g_menuConfig.transitionDurationMs == 120, "whole animation duration saved");
+        std::wstring saved;
+        Check(ReadToolkitConfigValue(L"Shortcuts", L"Zoom", saved, config.Path()) && saved == L"C", "binding persists");
+        Check(ReadToolkitConfigValue(L"Zoom", L"TransitionDurationMs", saved, config.Path()) && saved == L"120",
+            "duration persists");
+        g_menuConfig = previousConfig;
+        g_toolkitConfigPath = previousPath;
+        g_menuFeedback.clear();
+        g_menuEditValue.clear();
+    }
+
+    void TestMenuKeyboardInput()
+    {
+        TemporaryToolkitConfig config;
+        auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        auto previousConfig = g_menuConfig;
+        auto previousZoomConfig = g_zoomConfig;
+        const auto previousPress = g_pendingZoomPress;
+        const LONG previousSession = g_cameraSession;
+        const LONG previousReleasePass = g_zoomReleasePassPending;
+        const LONG previousKeyDown = g_zoomKeyDown;
+        g_menuConfig = ZoomConfig{};
+        g_zoomConfig = ZoomConfig{};
+        g_menuOpen.store(true);
+
+        KBDLLHOOKSTRUCT zoomKey{};
+        zoomKey.vkCode = static_cast<DWORD>(g_zoomConfig.zoomKey);
+        const LONG previousNeedsRelease = g_shortcutNeedsRelease[zoomKey.vkCode];
+        InterlockedExchange(&g_zoomKeyDown, 1);
+        InterlockedExchange(&g_shortcutNeedsRelease[zoomKey.vkCode], 1);
+        ZoomKeyboardHookProc(HC_ACTION, WM_KEYUP, reinterpret_cast<LPARAM>(&zoomKey));
+        Check(g_zoomKeyDown == 0 && !ShortcutNeedsRelease(g_zoomConfig.zoomKey),
+            "releasing Zoom while the menu is open clears held and release-blocked state");
+        ZoomKeyboardHookProc(HC_ACTION, WM_KEYDOWN, reinterpret_cast<LPARAM>(&zoomKey));
+        Check(g_zoomKeyDown != 0 && ShortcutNeedsRelease(g_zoomConfig.zoomKey),
+            "pressing Zoom while the menu is open requires release before activation");
+        ZoomKeyboardHookProc(HC_ACTION, WM_KEYUP, reinterpret_cast<LPARAM>(&zoomKey));
+
+        g_menuNavigation.Show(Page::Zoom);
+        g_menuEditing = true;
+        g_menuFeedback.clear();
+        OverlayWindowProc(nullptr, WM_SYSKEYDOWN, VK_F10, 1UL << 29);
+        Check(g_menuEditing && g_menuFeedback.empty(), "Alt system keys do not reach the menu editor");
+        OverlayWindowProc(nullptr, WM_SYSKEYDOWN, VK_F10, 1UL << 30);
+        Check(g_menuEditing && g_menuFeedback.empty(), "repeated system keys do not reach the menu editor");
+        OverlayWindowProc(nullptr, WM_SYSKEYDOWN, VK_F10, 0);
+        Check(g_menuEditing && !g_menuFeedback.empty(), "conflicting F10 system key reports a conflict");
+        g_menuConfig.exitKey = VK_F11;
+        OverlayWindowProc(nullptr, WM_SYSKEYDOWN, VK_F10, 0);
+        std::wstring saved;
+        Check(!g_menuEditing && g_menuConfig.zoomKey == VK_F10 &&
+            ReadToolkitConfigValue(L"Shortcuts", L"Zoom", saved, config.Path()) && saved == L"F10",
+            "non-Alt F10 system key saves an available shortcut");
+
+        g_menuOpen.store(false);
+        g_menuNavigation.Show(Page::Home);
+        g_menuFeedback.clear();
+        g_pendingZoomPress = previousPress;
+        InterlockedExchange(&g_cameraSession, previousSession);
+        InterlockedExchange(&g_zoomReleasePassPending, previousReleasePass);
+        InterlockedExchange(&g_zoomKeyDown, previousKeyDown);
+        InterlockedExchange(&g_shortcutNeedsRelease[zoomKey.vkCode], previousNeedsRelease);
+        g_menuConfig = previousConfig;
+        g_zoomConfig = previousZoomConfig;
+        g_toolkitConfigPath = previousPath;
+    }
+
     void TestToolkitConfig()
     {
         BuildIdentity supportedIdentity{fov::kPackage, true, true, IMAGE_FILE_MACHINE_AMD64,
@@ -316,13 +421,17 @@ namespace
             "unknown camera perspective is refused");
         Check(g_zoomConfig.zoomKey == 'Z' && g_zoomConfig.nametagKey == VK_F1 &&
             g_zoomConfig.alwaysDayKey == VK_F2 && g_zoomConfig.fullBrightKey == VK_F3 &&
-            g_zoomConfig.indicatorKey == VK_F4 && g_zoomConfig.exitKey == VK_F5,
+            g_zoomConfig.exitKey == VK_F5,
             "all shortcut keys parsed");
 
         config.Set(L"Shortcuts", L"StatusIndicator", L"NotAKey");
+        Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('K') && !IsMenuShortcut(VK_F4),
+            "legacy menu binding is ignored");
+        config.Set(L"Shortcuts", L"SafeDetach", L"K");
+        Check(!LoadZoomConfigFromPath(config.Path()), "K is reserved for Client Menu");
+        config.Set(L"Shortcuts", L"SafeDetach", L"NotAKey");
         Check(!LoadZoomConfigFromPath(config.Path()), "unsupported shortcut rejected");
-        config.Set(L"Shortcuts", L"StatusIndicator", L"F4");
-        config.Set(L"Shortcuts", L"SafeDetach", L"F4");
+        config.Set(L"Shortcuts", L"SafeDetach", L"F3");
         Check(!LoadZoomConfigFromPath(config.Path()), "duplicate shortcuts rejected");
     }
 
@@ -1533,6 +1642,9 @@ int main()
         g_gameModuleBase = 0x10000000; // Synthetic profile; no game addresses are accessed.
         g_supportedBuild = true;
         TestToolkitConfig();
+        TestMenuIniEdit();
+        TestMenuEditor();
+        TestMenuKeyboardInput();
         TestCameraRotationSmoothing();
         TestCameraTurnFilterLifecycle();
         TestCameraHookRollback();

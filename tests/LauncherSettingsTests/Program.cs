@@ -44,7 +44,7 @@ try
     Check(!settings.Validate() && zoomKey.Error.Length > 0 && nametagKey.Error.Length > 0,
         "aliases for the same virtual key produce feedback on both fields");
     zoomKey.Value = "K";
-    Check(settings.Validate(), "K can be assigned to a feature and disables the implicit menu binding");
+    Check(!settings.Validate() && zoomKey.Error.Contains("reserved"), "K is reserved for Client Menu");
     zoomKey.Value = "C";
     Find(settings.FpsFields, "font_size").Value = "36";
     File.AppendAllText(path, "\nExternal=kept", iniEncoding);

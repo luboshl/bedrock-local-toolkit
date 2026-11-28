@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <stdexcept>
 #include <cstdio>
+#include <utility>
 #include "../GameMod/ClientMenuPainter.h"
 
 using namespace clientmenu;
@@ -16,6 +17,14 @@ void TestLayout()
     Layout layout(2566, 1440, nav);
     Check(layout.panel.Width > 1560 && layout.panel.Width < 1570 && std::abs(layout.items[0].rect.Width - 216.f) < .01f,
         "reference proportions");
+    for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {2566, 1440}})
+    {
+        Layout home(dimensions.first, dimensions.second, nav);
+        for (const auto& item : home.items)
+            if (item.control != Avatar)
+                Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y,
+                    "Home tiles leave room for feedback");
+    }
     for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps})
     {
         nav.Show(page);
@@ -70,6 +79,28 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
                 "outside panel remains visually transparent and receives pointer input");
             Check(bitmap.GetPixel(width / 2, height / 2, &center) == Gdiplus::Ok && center.GetA() > 1,
                 "panel is visible on every page");
+            if (page == Page::Home)
+            {
+                const Layout layout(width, height, view.navigation);
+                Gdiplus::Bitmap withFeedback(width, height, PixelFormat32bppPARGB);
+                view.feedback = L"Could not save bedrock-toolkit.ini";
+                {
+                    Gdiplus::Graphics graphics(&withFeedback);
+                    graphics.Clear(Gdiplus::Color(1, 0, 0, 0));
+                    painter.Draw(graphics, layout, view);
+                }
+                bool changed = false;
+                for (int y = static_cast<int>(layout.footer.Y); y < layout.footer.GetBottom() && !changed; ++y)
+                    for (int x = static_cast<int>(layout.footer.X); x < layout.footer.GetRight(); ++x)
+                    {
+                        Gdiplus::Color before, after;
+                        Check(bitmap.GetPixel(x, y, &before) == Gdiplus::Ok &&
+                            withFeedback.GetPixel(x, y, &after) == Gdiplus::Ok, "read footer pixels");
+                        if (before.GetValue() != after.GetValue()) { changed = true; break; }
+                    }
+                Check(changed, "Home feedback is rendered in the footer");
+                view.feedback.clear();
+            }
         }
     }
     painter.Stop();

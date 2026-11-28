@@ -43,7 +43,7 @@ namespace clientmenu
             const int count = static_cast<int>(controls.size()) - 1;
             const int columns = nav.page == Page::Home ? 3 : nav.page == Page::General ? 2 : 1;
             const int rows = (count + columns - 1) / columns;
-            const float bottom = nav.page == Page::Home ? panel.GetBottom() - gap * 2 : footer.Y - gap;
+            const float bottom = footer.Y - gap;
             visibleRows = std::clamp(int((bottom - top + gap) / (24.f + gap)), 1, rows);
             if (nav.page == Page::Home) visibleRows = rows;
             firstRow = std::clamp(scroll < 0 ? (nav.index - 1) / columns - visibleRows + 1 : scroll, 0, rows - visibleRows);
@@ -197,8 +197,7 @@ namespace clientmenu
                     text(view.values[item.control], value, size, StringAlignmentFar, white);
                 }
             }
-            if (view.navigation.page != Page::Home)
-                text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, Color(255,0,92,137));
+            text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, Color(255,0,92,137));
         }
 
     private:

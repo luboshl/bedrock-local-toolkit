@@ -3087,7 +3087,6 @@ namespace
             const bool keyDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             const bool keyUp = message == WM_KEYUP || message == WM_SYSKEYUP;
             if (CaptureMenuKey(*keyboard, keyDown, keyUp)) return 1;
-            if (g_menuOpen.load()) return CallNextHookEx(g_zoomKeyboardHook, code, message, data);
             if (keyboard->vkCode == VK_ESCAPE && keyDown) g_pendingZoomPress = {};
             const bool neededRelease = ShortcutNeedsRelease(static_cast<int>(keyboard->vkCode));
             bool shortcutsAllowed = false;
@@ -3745,6 +3744,9 @@ namespace
         case WM_SETCURSOR:
             SetCursor(LoadCursorW(nullptr, IDC_ARROW));
             return TRUE;
+        case WM_SYSKEYDOWN:
+            if (lParam & (1UL << 29)) return DefWindowProcW(window, message, wParam, lParam);
+            [[fallthrough]];
         case WM_KEYDOWN:
             if (g_menuOpen.load() && !(lParam & (1UL << 30)))
                 ApplyMenuKey(static_cast<int>(wParam), g_trackedGameWindow, g_menuFpsReady);

@@ -77,7 +77,7 @@ namespace clientmenu
     {
         static constexpr const wchar_t* labels[] = {
             L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
-            L"Activation key", L"First-person FOV", L"Third-person FOV", L"Animation time (ms)",
+            L"Activation key", L"First-person FOV", L"Third-person FOV", L"Animation time (1-10000ms)",
             L"Sensitivity (%)", L"Sensitivity scaling strength", L"Camera smoothing", L"Camera smoothing strength",
             L"Show when HUD hidden", L"Font size (px)", L"Open key", L"Close keys"
         };

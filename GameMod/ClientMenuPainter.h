@@ -72,12 +72,22 @@ namespace clientmenu
             }
             return -1;
         }
+
+        bool OverSettingsList(Page page, float x, float y) const
+        {
+            if (page == Page::Home || items.size() <= 1) return false;
+            auto bounds = items[1].rect;
+            for (size_t i = 2; i < items.size(); ++i)
+                Gdiplus::RectF::Union(bounds, bounds, items[i].rect);
+            return bounds.Contains(x, y);
+        }
     };
 
     struct View
     {
         Navigation navigation;
         int hover = -1;
+        bool hasSelection = false;
         std::wstring feedback;
         std::wstring values[CloseKeys + 1];
         bool enabled[CloseKeys + 1]{};
@@ -86,7 +96,7 @@ namespace clientmenu
     class Painter
     {
     public:
-        bool Start(const std::wstring& avatarFile, const std::wstring& fontPath)
+        bool Start(const std::wstring& avatarFile, const std::wstring& fontPath, const std::wstring& titlePath = {})
         {
             Gdiplus::GdiplusStartupInput options;
             if (Gdiplus::GdiplusStartup(&token_, &options, nullptr) != Gdiplus::Ok) return false;
@@ -98,6 +108,15 @@ namespace clientmenu
                 if (privateFonts_->AddFontFile(fontPath.c_str()) != Gdiplus::Ok) return false;
                 family_ = std::make_unique<Gdiplus::FontFamily>(L"Mojangles", privateFonts_.get());
             }
+            if (!titlePath.empty())
+            {
+                titleFonts_ = std::make_unique<Gdiplus::PrivateFontCollection>();
+                titleFamily_ = std::make_unique<Gdiplus::FontFamily>();
+                INT count = 0;
+                if (titleFonts_->AddFontFile(titlePath.c_str()) != Gdiplus::Ok ||
+                    titleFonts_->GetFamilies(1, titleFamily_.get(), &count) != Gdiplus::Ok || count != 1 ||
+                    !titleFamily_->IsAvailable()) titleFamily_.reset();
+            }
             return ready_ = family_->IsAvailable() && avatar_->GetLastStatus() == Gdiplus::Ok;
         }
 
@@ -106,6 +125,8 @@ namespace clientmenu
             ready_ = false;
             family_.reset();
             privateFonts_.reset();
+            titleFamily_.reset();
+            titleFonts_.reset();
             avatar_.reset();
             if (token_) Gdiplus::GdiplusShutdown(token_);
             token_ = 0;
@@ -121,35 +142,47 @@ namespace clientmenu
             graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
             const auto& panel = layout.panel;
             const float radius = (std::min)(panel.Width, panel.Height) * .052f;
-            auto box = [&](RectF bounds, float r, Color fill, bool focus)
+            auto roundedPath = [](GraphicsPath& path, RectF bounds, float r)
             {
                 r = (std::min)(r, (std::min)(bounds.Width, bounds.Height) / 2);
-                GraphicsPath path;
                 path.AddArc(bounds.X, bounds.Y, r*2, r*2, 180, 90);
                 path.AddArc(bounds.GetRight()-r*2, bounds.Y, r*2, r*2, 270, 90);
                 path.AddArc(bounds.GetRight()-r*2, bounds.GetBottom()-r*2, r*2, r*2, 0, 90);
                 path.AddArc(bounds.X, bounds.GetBottom()-r*2, r*2, r*2, 90, 90);
                 path.CloseFigure();
+            };
+            auto box = [&](RectF bounds, float r, Color fill)
+            {
+                GraphicsPath path;
+                roundedPath(path, bounds, r);
                 SolidBrush brush(fill);
                 graphics.FillPath(&brush, &path);
-                if (focus)
-                {
-                    Pen pen(Color(255, 0, 193, 255), (std::max)(1.f, layout.fontSize / 9));
-                    graphics.DrawPath(&pen, &path);
-                }
             };
+            // Shadows surround the panel without changing its fill opacity.
+            GraphicsPath panelPath;
+            roundedPath(panelPath, panel, radius);
+            const auto shadowClip = graphics.Save();
+            graphics.SetClip(&panelPath, CombineModeExclude);
             for (int offset = 4; offset > 0; --offset)
             {
                 RectF shadow = panel;
-                shadow.Inflate(radius * offset / 16, radius * offset / 16);
-                shadow.Y += radius / 4;
-                box(shadow, radius, Color(34,0,0,0), false);
+                shadow.Inflate(radius * offset / 20, radius * offset / 20);
+                box(shadow, radius, Color(static_cast<BYTE>(7 + offset * 2),0,0,0));
             }
-            box(panel, radius, Color(184,237,241,247), false);
-            const Color cyan(255,0,192,255), white(255,255,255,255);
-            auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color)
+            for (int offset = 5; offset > 0; --offset)
             {
-                Font font(family_.get(), size, FontStyleRegular, UnitPixel);
+                RectF shadow = panel;
+                shadow.Inflate(radius * offset / 18, radius * offset / 18);
+                shadow.Y += radius * offset / 4;
+                box(shadow, radius, Color(static_cast<BYTE>(5 + offset * 2),0,0,0));
+            }
+            graphics.Restore(shadowClip);
+            box(panel, radius, Color(51,255,255,255));
+            const Color cyan(255,0,204,255), white(255,255,255,255);
+            auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color,
+                const FontFamily* family = nullptr)
+            {
+                Font font(family ? family : family_.get(), size, FontStyleRegular, UnitPixel);
                 StringFormat format;
                 format.SetAlignment(align);
                 format.SetLineAlignment(StringAlignmentCenter);
@@ -160,7 +193,8 @@ namespace clientmenu
             for (const auto& item : layout.items)
             {
                 RectF rect = item.rect;
-                const bool focus = view.navigation.Selected() == item.control || view.hover == item.index;
+                const bool hovered = view.hover == item.index;
+                const bool selected = view.hasSelection && view.navigation.Selected() == item.control;
                 if (item.control == Avatar)
                 {
                     GraphicsPath circle;
@@ -169,35 +203,73 @@ namespace clientmenu
                     graphics.SetClip(&circle);
                     graphics.DrawImage(avatar_.get(), rect);
                     graphics.Restore(state);
-                    if (focus)
-                    {
-                        Pen outline(cyan, 2);
-                        graphics.DrawEllipse(&outline, rect);
-                    }
                     continue;
                 }
-                box(rect, radius * .55f, Color(217,26,25,26), focus);
+                box(rect, radius * .55f, Color(191,0,0,0));
+                if (hovered)
+                {
+                    RectF outer = rect;
+                    outer.Inflate((std::max)(1.f, layout.fontSize / 12), (std::max)(1.f, layout.fontSize / 12));
+                    Pen outline(white, (std::max)(1.f, layout.fontSize / 12));
+                    GraphicsPath path;
+                    path.AddRectangle(outer);
+                    graphics.DrawPath(&outline, &path);
+                }
+                else if (selected && view.navigation.page != Page::Home)
+                {
+                    // Keyboard selection stays visibly distinct from the white mouse-hover outline.
+                    SolidBrush marker(cyan);
+                    RectF selection(rect.X + layout.fontSize * .12f, rect.Y + layout.fontSize * .30f,
+                        (std::max)(2.f, layout.fontSize / 7), rect.Height - layout.fontSize * .60f);
+                    graphics.FillRectangle(&marker, selection);
+                }
                 rect.Inflate(-layout.fontSize * .38f, 0);
                 if (view.navigation.page == Page::Home)
                 {
-                    std::wstring title = Label(item.control);
-                    if (!view.values[item.control].empty()) title += L"\n" + view.values[item.control];
-                    text(title, rect, layout.fontSize * 1.45f, StringAlignmentCenter,
-                        view.enabled[item.control] ? cyan : white);
+                    const auto& status = view.values[item.control];
+                    auto title = rect;
+                    if (!status.empty()) title.Height *= .6f;
+                    const auto color = view.enabled[item.control] ? cyan : white;
+                    text(Label(item.control), title, layout.fontSize * 1.45f, StringAlignmentCenter,
+                        color, titleFamily_.get());
+                    if (!status.empty())
+                    {
+                        rect.Y = title.GetBottom();
+                        rect.Height -= title.Height;
+                        text(status, rect, layout.fontSize, StringAlignmentCenter, color);
+                    }
                 }
                 else
                 {
                     const float size = (std::min)(layout.fontSize, rect.Height * .62f);
                     auto label = rect;
                     label.Width *= .74f;
-                    text(Label(item.control), label, size, StringAlignmentNear, cyan);
+                    const std::wstring fullLabel = Label(item.control);
+                    const auto parenthesis = fullLabel.find(L'(');
+                    if (parenthesis == std::wstring::npos)
+                        text(fullLabel, label, size, StringAlignmentNear, cyan);
+                    else
+                    {
+                        const std::wstring name = fullLabel.substr(0, parenthesis);
+                        const std::wstring detail = fullLabel.substr(parenthesis);
+                        Font labelFont(family_.get(), size, FontStyleRegular, UnitPixel);
+                        RectF measured;
+                        graphics.MeasureString(name.c_str(), -1, &labelFont, PointF(0, 0), &measured);
+                        auto nameRect = label;
+                        nameRect.Width = measured.Width + 1;
+                        auto detailRect = label;
+                        detailRect.X += nameRect.Width;
+                        detailRect.Width -= nameRect.Width;
+                        text(name, nameRect, size, StringAlignmentNear, cyan);
+                        text(detail, detailRect, size, StringAlignmentNear, white);
+                    }
                     auto value = rect;
                     value.X += label.Width;
                     value.Width -= label.Width;
                     text(view.values[item.control], value, size, StringAlignmentFar, white);
                 }
             }
-            text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, Color(255,0,92,137));
+            text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, cyan);
         }
 
     private:
@@ -205,6 +277,8 @@ namespace clientmenu
         bool ready_ = false;
         std::unique_ptr<Gdiplus::Bitmap> avatar_;
         std::unique_ptr<Gdiplus::PrivateFontCollection> privateFonts_;
+        std::unique_ptr<Gdiplus::PrivateFontCollection> titleFonts_;
+        std::unique_ptr<Gdiplus::FontFamily> titleFamily_;
         std::unique_ptr<Gdiplus::FontFamily> family_;
     };
 }

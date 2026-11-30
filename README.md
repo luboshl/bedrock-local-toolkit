@@ -36,7 +36,7 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 
 | Control | Key (default) | Behavior |
 | --- | --- | --- |
-| Client Menu | K | Shows local status, module switches, and settings over the game window. |
+| Client Menu | K | Shows local status, module switches, and settings inside the game frame over blurred, live gameplay. |
 | Safe detach | F10 | Restores modified values and hooks, then detaches the module when restoration is safe. |
 
 Press **K** during gameplay to open the toolkit window over Minecraft. Use it

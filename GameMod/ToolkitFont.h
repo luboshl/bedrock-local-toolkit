@@ -25,15 +25,21 @@ namespace toolkitfont
         return nullptr;
     }
 
-    inline void LoadGameFont(std::wstring& registeredPath)
+    inline std::wstring GameAssetPath(const wchar_t* relative)
     {
         wchar_t path[MAX_PATH]{};
         const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
-        if (length == 0 || length >= MAX_PATH) return;
+        if (length == 0 || length >= MAX_PATH) return {};
         const std::wstring gamePath(path, length);
         const size_t separator = gamePath.find_last_of(L"\\/");
-        if (separator == std::wstring::npos) return;
-        const std::wstring fontPath = gamePath.substr(0, separator + 1) + L"data\\fonts\\Mojangles.ttf";
-        if (AddFontResourceExW(fontPath.c_str(), FR_PRIVATE, nullptr) != 0) registeredPath = fontPath;
+        if (separator == std::wstring::npos) return {};
+        return gamePath.substr(0, separator + 1) + relative;
+    }
+
+    inline void LoadGameFont(std::wstring& registeredPath)
+    {
+        const auto fontPath = GameAssetPath(L"data\\fonts\\Mojangles.ttf");
+        if (!fontPath.empty() && AddFontResourceExW(fontPath.c_str(), FR_PRIVATE, nullptr) != 0)
+            registeredPath = fontPath;
     }
 }

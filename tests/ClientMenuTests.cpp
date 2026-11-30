@@ -69,24 +69,32 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
         for (Page page : {Page::Home, Page::Zoom, Page::Nametag, Page::Fps, Page::General})
         {
             view.navigation.Show(page);
+            const Layout layout(width, height, view.navigation);
             {
                 Gdiplus::Graphics graphics(&bitmap);
-                graphics.Clear(Gdiplus::Color(1, 0, 0, 0));
-                painter.Draw(graphics, Layout(width, height, view.navigation), view);
+                graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
+                painter.Draw(graphics, layout, view);
             }
-            Gdiplus::Color outside, center;
-            Check(bitmap.GetPixel(0, 0, &outside) == Gdiplus::Ok && outside.GetA() == 1,
-                "outside panel remains visually transparent and receives pointer input");
-            Check(bitmap.GetPixel(width / 2, height / 2, &center) == Gdiplus::Ok && center.GetA() > 1,
-                "panel is visible on every page");
+            const auto panel = layout.panel;
+            const auto row = layout.items[1].rect;
+            Gdiplus::Color outside, fill, control;
+            Check(bitmap.GetPixel(0, 0, &outside) == Gdiplus::Ok && outside.GetA() == 0,
+                "menu bitmap is transparent outside the panel and shadows");
+            Check(bitmap.GetPixel(static_cast<int>(panel.X + panel.Width / 4),
+                static_cast<int>(panel.Y + panel.Height / 5), &fill) == Gdiplus::Ok &&
+                fill.GetA() == 51 && fill.GetR() == 255 && fill.GetG() == 255 && fill.GetB() == 255,
+                "the panel is white at 20 percent opacity");
+            Check(bitmap.GetPixel(static_cast<int>(row.X + 2), static_cast<int>(row.Y + row.Height / 2),
+                &control) == Gdiplus::Ok && control.GetA() == 204 &&
+                control.GetR() <= 17 && control.GetG() <= 17 && control.GetB() <= 17,
+                "the black control at 75 percent opacity is composited over the panel");
             if (page == Page::Home)
             {
-                const Layout layout(width, height, view.navigation);
                 Gdiplus::Bitmap withFeedback(width, height, PixelFormat32bppPARGB);
                 view.feedback = L"Could not save bedrock-toolkit.ini";
                 {
                     Gdiplus::Graphics graphics(&withFeedback);
-                    graphics.Clear(Gdiplus::Color(1, 0, 0, 0));
+                    graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
                     painter.Draw(graphics, layout, view);
                 }
                 bool changed = false;
@@ -112,8 +120,8 @@ int wmain(int argc, wchar_t** argv)
     {
         TestLayout();
         if (argc == 3) TestSurface(argv[1], argv[2]);
-        std::puts(argc == 3 ? "Client Menu layout and window rendering tests passed." :
-            "Client Menu layout tests passed. window rendering skipped (game font unavailable).");
+        std::puts(argc == 3 ? "Client Menu layout and bitmap rendering tests passed." :
+            "Client Menu layout tests passed. Bitmap rendering skipped (game font unavailable).");
         return 0;
     }
     catch (const std::exception& error)

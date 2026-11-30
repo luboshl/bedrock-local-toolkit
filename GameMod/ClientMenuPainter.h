@@ -72,6 +72,15 @@ namespace clientmenu
             }
             return -1;
         }
+
+        bool OverSettingsList(Page page, float x, float y) const
+        {
+            if (page == Page::Home || items.size() <= 1) return false;
+            auto bounds = items[1].rect;
+            for (size_t i = 2; i < items.size(); ++i)
+                Gdiplus::RectF::Union(bounds, bounds, items[i].rect);
+            return bounds.Contains(x, y);
+        }
     };
 
     struct View
@@ -87,7 +96,7 @@ namespace clientmenu
     class Painter
     {
     public:
-        bool Start(const std::wstring& avatarFile, const std::wstring& fontPath)
+        bool Start(const std::wstring& avatarFile, const std::wstring& fontPath, const std::wstring& titlePath = {})
         {
             Gdiplus::GdiplusStartupInput options;
             if (Gdiplus::GdiplusStartup(&token_, &options, nullptr) != Gdiplus::Ok) return false;
@@ -99,6 +108,15 @@ namespace clientmenu
                 if (privateFonts_->AddFontFile(fontPath.c_str()) != Gdiplus::Ok) return false;
                 family_ = std::make_unique<Gdiplus::FontFamily>(L"Mojangles", privateFonts_.get());
             }
+            if (!titlePath.empty())
+            {
+                titleFonts_ = std::make_unique<Gdiplus::PrivateFontCollection>();
+                titleFamily_ = std::make_unique<Gdiplus::FontFamily>();
+                INT count = 0;
+                if (titleFonts_->AddFontFile(titlePath.c_str()) != Gdiplus::Ok ||
+                    titleFonts_->GetFamilies(1, titleFamily_.get(), &count) != Gdiplus::Ok || count != 1 ||
+                    !titleFamily_->IsAvailable()) titleFamily_.reset();
+            }
             return ready_ = family_->IsAvailable() && avatar_->GetLastStatus() == Gdiplus::Ok;
         }
 
@@ -107,6 +125,8 @@ namespace clientmenu
             ready_ = false;
             family_.reset();
             privateFonts_.reset();
+            titleFamily_.reset();
+            titleFonts_.reset();
             avatar_.reset();
             if (token_) Gdiplus::GdiplusShutdown(token_);
             token_ = 0;
@@ -122,18 +142,27 @@ namespace clientmenu
             graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
             const auto& panel = layout.panel;
             const float radius = (std::min)(panel.Width, panel.Height) * .052f;
-            auto box = [&](RectF bounds, float r, Color fill)
+            auto roundedPath = [](GraphicsPath& path, RectF bounds, float r)
             {
                 r = (std::min)(r, (std::min)(bounds.Width, bounds.Height) / 2);
-                GraphicsPath path;
                 path.AddArc(bounds.X, bounds.Y, r*2, r*2, 180, 90);
                 path.AddArc(bounds.GetRight()-r*2, bounds.Y, r*2, r*2, 270, 90);
                 path.AddArc(bounds.GetRight()-r*2, bounds.GetBottom()-r*2, r*2, r*2, 0, 90);
                 path.AddArc(bounds.X, bounds.GetBottom()-r*2, r*2, r*2, 90, 90);
                 path.CloseFigure();
+            };
+            auto box = [&](RectF bounds, float r, Color fill)
+            {
+                GraphicsPath path;
+                roundedPath(path, bounds, r);
                 SolidBrush brush(fill);
                 graphics.FillPath(&brush, &path);
             };
+            // Shadows surround the panel without changing its fill opacity.
+            GraphicsPath panelPath;
+            roundedPath(panelPath, panel, radius);
+            const auto shadowClip = graphics.Save();
+            graphics.SetClip(&panelPath, CombineModeExclude);
             for (int offset = 4; offset > 0; --offset)
             {
                 RectF shadow = panel;
@@ -147,11 +176,13 @@ namespace clientmenu
                 shadow.Y += radius * offset / 4;
                 box(shadow, radius, Color(static_cast<BYTE>(5 + offset * 2),0,0,0));
             }
+            graphics.Restore(shadowClip);
             box(panel, radius, Color(51,255,255,255));
             const Color cyan(255,0,204,255), white(255,255,255,255);
-            auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color)
+            auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color,
+                const FontFamily* family = nullptr)
             {
-                Font font(family_.get(), size, FontStyleRegular, UnitPixel);
+                Font font(family ? family : family_.get(), size, FontStyleRegular, UnitPixel);
                 StringFormat format;
                 format.SetAlignment(align);
                 format.SetLineAlignment(StringAlignmentCenter);
@@ -174,8 +205,8 @@ namespace clientmenu
                     graphics.Restore(state);
                     continue;
                 }
-                box(rect, radius * .55f, Color((view.navigation.page == Page::Home && hovered) ? 96 : 191,0,0,0));
-                if (view.navigation.page != Page::Home && hovered)
+                box(rect, radius * .55f, Color(191,0,0,0));
+                if (hovered)
                 {
                     RectF outer = rect;
                     outer.Inflate((std::max)(1.f, layout.fontSize / 12), (std::max)(1.f, layout.fontSize / 12));
@@ -195,10 +226,18 @@ namespace clientmenu
                 rect.Inflate(-layout.fontSize * .38f, 0);
                 if (view.navigation.page == Page::Home)
                 {
-                    std::wstring title = Label(item.control);
-                    if (!view.values[item.control].empty()) title += L"\n" + view.values[item.control];
-                    text(title, rect, layout.fontSize * 1.45f, StringAlignmentCenter,
-                        view.enabled[item.control] ? cyan : white);
+                    const auto& status = view.values[item.control];
+                    auto title = rect;
+                    if (!status.empty()) title.Height *= .6f;
+                    const auto color = view.enabled[item.control] ? cyan : white;
+                    text(Label(item.control), title, layout.fontSize * 1.45f, StringAlignmentCenter,
+                        color, titleFamily_.get());
+                    if (!status.empty())
+                    {
+                        rect.Y = title.GetBottom();
+                        rect.Height -= title.Height;
+                        text(status, rect, layout.fontSize, StringAlignmentCenter, color);
+                    }
                 }
                 else
                 {
@@ -230,7 +269,7 @@ namespace clientmenu
                     text(view.values[item.control], value, size, StringAlignmentFar, white);
                 }
             }
-            text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, Color(255,0,92,137));
+            text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, cyan);
         }
 
     private:
@@ -238,6 +277,8 @@ namespace clientmenu
         bool ready_ = false;
         std::unique_ptr<Gdiplus::Bitmap> avatar_;
         std::unique_ptr<Gdiplus::PrivateFontCollection> privateFonts_;
+        std::unique_ptr<Gdiplus::PrivateFontCollection> titleFonts_;
+        std::unique_ptr<Gdiplus::FontFamily> titleFamily_;
         std::unique_ptr<Gdiplus::FontFamily> family_;
     };
 }

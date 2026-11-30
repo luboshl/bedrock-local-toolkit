@@ -1,0 +1,250 @@
+#pragma once
+
+#include "ClientMenuDxgi.h"
+#include "ClientMenuProfile.h"
+#include "vendor/minhook/include/MinHook.h"
+#include <array>
+#include <intrin.h>
+#include <mutex>
+
+namespace clientmenu
+{
+    // These entry points come from COM objects created by the system runtime.
+    // Keep the original and installed bytes so detach can verify ownership.
+    struct GraphicsHook
+    {
+        void* target = nullptr;
+        void* trampoline = nullptr;
+        std::array<BYTE, 16> before{}, installed{};
+        bool enabled = false;
+        bool verified = false;
+
+        template<typename Method>
+        bool Install(void* method, HMODULE owner, void* detour, Method& original)
+        {
+            MEMORY_BASIC_INFORMATION memory{};
+            if (!owner || !VirtualQuery(method, &memory, sizeof(memory)) ||
+                memory.Type != MEM_IMAGE || memory.AllocationBase != owner ||
+                (memory.Protect & 0xff) != PAGE_EXECUTE_READ ||
+                !nametag::Read(reinterpret_cast<uintptr_t>(method), before.data(), before.size()))
+                return false;
+            // Reject pre-existing jump patches and verify the prologue again before enabling.
+            if (before[0] == 0xe9 || before[0] == 0xeb || before[0] == 0xcc ||
+                (before[0] == 0xff && before[1] == 0x25)) return false;
+            if (MH_CreateHook(method, detour, &trampoline) != MH_OK) return false;
+            target = method;
+            original = reinterpret_cast<Method>(trampoline);
+            if (!nametag::Matches(reinterpret_cast<uintptr_t>(target), before.data(), before.size()) ||
+                MH_EnableHook(target) != MH_OK) return false;
+            enabled = true;
+            return verified = nametag::Read(reinterpret_cast<uintptr_t>(target), installed.data(), installed.size());
+        }
+
+        bool Disable()
+        {
+            if (!target) return true;
+            const auto address = reinterpret_cast<uintptr_t>(target);
+            if (enabled)
+            {
+                if (!verified || !nametag::Matches(address, installed.data(), installed.size()) ||
+                    MH_DisableHook(target) != MH_OK) return false;
+                enabled = false;
+            }
+            return nametag::Matches(address, before.data(), before.size());
+        }
+
+        bool Remove()
+        {
+            if (!target) return true;
+            if (MH_RemoveHook(target) != MH_OK) return false;
+            *this = {};
+            return true;
+        }
+    };
+
+    namespace menupresent
+    {
+        using Microsoft::WRL::ComPtr;
+        using Present = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+        using Execute = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+
+        inline GraphicsHook presentHook, executeHook;
+        inline Present originalPresent;
+        inline Execute originalExecute;
+        inline std::atomic<HWND> window{};
+        inline std::atomic<bool> observing{false};
+        inline std::atomic<bool> drawing{false};
+        inline std::atomic<ULONGLONG> lastFrame{0};
+        inline std::atomic<ULONGLONG> lastDraw{0};
+        inline std::atomic<HRESULT> drawResult{S_OK};
+        inline std::atomic<DWORD> renderThread{0};
+        inline std::atomic<int> cursorX{32768}, cursorY{32768};
+        inline uintptr_t gameBase;
+        inline volatile LONG callbacks;
+        inline std::mutex graphicsMutex;
+        inline ComPtr<ID3D12CommandQueue> candidate;
+        inline DWORD candidateThread = 0;
+        inline bool multipleQueues = false;
+        inline std::shared_ptr<const MenuPixels> pixels;
+        inline DxgiPainter painter;
+
+        struct Callback
+        {
+            Callback() { InterlockedIncrement(&callbacks); }
+            ~Callback() { InterlockedDecrement(&callbacks); }
+        };
+
+        inline void STDMETHODCALLTYPE OnExecute(ID3D12CommandQueue* queue, UINT count,
+            ID3D12CommandList* const* lists)
+        {
+            const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+            Callback callback;
+            const DWORD thread = GetCurrentThreadId();
+            const DWORD knownThread = renderThread.load();
+            if (observing.load() && caller == gameBase + profile::kSubmit &&
+                (!knownThread || thread == knownThread) &&
+                queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT)
+            {
+                std::unique_lock lock(graphicsMutex, std::try_to_lock);
+                if (lock.owns_lock())
+                {
+                    if (!candidate || candidateThread != thread)
+                    {
+                        candidate = queue;
+                        candidateThread = thread;
+                        multipleQueues = false;
+                    }
+                    else if (candidate.Get() != queue) multipleQueues = true;
+                }
+            }
+            originalExecute(queue, count, lists);
+        }
+
+        inline HRESULT STDMETHODCALLTYPE OnPresent(IDXGISwapChain* chain, UINT interval, UINT flags)
+        {
+            const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+            Callback callback;
+            const HWND gameWindow = window.load();
+            if (observing.load() && gameWindow && caller == gameBase + profile::kPresent && !(flags & DXGI_PRESENT_TEST))
+            {
+                ComPtr<IDXGISwapChain3> chain3;
+                HWND output = nullptr;
+                BOOL fullscreen = TRUE;
+                if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&chain3))) &&
+                    SUCCEEDED(chain3->GetHwnd(&output)) && output == gameWindow &&
+                    SUCCEEDED(chain3->GetFullscreenState(&fullscreen, nullptr)) && !fullscreen)
+                {
+                    const DWORD thread = GetCurrentThreadId();
+                    renderThread.store(thread);
+                    std::unique_lock lock(graphicsMutex, std::try_to_lock);
+                    if (lock.owns_lock() && candidate && candidateThread == thread && !multipleQueues)
+                    {
+                        ComPtr<ID3D12Device> fromQueue, fromChain;
+                        if (SUCCEEDED(candidate->GetDevice(IID_PPV_ARGS(&fromQueue))) &&
+                            SUCCEEDED(chain3->GetDevice(IID_PPV_ARGS(&fromChain))) && fromQueue.Get() == fromChain.Get())
+                        {
+                            lastFrame.store(GetTickCount64());
+                            if (drawing.load() && GetForegroundWindow() == gameWindow)
+                            {
+                                const auto menu = std::atomic_load(&pixels);
+                                if (menu)
+                                {
+                                    const auto result = painter.Draw(chain3.Get(), candidate.Get(), menu, D2D1::Point2F(
+                                        cursorX.load() / 65536.0f, cursorY.load() / 65536.0f));
+                                    drawResult.store(result);
+                                    if (SUCCEEDED(result)) lastDraw.store(GetTickCount64());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return originalPresent(chain, interval, flags);
+        }
+
+        inline bool Start(uintptr_t base)
+        {
+            if (!profile::Verify(base)) return false;
+            gameBase = base;
+            const HWND probe = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", nullptr, WS_POPUP,
+                0, 0, 64, 64, nullptr, nullptr, nullptr, nullptr);
+            if (!probe) return false;
+            ComPtr<IDXGIFactory2> factory;
+            ComPtr<ID3D12Device> device;
+            ComPtr<ID3D12CommandQueue> queue;
+            ComPtr<IDXGISwapChain1> chain;
+            D3D12_COMMAND_QUEUE_DESC queueDesc{};
+            DXGI_SWAP_CHAIN_DESC1 chainDesc{};
+            chainDesc.Width = chainDesc.Height = 64;
+            chainDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            chainDesc.SampleDesc.Count = 1;
+            chainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            chainDesc.BufferCount = 2;
+            chainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+
+            bool ready = false;
+            if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+                SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))) &&
+                SUCCEEDED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue))) &&
+                SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), probe, &chainDesc, nullptr, nullptr, &chain)))
+            {
+                const auto presentMethods = *reinterpret_cast<void***>(chain.Get());
+                const auto queueMethods = *reinterpret_cast<void***>(queue.Get());
+                ready = presentHook.Install(presentMethods[8], GetModuleHandleW(L"dxgi.dll"),
+                    reinterpret_cast<void*>(&OnPresent), originalPresent) &&
+                    executeHook.Install(queueMethods[10], GetModuleHandleW(L"D3D12Core.dll"),
+                        reinterpret_cast<void*>(&OnExecute), originalExecute);
+            }
+            chain.Reset();
+            DestroyWindow(probe);
+            observing.store(ready);
+            return ready;
+        }
+
+        inline bool Stop(HMODULE module, SIZE_T size)
+        {
+            drawing.store(false);
+            observing.store(false);
+            if (!presentHook.Disable() || !executeHook.Disable() ||
+                InterlockedCompareExchange(&callbacks, 0, 0) != 0) return false;
+            if (presentHook.target || executeHook.target)
+            {
+                std::array<MEMORY_BASIC_INFORMATION, 2> memory{};
+                const void* trampolines[]{presentHook.trampoline, executeHook.trampoline};
+                for (size_t i = 0; i < memory.size(); ++i)
+                    if (trampolines[i] && !VirtualQuery(trampolines[i], &memory[i], sizeof(memory[i]))) return false;
+                nametag::FrozenThreads frozen;
+                if (!frozen.Freeze() || !frozen.Outside(reinterpret_cast<uintptr_t>(module), size) ||
+                    InterlockedCompareExchange(&callbacks, 0, 0) != 0) return false;
+                for (const auto& range : memory)
+                    if (range.BaseAddress && !frozen.Outside(reinterpret_cast<uintptr_t>(range.BaseAddress),
+                        range.RegionSize)) return false;
+            }
+            if (!presentHook.Remove() || !executeHook.Remove()) return false;
+            painter.Reset();
+            candidate.Reset();
+            candidateThread = 0;
+            renderThread.store(0);
+            lastFrame.store(0);
+            lastDraw.store(0);
+            std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>{});
+            return true;
+        }
+    }
+
+    inline bool RemoveMenuInputHook(GraphicsHook& hook, HMODULE module, SIZE_T size, volatile LONG& callbacks)
+    {
+        if (!hook.target) return true;
+        MEMORY_BASIC_INFORMATION memory{};
+        if (!hook.Disable() || !VirtualQuery(hook.trampoline, &memory, sizeof(memory)) ||
+            InterlockedCompareExchange(&callbacks, 0, 0) != 0)
+            return false;
+        {
+            nametag::FrozenThreads frozen;
+            if (!frozen.Freeze() || !frozen.Outside(reinterpret_cast<uintptr_t>(module), size) ||
+                !frozen.Outside(reinterpret_cast<uintptr_t>(memory.BaseAddress), memory.RegionSize) ||
+                InterlockedCompareExchange(&callbacks, 0, 0) != 0) return false;
+        }
+        return hook.Remove();
+    }
+}

@@ -231,16 +231,21 @@ namespace
         ZoomKeyboardHookProc(HC_ACTION, WM_KEYUP, reinterpret_cast<LPARAM>(&zoomKey));
 
         g_menuNavigation.Show(Page::Zoom);
+        g_menuHasSelection = false;
+        ApplyMenuKey(VK_RETURN, false);
+        Check(!g_menuHasSelection && !g_menuEditing, "Enter does not activate an unselected setting");
         g_menuEditing = true;
         g_menuFeedback.clear();
-        OverlayWindowProc(nullptr, WM_SYSKEYDOWN, VK_F10, 1UL << 29);
-        Check(g_menuEditing && g_menuFeedback.empty(), "Alt system keys do not reach the menu editor");
-        OverlayWindowProc(nullptr, WM_SYSKEYDOWN, VK_F10, 1UL << 30);
-        Check(g_menuEditing && g_menuFeedback.empty(), "repeated system keys do not reach the menu editor");
-        OverlayWindowProc(nullptr, WM_SYSKEYDOWN, VK_F10, 0);
-        Check(g_menuEditing && !g_menuFeedback.empty(), "conflicting F10 system key reports a conflict");
+        KBDLLHOOKSTRUCT systemKey{};
+        systemKey.vkCode = VK_F10;
+        systemKey.flags = LLKHF_ALTDOWN;
+        Check(!CaptureMenuKey(systemKey, true, false) && g_menuKeysPending.empty(),
+            "Alt system keys are not queued for the menu");
+        CaptureMenuKey(systemKey, false, true);
+        ApplyMenuKey(VK_F10, false);
+        Check(g_menuEditing && !g_menuFeedback.empty(), "conflicting F10 reports a conflict");
         g_menuConfig.exitKey = VK_F11;
-        OverlayWindowProc(nullptr, WM_SYSKEYDOWN, VK_F10, 0);
+        ApplyMenuKey(VK_F10, false);
         std::wstring saved;
         Check(!g_menuEditing && g_menuConfig.zoomKey == VK_F10 &&
             ReadToolkitConfigValue(L"Shortcuts", L"Zoom", saved, config.Path()) && saved == L"F10",
@@ -848,12 +853,30 @@ namespace
             "Zoom preserves an external sensitivity change smaller than the tolerance");
     }
 
-    void TestOverlayVisibilityPositionFlags()
+    void TestMenuWheel()
     {
-        Check((OverlayPositionFlags(false) & SWP_SHOWWINDOW) == 0,
-            "positioning a hidden overlay does not show it");
-        Check((OverlayPositionFlags(true) & SWP_SHOWWINDOW) != 0,
-            "positioning a visible overlay keeps it shown");
+        g_menuNavigation.Show(Page::Zoom);
+        g_menuSize = {500, 260};
+        g_menuScroll = 0;
+        g_menuWheelRemainder = 0;
+        const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+        const auto row = layout.items[1].rect;
+        g_menuCursor = {0, 0};
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, 0, 0, -WHEEL_DELTA});
+        Check(g_menuScroll == 0 && g_menuWheelRemainder == 0, "wheel outside the list is ignored");
+        g_menuCursor = {static_cast<LONG>(row.X + row.Width / 2), static_cast<LONG>(row.Y + row.Height / 2)};
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, g_menuCursor.x, g_menuCursor.y, -WHEEL_DELTA / 2});
+        Check(g_menuScroll == 0, "a partial notch is retained");
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, g_menuCursor.x, g_menuCursor.y, -WHEEL_DELTA / 2});
+        Check(g_menuScroll == 1 && g_menuWheelRemainder == 0, "one notch scrolls one row");
+        g_menuEditing = true;
+        UseMenuMouseEvent({MenuMouseEvent::Left, g_menuCursor.x, g_menuCursor.y});
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, g_menuCursor.x, g_menuCursor.y, -WHEEL_DELTA});
+        Check(g_menuEditing && g_menuNavigation.Selected() == ActivationKey && g_menuScroll == 1,
+            "mouse input keeps an unfinished edit on its current setting");
+        g_menuEditing = false;
+        g_menuNavigation.Show(Page::Home);
+        g_menuScroll = -1;
     }
 
     struct DiagnosticWriterScope
@@ -1672,7 +1695,7 @@ int main()
         TestQuickZoomPressBeforeWorkerIteration();
         TestMessageHookOwnership();
         TestWorkerWaitMessages();
-        TestOverlayVisibilityPositionFlags();
+        TestMenuWheel();
         TestZoomWheelTransitionRetargeting();
         TestDeepZoomTransitionTiming();
         {

@@ -3470,6 +3470,7 @@ namespace
     int g_menuFpsSize = fpscounter::kDefaultFontSize;
     bool g_menuFpsReady = false;
     bool g_menuPainted = false;
+    bool g_menuHasSelection = false;
     std::wstring g_menuFontPath;
 
     MenuSetting SettingForRow(int row)
@@ -3622,6 +3623,17 @@ namespace
 
     void ApplyMenuKey(int key, HWND gameWindow, bool fpsReady)
     {
+        if (g_menuOpen.load() && g_menuEditing)
+        {
+            if (key == VK_ESCAPE)
+            {
+                g_menuEditing = false;
+                g_menuFeedback.clear();
+            }
+            else EditMenuValue(g_menuNavigation.Selected(), key);
+            InvalidateRect(g_overlayWindow, nullptr, FALSE);
+            return;
+        }
         if (key == 'K' || key == VK_ESCAPE)
         {
             const bool open = key == 'K' && !g_menuOpen.load() && MenuHostReady();
@@ -3632,6 +3644,7 @@ namespace
             g_menuEditing = false;
             g_menuFeedback.clear();
             g_menuNavigation.Show(Page::Home);
+            g_menuHasSelection = false;
             g_menuFpsReady = fpsReady;
             const auto fpsSettings = fpscounter::LoadSettings(g_toolkitConfigPath);
             g_menuFpsEnabled = fpsSettings.enabled;
@@ -3647,12 +3660,12 @@ namespace
         {
             g_menuHover = g_menuScroll = -1;
             auto control = g_menuNavigation.Selected();
-            if (g_menuEditing) EditMenuValue(control, key);
-            else if (key == VK_RETURN) ActivateMenuControl(control);
-            else if (key == VK_APPS) { g_menuNavigation.OpenSettings(); g_menuFeedback.clear(); }
-            else if (key == VK_UP || key == VK_DOWN) g_menuNavigation.Move(0, key == VK_DOWN ? 1 : -1);
+            if (key == VK_RETURN) { g_menuHasSelection = true; ActivateMenuControl(control); }
+            else if (key == VK_APPS) { g_menuHasSelection = true; g_menuNavigation.OpenSettings(); g_menuHasSelection = false; g_menuFeedback.clear(); }
+            else if (key == VK_UP || key == VK_DOWN) { g_menuHasSelection = true; g_menuNavigation.Move(0, key == VK_DOWN ? 1 : -1); }
             else if (key == VK_LEFT || key == VK_RIGHT)
             {
+                g_menuHasSelection = true;
                 auto setting = SettingForRow(control);
                 if (g_menuNavigation.page == Page::Home || !setting.key) g_menuNavigation.Move(key == VK_RIGHT ? 1 : -1, 0);
                 else if (setting.step) SaveMenuNumber(control, std::clamp(setting.value +
@@ -3667,6 +3680,7 @@ namespace
         View view;
         view.navigation = g_menuNavigation;
         view.hover = g_menuHover;
+        view.hasSelection = g_menuHasSelection;
         view.feedback = view.navigation.page == Page::General ? kToolkitVersion : g_menuFeedback;
         auto status = [&](Control control, LONG readiness, bool enabled)
         {
@@ -3757,12 +3771,23 @@ namespace
                 Layout layout(rect.right, rect.bottom, g_menuNavigation, g_menuScroll);
                 if (message == WM_MOUSEWHEEL)
                 {
-                    g_menuWheelRemainder += GET_WHEEL_DELTA_WPARAM(wParam);
-                    int rows = g_menuWheelRemainder / WHEEL_DELTA;
-                    g_menuWheelRemainder %= WHEEL_DELTA;
-                    g_menuScroll = Layout(rect.right, rect.bottom, g_menuNavigation,
-                        (std::max)(0,layout.firstRow - rows)).firstRow;
-                    g_menuHover = -1;
+                    POINT cursor{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+                    ScreenToClient(window, &cursor);
+                    const bool overList = g_menuNavigation.page != Page::Home &&
+                        std::any_of(layout.items.begin(), layout.items.end(), [&](const clientmenu::Item& item)
+                        {
+                            return item.control != Avatar && item.rect.Contains(
+                                static_cast<Gdiplus::REAL>(cursor.x), static_cast<Gdiplus::REAL>(cursor.y));
+                        });
+                    if (overList)
+                    {
+                        g_menuWheelRemainder += GET_WHEEL_DELTA_WPARAM(wParam);
+                        int rows = g_menuWheelRemainder / WHEEL_DELTA;
+                        g_menuWheelRemainder %= WHEEL_DELTA;
+                        g_menuScroll = Layout(rect.right, rect.bottom, g_menuNavigation,
+                            (std::max)(0,layout.firstRow - rows)).firstRow;
+                        g_menuHover = -1;
+                    }
                 }
                 else
                 {
@@ -3773,11 +3798,13 @@ namespace
                     {
                         g_menuEditing = false;
                         g_menuNavigation.index = hit;
+                        g_menuHasSelection = true;
                         auto page = g_menuNavigation.page;
                         if (message == WM_LBUTTONDOWN) ActivateMenuControl(g_menuNavigation.Selected());
                         else if (g_menuNavigation.Selected() != Settings) g_menuNavigation.OpenSettings();
                         if (page != g_menuNavigation.page)
                         {
+                            g_menuHasSelection = false;
                             g_menuScroll = g_menuHover = -1;
                             g_menuWheelRemainder = 0;
                             g_menuFeedback.clear();

@@ -387,17 +387,16 @@ namespace
         {
             std::lock_guard lock(mutex_);
             const DWORD thread = GetCurrentThreadId();
-            POINT point{};
-            RECT client{};
             if (!wanted_ || GetForegroundWindow() != wanted_ ||
-                GetWindowThreadProcessId(wanted_, nullptr) != thread ||
-                !GetCursorPos(&point) || !ScreenToClient(wanted_, &point) ||
-                !GetClientRect(wanted_, &client) || !PtInRect(&client, point))
+                GetWindowThreadProcessId(wanted_, nullptr) != thread)
             {
                 if (owner_ == thread)
                 {
                     if (GetCursor() == arrow_) SetCursor(previous_);
                     while (showCalls_ > 0) { ShowCursor(FALSE); --showCalls_; }
+                    if (releasedCapture_ && !GetCapture() && GetForegroundWindow() == releasedCapture_ &&
+                        screens::AllowsShortcuts()) SetCapture(releasedCapture_);
+                    releasedCapture_ = nullptr;
                     owner_ = 0;
                 }
                 return;
@@ -408,6 +407,7 @@ namespace
             {
                 arrow_ = LoadCursorW(nullptr, IDC_ARROW);
                 if (!arrow_) return;
+                releasedCapture_ = GetCapture() == wanted_ && ReleaseCapture() ? wanted_ : nullptr;
                 previous_ = SetCursor(arrow_);
                 owner_ = thread;
                 CURSORINFO info{sizeof(info)};
@@ -416,7 +416,15 @@ namespace
                     do { ++showCalls_; } while (ShowCursor(TRUE) < 0);
                 }
             }
-            else if (GetCursor() != arrow_) previous_ = SetCursor(arrow_);
+            else
+            {
+                POINT point{};
+                RECT client{};
+                const bool inside = GetCursorPos(&point) && ScreenToClient(wanted_, &point) &&
+                    GetClientRect(wanted_, &client) && PtInRect(&client, point);
+                // Windows selects caption and sizing cursors in the nonclient area.
+                if (!GetCursor() || (inside && GetCursor() != arrow_)) SetCursor(arrow_);
+            }
         }
 
         bool ReadyToUnhook(DWORD thread)
@@ -437,6 +445,7 @@ namespace
     private:
         std::mutex mutex_;
         HWND wanted_ = nullptr;
+        HWND releasedCapture_ = nullptr;
         std::atomic<DWORD> owner_{0};
         HCURSOR arrow_ = nullptr, previous_ = nullptr;
         int showCalls_ = 0;
@@ -3201,22 +3210,25 @@ namespace
                 message->hwnd == menupresent::window.load() && MenuCapturesInput())
             {
                 POINT cursor = message->pt;
-                if (ScreenToClient(message->hwnd, &cursor))
+                RECT client{};
+                GUITHREADINFO gui{sizeof(gui)};
+                if (!GetClientRect(message->hwnd, &client) || !ScreenToClient(message->hwnd, &cursor) ||
+                    !PtInRect(&client, cursor) ||
+                    (GetGUIThreadInfo(GetCurrentThreadId(), &gui) && (gui.flags & GUI_INMOVESIZE)))
+                    return CallNextHookEx(nullptr, code, removeFlag, data);
+                switch (message->message)
                 {
-                    switch (message->message)
-                    {
-                    case WM_LBUTTONDOWN:
-                        QueueMenuMouse({MenuMouseEvent::Left, cursor.x, cursor.y});
-                        break;
-                    case WM_RBUTTONDOWN:
-                        QueueMenuMouse({MenuMouseEvent::Right, cursor.x, cursor.y});
-                        break;
-                    case WM_MOUSEWHEEL:
-                        // Legacy wheel messages are the sole scrolling source for the menu.
-                        QueueMenuMouse({MenuMouseEvent::Wheel, cursor.x, cursor.y,
-                            GET_WHEEL_DELTA_WPARAM(message->wParam)});
-                        break;
-                    }
+                case WM_LBUTTONDOWN:
+                    QueueMenuMouse({MenuMouseEvent::Left, cursor.x, cursor.y});
+                    break;
+                case WM_RBUTTONDOWN:
+                    QueueMenuMouse({MenuMouseEvent::Right, cursor.x, cursor.y});
+                    break;
+                case WM_MOUSEWHEEL:
+                    // Legacy wheel messages are the sole scrolling source for the menu.
+                    QueueMenuMouse({MenuMouseEvent::Wheel, cursor.x, cursor.y,
+                        GET_WHEEL_DELTA_WPARAM(message->wParam)});
+                    break;
                 }
                 message->message = WM_NULL;
                 message->wParam = 0;

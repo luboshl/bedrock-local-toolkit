@@ -68,8 +68,9 @@ namespace clientmenu
                 const auto destination = D2D1::RectF(0, 0, static_cast<float>(size.width), static_cast<float>(size.height));
                 canvas_->SetTarget(target.Get());
                 canvas_->BeginDraw();
-                canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-                canvas_->DrawImage(blur_.Get());
+                // DrawImage selects its blend operation through its composite mode.
+                canvas_->DrawImage(blur_.Get(), nullptr, &destination, D2D1_INTERPOLATION_MODE_LINEAR,
+                    D2D1_COMPOSITE_MODE_SOURCE_COPY);
                 canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 canvas_->DrawBitmap(interface_.Get(), &destination, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
                 result = canvas_->EndDraw();

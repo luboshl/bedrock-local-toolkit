@@ -86,7 +86,6 @@ namespace clientmenu
     struct View
     {
         Navigation navigation;
-        int hover = -1;
         bool hasSelection = false;
         std::wstring feedback;
         std::wstring values[CloseKeys + 1];
@@ -193,7 +192,6 @@ namespace clientmenu
             for (const auto& item : layout.items)
             {
                 RectF rect = item.rect;
-                const bool hovered = view.hover == item.index;
                 const bool selected = view.hasSelection && view.navigation.Selected() == item.control;
                 if (item.control == Avatar)
                 {
@@ -205,24 +203,8 @@ namespace clientmenu
                     graphics.Restore(state);
                     continue;
                 }
-                box(rect, radius * .55f, Color(191,0,0,0));
-                if (hovered)
-                {
-                    RectF outer = rect;
-                    outer.Inflate((std::max)(1.f, layout.fontSize / 12), (std::max)(1.f, layout.fontSize / 12));
-                    Pen outline(white, (std::max)(1.f, layout.fontSize / 12));
-                    GraphicsPath path;
-                    path.AddRectangle(outer);
-                    graphics.DrawPath(&outline, &path);
-                }
-                else if (selected && view.navigation.page != Page::Home)
-                {
-                    // Keyboard selection stays visibly distinct from the white mouse-hover outline.
-                    SolidBrush marker(cyan);
-                    RectF selection(rect.X + layout.fontSize * .12f, rect.Y + layout.fontSize * .30f,
-                        (std::max)(2.f, layout.fontSize / 7), rect.Height - layout.fontSize * .60f);
-                    graphics.FillRectangle(&marker, selection);
-                }
+                const BYTE shade = selected ? 36 : 0;
+                box(rect, radius * .55f, Color(191,shade,shade,shade));
                 rect.Inflate(-layout.fontSize * .38f, 0);
                 if (view.navigation.page == Page::Home)
                 {

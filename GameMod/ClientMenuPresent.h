@@ -6,6 +6,7 @@
 #include <array>
 #include <intrin.h>
 #include <mutex>
+#include <utility>
 
 namespace clientmenu
 {
@@ -77,14 +78,50 @@ namespace clientmenu
         inline std::atomic<ULONGLONG> lastFrame{0};
         inline std::atomic<ULONGLONG> lastDraw{0};
         inline std::atomic<HRESULT> drawResult{S_OK};
-        inline std::atomic<DWORD> renderThread{0};
-        inline std::atomic<int> cursorX{32768}, cursorY{32768};
         inline uintptr_t gameBase;
         inline volatile LONG callbacks;
         inline std::mutex graphicsMutex;
-        inline ComPtr<ID3D12CommandQueue> candidate;
-        inline DWORD candidateThread = 0;
-        inline bool multipleQueues = false;
+        // A worker can submit its next frame before another worker presents.
+        // Each thread keeps its own evidence; the module holds the COM references
+        // so detach can release even a submission whose worker never presented.
+        using Queue = ComPtr<ID3D12CommandQueue>;
+        inline std::array<Queue, 64> pendingQueues{};
+        inline std::mutex submissionMutex;
+        inline thread_local Queue* frameQueue = nullptr;
+        inline thread_local bool frameRefused = false;
+
+        inline void RecordSubmission(ID3D12CommandQueue* queue)
+        {
+            if (frameRefused) return;
+            if (frameQueue)
+            {
+                frameRefused = frameQueue->Get() != queue;
+                return;
+            }
+            std::lock_guard lock(submissionMutex);
+            for (auto& pending : pendingQueues)
+            {
+                if (pending) continue;
+                pending = queue;
+                frameQueue = std::addressof(pending);
+                return;
+            }
+            frameRefused = true;
+        }
+
+        inline Queue TakeSubmission()
+        {
+            Queue queue;
+            if (frameQueue)
+            {
+                std::lock_guard lock(submissionMutex);
+                queue = std::move(*frameQueue);
+                frameQueue = nullptr;
+            }
+            if (std::exchange(frameRefused, false)) return {};
+            return queue;
+        }
+
         inline std::shared_ptr<const MenuPixels> pixels;
         inline DxgiPainter painter;
 
@@ -99,24 +136,9 @@ namespace clientmenu
         {
             const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
             Callback callback;
-            const DWORD thread = GetCurrentThreadId();
-            const DWORD knownThread = renderThread.load();
             if (observing.load() && caller == gameBase + profile::kSubmit &&
-                (!knownThread || thread == knownThread) &&
                 queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT)
-            {
-                std::unique_lock lock(graphicsMutex, std::try_to_lock);
-                if (lock.owns_lock())
-                {
-                    if (!candidate || candidateThread != thread)
-                    {
-                        candidate = queue;
-                        candidateThread = thread;
-                        multipleQueues = false;
-                    }
-                    else if (candidate.Get() != queue) multipleQueues = true;
-                }
-            }
+                RecordSubmission(queue);
             originalExecute(queue, count, lists);
         }
 
@@ -125,35 +147,30 @@ namespace clientmenu
             const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
             Callback callback;
             const HWND gameWindow = window.load();
-            if (observing.load() && gameWindow && caller == gameBase + profile::kPresent && !(flags & DXGI_PRESENT_TEST))
+            if (observing.load() && caller == gameBase + profile::kPresent && !(flags & DXGI_PRESENT_TEST))
             {
+                const auto candidate = TakeSubmission();
                 ComPtr<IDXGISwapChain3> chain3;
                 HWND output = nullptr;
                 BOOL fullscreen = TRUE;
-                if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&chain3))) &&
+                if (candidate && gameWindow && SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&chain3))) &&
                     SUCCEEDED(chain3->GetHwnd(&output)) && output == gameWindow &&
                     SUCCEEDED(chain3->GetFullscreenState(&fullscreen, nullptr)) && !fullscreen)
                 {
-                    const DWORD thread = GetCurrentThreadId();
-                    renderThread.store(thread);
-                    std::unique_lock lock(graphicsMutex, std::try_to_lock);
-                    if (lock.owns_lock() && candidate && candidateThread == thread && !multipleQueues)
+                    ComPtr<ID3D12Device> fromQueue, fromChain;
+                    if (SUCCEEDED(candidate->GetDevice(IID_PPV_ARGS(&fromQueue))) &&
+                        SUCCEEDED(chain3->GetDevice(IID_PPV_ARGS(&fromChain))) && fromQueue.Get() == fromChain.Get())
                     {
-                        ComPtr<ID3D12Device> fromQueue, fromChain;
-                        if (SUCCEEDED(candidate->GetDevice(IID_PPV_ARGS(&fromQueue))) &&
-                            SUCCEEDED(chain3->GetDevice(IID_PPV_ARGS(&fromChain))) && fromQueue.Get() == fromChain.Get())
+                        lastFrame.store(GetTickCount64());
+                        if (drawing.load() && GetForegroundWindow() == gameWindow)
                         {
-                            lastFrame.store(GetTickCount64());
-                            if (drawing.load() && GetForegroundWindow() == gameWindow)
+                            const auto menu = std::atomic_load(&pixels);
+                            if (menu)
                             {
-                                const auto menu = std::atomic_load(&pixels);
-                                if (menu)
-                                {
-                                    const auto result = painter.Draw(chain3.Get(), candidate.Get(), menu, D2D1::Point2F(
-                                        cursorX.load() / 65536.0f, cursorY.load() / 65536.0f));
-                                    drawResult.store(result);
-                                    if (SUCCEEDED(result)) lastDraw.store(GetTickCount64());
-                                }
+                                std::lock_guard lock(graphicsMutex);
+                                const auto result = painter.Draw(chain3.Get(), candidate.Get(), menu);
+                                drawResult.store(result);
+                                if (SUCCEEDED(result)) lastDraw.store(GetTickCount64());
                             }
                         }
                     }
@@ -222,9 +239,7 @@ namespace clientmenu
             }
             if (!presentHook.Remove() || !executeHook.Remove()) return false;
             painter.Reset();
-            candidate.Reset();
-            candidateThread = 0;
-            renderThread.store(0);
+            pendingQueues = {};
             lastFrame.store(0);
             lastDraw.store(0);
             std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>{});

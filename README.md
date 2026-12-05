@@ -39,15 +39,15 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Client Menu | K | Shows local status, module switches, and settings inside the game frame over blurred, live gameplay. |
 | Safe detach | F10 | Restores modified values and hooks, then detaches the module when restoration is safe. |
 
-Press **K** during gameplay to open the toolkit window over Minecraft. Use it
-in windowed or borderless play. Left-click a module to toggle it, right-click
+Press **K** during windowed or borderless gameplay to open the menu over the lightly blurred world.
+Use the Windows mouse pointer to interact. Left-click a module to toggle it, right-click
 Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
 Scroll the wheel to reach additional rows in smaller windows. Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
 settings. Select the avatar and press **Enter** to return Home. In a settings page,
 press **Enter** to edit the selected value. **Esc** and **K** close the menu.
-Closing returns focus to Minecraft. Switching to another application dismisses the menu.
-Minecraft can show its pause screen when the menu takes focus. Select **Resume Game** to continue.
+Closing restores Minecraft's mouse controls. Switching applications suspends the menu.
+Return to Minecraft to continue on the same page. If the game paused, select **Resume Game**.
 K is reserved for the menu. The launcher flags conflicting shortcuts in older
 configurations. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 

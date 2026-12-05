@@ -32,7 +32,7 @@ namespace clientmenu
 
     public:
         HRESULT Draw(IDXGISwapChain3* chain, ID3D12CommandQueue* queue,
-            const std::shared_ptr<const MenuPixels>& menu, D2D1_POINT_2F cursor)
+            const std::shared_ptr<const MenuPixels>& menu)
         {
             if (queue_.Get() != queue && !Initialize(queue)) return E_NOINTERFACE;
             Ptr<ID3D12Resource> buffer;
@@ -68,11 +68,11 @@ namespace clientmenu
                 const auto destination = D2D1::RectF(0, 0, static_cast<float>(size.width), static_cast<float>(size.height));
                 canvas_->SetTarget(target.Get());
                 canvas_->BeginDraw();
-                canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-                canvas_->DrawImage(blur_.Get());
+                // DrawImage selects its blend operation through its composite mode.
+                canvas_->DrawImage(blur_.Get(), nullptr, &destination, D2D1_INTERPOLATION_MODE_LINEAR,
+                    D2D1_COMPOSITE_MODE_SOURCE_COPY);
                 canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 canvas_->DrawBitmap(interface_.Get(), &destination, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
-                DrawCursor(cursor.x * destination.right, cursor.y * destination.bottom);
                 result = canvas_->EndDraw();
                 canvas_->SetTarget(nullptr);
             }
@@ -92,8 +92,6 @@ namespace clientmenu
             interface_.Reset();
             scene_.Reset();
             blur_.Reset();
-            cursorWhite_.Reset();
-            cursorBlack_.Reset();
             canvas_.Reset();
             interop_.Reset();
             context_.Reset();
@@ -118,11 +116,9 @@ namespace clientmenu
                 FAILED(factory->CreateDevice(dxgi.Get(), &device2d)) ||
                 FAILED(device2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas_)) ||
                 FAILED(canvas_->CreateEffect(CLSID_D2D1GaussianBlur, &blur_)) ||
-                FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 7.0f)) ||
+                FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 2.0f)) ||
                 FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED)) ||
-                FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD)) ||
-                FAILED(canvas_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &cursorWhite_)) ||
-                FAILED(canvas_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), &cursorBlack_)))
+                FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD)))
             {
                 Reset();
                 return false;
@@ -156,17 +152,6 @@ namespace clientmenu
             return S_OK;
         }
 
-        void DrawCursor(float x, float y)
-        {
-            const float length = 7.0f;
-            for (auto brush : {cursorBlack_.Get(), cursorWhite_.Get()})
-            {
-                const float width = brush == cursorBlack_.Get() ? 4.0f : 2.0f;
-                canvas_->DrawLine(D2D1::Point2F(x - length, y), D2D1::Point2F(x + length, y), brush, width);
-                canvas_->DrawLine(D2D1::Point2F(x, y - length), D2D1::Point2F(x, y + length), brush, width);
-            }
-        }
-
         Ptr<ID3D12CommandQueue> queue_;
         Ptr<ID3D11DeviceContext> context_;
         Ptr<ID3D11On12Device> interop_;
@@ -174,8 +159,6 @@ namespace clientmenu
         Ptr<ID2D1Effect> blur_;
         Ptr<ID2D1Bitmap1> scene_;
         Ptr<ID2D1Bitmap1> interface_;
-        Ptr<ID2D1SolidColorBrush> cursorWhite_;
-        Ptr<ID2D1SolidColorBrush> cursorBlack_;
         std::shared_ptr<const MenuPixels> uploaded_;
     };
 }

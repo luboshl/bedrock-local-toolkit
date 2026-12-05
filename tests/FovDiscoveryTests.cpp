@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <thread>
 
 namespace
 {
@@ -853,6 +854,43 @@ namespace
             "Zoom preserves an external sensitivity change smaller than the tolerance");
     }
 
+    void TestMenuFrameSubmissions()
+    {
+        using namespace clientmenu::menupresent;
+        ComPtr<IDXGIFactory4> factory;
+        ComPtr<IDXGIAdapter> warp;
+        ComPtr<ID3D12Device> device;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))) ||
+            FAILED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))))
+        {
+            std::puts("Client Menu queue test skipped (D3D12 WARP unavailable).");
+            return;
+        }
+        D3D12_COMMAND_QUEUE_DESC desc{};
+        Queue first, second;
+        Check(SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&first))) &&
+            SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&second))), "create test queues");
+
+        RecordSubmission(first.Get());
+        bool isolated = false;
+        std::thread worker([&] {
+            const bool startedEmpty = !TakeSubmission();
+            RecordSubmission(second.Get());
+            RecordSubmission(second.Get());
+            isolated = startedEmpty && TakeSubmission().Get() == second.Get();
+        });
+        worker.join();
+        Check(isolated && TakeSubmission().Get() == first.Get() && !TakeSubmission(),
+            "interleaved workers each consume their own frame once");
+        RecordSubmission(first.Get());
+        RecordSubmission(second.Get());
+        Check(!TakeSubmission(), "two direct queues on one worker refuse that frame");
+        RecordSubmission(second.Get());
+        Check(TakeSubmission().Get() == second.Get(), "a subsequent unambiguous frame recovers");
+        std::puts("Client Menu interleaved D3D12 submission tests passed.");
+    }
+
     void TestMenuWheel()
     {
         g_menuNavigation.Show(Page::Zoom);
@@ -861,17 +899,16 @@ namespace
         g_menuWheelRemainder = 0;
         const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
         const auto row = layout.items[1].rect;
-        g_menuCursor = {0, 0};
         UseMenuMouseEvent({MenuMouseEvent::Wheel, 0, 0, -WHEEL_DELTA});
         Check(g_menuScroll == 0 && g_menuWheelRemainder == 0, "wheel outside the list is ignored");
-        g_menuCursor = {static_cast<LONG>(row.X + row.Width / 2), static_cast<LONG>(row.Y + row.Height / 2)};
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, g_menuCursor.x, g_menuCursor.y, -WHEEL_DELTA / 2});
+        const POINT cursor{static_cast<LONG>(row.X + row.Width / 2), static_cast<LONG>(row.Y + row.Height / 2)};
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
         Check(g_menuScroll == 0, "a partial notch is retained");
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, g_menuCursor.x, g_menuCursor.y, -WHEEL_DELTA / 2});
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
         Check(g_menuScroll == 1 && g_menuWheelRemainder == 0, "one notch scrolls one row");
         g_menuEditing = true;
-        UseMenuMouseEvent({MenuMouseEvent::Left, g_menuCursor.x, g_menuCursor.y});
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, g_menuCursor.x, g_menuCursor.y, -WHEEL_DELTA});
+        UseMenuMouseEvent({MenuMouseEvent::Left, cursor.x, cursor.y});
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA});
         Check(g_menuEditing && g_menuNavigation.Selected() == ActivationKey && g_menuScroll == 1,
             "mouse input keeps an unfinished edit on its current setting");
         g_menuEditing = false;
@@ -1696,6 +1733,7 @@ int main()
         TestMessageHookOwnership();
         TestWorkerWaitMessages();
         TestMenuWheel();
+        TestMenuFrameSubmissions();
         TestZoomWheelTransitionRetargeting();
         TestDeepZoomTransitionTiming();
         {

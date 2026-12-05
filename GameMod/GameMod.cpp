@@ -323,13 +323,11 @@ namespace
     using namespace clientmenu;
     Navigation g_menuNavigation;
     Painter g_menuPainter;
-    int g_menuHover = -1;
     int g_menuScroll = -1;
     int g_menuWheelRemainder = 0;
     bool g_menuDirty = false;
     bool g_menuSuspended = false;
     SIZE g_menuSize{};
-    POINT g_menuCursor{};
     struct MenuCursorClip
     {
         HWND window = nullptr;
@@ -373,9 +371,89 @@ namespace
     };
     MenuCursorClip g_menuCursorClip;
     std::atomic<bool> g_menuInputReady{false};
+    // SetCursor and ShowCursor belong to the window's input thread. The worker
+    // wakes its existing message hook even when the mouse is stationary.
+    class MenuPointer
+    {
+    public:
+        void Request(HWND window)
+        {
+            std::lock_guard lock(mutex_);
+            const HWND previous = std::exchange(wanted_, window);
+            if (const HWND wake = window ? window : previous) PostMessageW(wake, WM_NULL, 0, 0);
+        }
+
+        void OnMessage()
+        {
+            std::lock_guard lock(mutex_);
+            const DWORD thread = GetCurrentThreadId();
+            if (!wanted_ || GetForegroundWindow() != wanted_ ||
+                GetWindowThreadProcessId(wanted_, nullptr) != thread)
+            {
+                if (owner_ == thread)
+                {
+                    if (GetCursor() == arrow_) SetCursor(previous_);
+                    while (showCalls_ > 0) { ShowCursor(FALSE); --showCalls_; }
+                    if (releasedCapture_ && !GetCapture() && GetForegroundWindow() == releasedCapture_ &&
+                        screens::AllowsShortcuts()) SetCapture(releasedCapture_);
+                    releasedCapture_ = nullptr;
+                    owner_ = 0;
+                }
+                return;
+            }
+
+            if (owner_ && owner_ != thread) return;
+            if (!owner_)
+            {
+                arrow_ = LoadCursorW(nullptr, IDC_ARROW);
+                if (!arrow_) return;
+                releasedCapture_ = GetCapture() == wanted_ && ReleaseCapture() ? wanted_ : nullptr;
+                previous_ = SetCursor(arrow_);
+                owner_ = thread;
+                CURSORINFO info{sizeof(info)};
+                if (GetCursorInfo(&info) && info.flags == 0)
+                {
+                    do { ++showCalls_; } while (ShowCursor(TRUE) < 0);
+                }
+            }
+            else
+            {
+                POINT point{};
+                RECT client{};
+                const bool inside = GetCursorPos(&point) && ScreenToClient(wanted_, &point) &&
+                    GetClientRect(wanted_, &client) && PtInRect(&client, point);
+                // Windows selects caption and sizing cursors in the nonclient area.
+                if (!GetCursor() || (inside && GetCursor() != arrow_)) SetCursor(arrow_);
+            }
+        }
+
+        bool ReadyToUnhook(DWORD thread)
+        {
+            std::lock_guard lock(mutex_);
+            if (wanted_ && GetWindowThreadProcessId(wanted_, nullptr) == thread) wanted_ = nullptr;
+            if (owner_ != thread) return true;
+            if (PostThreadMessageW(thread, WM_NULL, 0, 0) || GetLastError() != ERROR_INVALID_THREAD_ID)
+                return false;
+            // Windows has already discarded the exited thread's cursor state.
+            owner_ = 0;
+            showCalls_ = 0;
+            return true;
+        }
+
+        bool Active() const { return owner_.load() != 0; }
+
+    private:
+        std::mutex mutex_;
+        HWND wanted_ = nullptr;
+        HWND releasedCapture_ = nullptr;
+        std::atomic<DWORD> owner_{0};
+        HCURSOR arrow_ = nullptr, previous_ = nullptr;
+        int showCalls_ = 0;
+    };
+    MenuPointer g_menuPointer;
     struct MenuMouseEvent
     {
-        enum Kind { Move, Left, Right, Wheel } kind;
+        enum Kind { Left, Right, Wheel } kind;
         int x;
         int y;
         int delta = 0;
@@ -3089,6 +3167,7 @@ namespace
         if (g_gameInputHooks.size() == 1 && g_gameInputHooks.front().threadId == threadId) return 0;
         for (const GameInputHook& previous : g_gameInputHooks)
         {
+            if (!g_menuPointer.ReadyToUnhook(previous.threadId)) return 0;
             if (previous.handle != nullptr) UnhookWindowsHookEx(previous.handle);
         }
         g_gameInputHooks.clear();
@@ -3124,28 +3203,32 @@ namespace
     {
         if (code >= 0 && removeFlag == PM_REMOVE && data != 0)
         {
+            if (menupresent::drawing.load() || g_menuPointer.Active()) g_menuPointer.OnMessage();
             auto* message = reinterpret_cast<MSG*>(data);
             if (((message->message >= WM_MOUSEFIRST && message->message <= WM_MOUSELAST) ||
                 message->message == WM_POINTERWHEEL || message->message == WM_POINTERHWHEEL) &&
                 message->hwnd == menupresent::window.load() && MenuCapturesInput())
             {
                 POINT cursor = message->pt;
-                if (ScreenToClient(message->hwnd, &cursor))
+                RECT client{};
+                GUITHREADINFO gui{sizeof(gui)};
+                if (!GetClientRect(message->hwnd, &client) || !ScreenToClient(message->hwnd, &cursor) ||
+                    !PtInRect(&client, cursor) ||
+                    (GetGUIThreadInfo(GetCurrentThreadId(), &gui) && (gui.flags & GUI_INMOVESIZE)))
+                    return CallNextHookEx(nullptr, code, removeFlag, data);
+                switch (message->message)
                 {
-                    switch (message->message)
-                    {
-                    case WM_LBUTTONDOWN:
-                        QueueMenuMouse({MenuMouseEvent::Left, cursor.x, cursor.y});
-                        break;
-                    case WM_RBUTTONDOWN:
-                        QueueMenuMouse({MenuMouseEvent::Right, cursor.x, cursor.y});
-                        break;
-                    case WM_MOUSEWHEEL:
-                        // Legacy wheel messages are the sole scrolling source for the menu.
-                        QueueMenuMouse({MenuMouseEvent::Wheel, cursor.x, cursor.y,
-                            GET_WHEEL_DELTA_WPARAM(message->wParam)});
-                        break;
-                    }
+                case WM_LBUTTONDOWN:
+                    QueueMenuMouse({MenuMouseEvent::Left, cursor.x, cursor.y});
+                    break;
+                case WM_RBUTTONDOWN:
+                    QueueMenuMouse({MenuMouseEvent::Right, cursor.x, cursor.y});
+                    break;
+                case WM_MOUSEWHEEL:
+                    // Legacy wheel messages are the sole scrolling source for the menu.
+                    QueueMenuMouse({MenuMouseEvent::Wheel, cursor.x, cursor.y,
+                        GET_WHEEL_DELTA_WPARAM(message->wParam)});
+                    break;
                 }
                 message->message = WM_NULL;
                 message->wParam = 0;
@@ -3709,14 +3792,12 @@ namespace
     bool StartMenuDrawing(HWND gameWindow)
     {
         if (!g_menuCursorClip.Release(gameWindow)) return false;
-        if (!GetCursorPos(&g_menuCursor) || !ScreenToClient(gameWindow, &g_menuCursor))
-            g_menuCursor = {-1, -1};
-        g_menuHover = -1;
         g_menuDirty = true;
         g_menuPainted = false;
         menupresent::lastDraw.store(0);
         menupresent::drawResult.store(S_OK);
         menupresent::drawing.store(true);
+        g_menuPointer.Request(gameWindow);
         return true;
     }
 
@@ -3726,6 +3807,7 @@ namespace
         g_menuSuspended = true;
         menupresent::drawing.store(false);
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
+        g_menuPointer.Request(nullptr);
         g_menuCursorClip.Restore();
         DropPendingMenuInput();
         LogZoomStatus("client-menu-suspended");
@@ -3737,6 +3819,7 @@ namespace
         menupresent::drawing.store(false);
         g_menuSuspended = false;
         g_menuEditing = false;
+        g_menuPointer.Request(nullptr);
         g_menuCursorClip.Restore();
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         DropPendingMenuInput();
@@ -3763,7 +3846,7 @@ namespace
             if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                 GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000)
                 return;
-            g_menuScroll = g_menuHover = -1;
+            g_menuScroll = -1;
             g_menuWheelRemainder = 0;
             g_menuEditing = false;
             g_menuFeedback.clear();
@@ -3789,7 +3872,7 @@ namespace
                 return;
             }
             const auto page = g_menuNavigation.page;
-            g_menuHover = g_menuScroll = -1;
+            g_menuScroll = -1;
             auto control = g_menuNavigation.Selected();
             if (key == VK_RETURN) { g_menuHasSelection = true; ActivateMenuControl(control); }
             else if (key == VK_APPS) { g_menuHasSelection = true; g_menuNavigation.OpenSettings(); g_menuHasSelection = false; g_menuFeedback.clear(); }
@@ -3811,7 +3894,6 @@ namespace
     {
         View view;
         view.navigation = g_menuNavigation;
-        view.hover = g_menuHover;
         view.hasSelection = g_menuHasSelection;
         view.feedback = view.navigation.page == Page::General ? kToolkitVersion : g_menuFeedback;
         auto status = [&](Control control, LONG readiness, bool enabled)
@@ -3844,7 +3926,7 @@ namespace
 
     void UseMenuMouseEvent(const MenuMouseEvent& event)
     {
-        if (g_menuEditing && event.kind != MenuMouseEvent::Move) return;
+        if (g_menuEditing) return;
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
         const Layout layout(width, height, g_menuNavigation, g_menuScroll);
         const auto x = static_cast<float>(event.x), y = static_cast<float>(event.y);
@@ -3858,14 +3940,11 @@ namespace
             const Layout scrolled(width, height, g_menuNavigation, layout.firstRow - rows < 0
                 ? 0 : layout.firstRow - rows);
             g_menuScroll = scrolled.firstRow;
-            g_menuHover = scrolled.Hit(x, y);
             g_menuDirty |= scrolled.firstRow != layout.firstRow;
         }
         else
         {
-            g_menuDirty |= g_menuHover != hit;
-            g_menuHover = hit;
-            if (event.kind == MenuMouseEvent::Move || hit < 0) return;
+            if (hit < 0) return;
 
             g_menuEditing = false;
             g_menuNavigation.index = hit;
@@ -3875,9 +3954,8 @@ namespace
             else if (g_menuNavigation.Selected() != Settings) g_menuNavigation.OpenSettings();
             if (page != g_menuNavigation.page)
             {
-                g_menuCursor = {event.x, event.y};
                 g_menuHasSelection = false;
-                g_menuScroll = g_menuHover = -1;
+                g_menuScroll = -1;
                 g_menuWheelRemainder = 0;
                 g_menuFeedback.clear();
             }
@@ -3904,16 +3982,6 @@ namespace
             std::copy_n(g_menuMouseEvents.begin(), count, events.begin());
         }
         for (size_t i = 0; i < count; ++i) UseMenuMouseEvent(events[i]);
-        POINT cursor{};
-        if (GetCursorPos(&cursor) && ScreenToClient(window, &cursor))
-        {
-            const bool inside = PtInRect(&rect, cursor);
-            menupresent::cursorX.store(inside ? MulDiv(cursor.x, 65536, width) : -65536);
-            menupresent::cursorY.store(inside ? MulDiv(cursor.y, 65536, height) : -65536);
-            if (cursor.x != g_menuCursor.x || cursor.y != g_menuCursor.y)
-                UseMenuMouseEvent({MenuMouseEvent::Move, cursor.x, cursor.y});
-            g_menuCursor = cursor;
-        }
         if (!g_menuDirty) return true;
 
         std::shared_ptr<MenuPixels> menu;
@@ -4372,7 +4440,8 @@ namespace
             }
             g_menuInputReady.store(buttonReady && g_nativeMouseHookStates[0].replacementVerified &&
                 g_nativeMouseHookStates[1].replacementVerified && g_gameInputV2KeyStateTarget != nullptr &&
-                g_zoomKeyboardHook != nullptr && !g_gameInputHooks.empty());
+                g_zoomKeyboardHook != nullptr && !g_gameInputHooks.empty() &&
+                g_gameInputHooks.front().threadId == GetWindowThreadProcessId(gameWindow, nullptr));
             g_fpsCounter.Publish(gameWindow, active && !stopWhenRestored, fpsFrameSourceReady);
             if (cameraRotationReady)
             {
@@ -4413,6 +4482,7 @@ namespace
         if (graphicsReady) LogZoomStatus("client-menu-dxgi-hooks-restored");
         for (const GameInputHook& hook : g_gameInputHooks)
         {
+            while (!g_menuPointer.ReadyToUnhook(hook.threadId)) Sleep(16);
             if (hook.handle != nullptr) UnhookWindowsHookEx(hook.handle);
         }
         g_gameInputHooks.clear();

@@ -20,6 +20,7 @@ namespace clientmenu
 {
     struct MenuPixels
     {
+        float blur;
         UINT width;
         UINT height;
         std::vector<BYTE> bgra;
@@ -116,7 +117,6 @@ namespace clientmenu
                 FAILED(factory->CreateDevice(dxgi.Get(), &device2d)) ||
                 FAILED(device2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas_)) ||
                 FAILED(canvas_->CreateEffect(CLSID_D2D1GaussianBlur, &blur_)) ||
-                FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 2.0f)) ||
                 FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED)) ||
                 FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD)))
             {
@@ -147,6 +147,8 @@ namespace clientmenu
                 const HRESULT result = canvas_->CreateBitmap(D2D1::SizeU(menu->width, menu->height),
                     menu->bgra.data(), menu->width * 4, &properties, interface_.ReleaseAndGetAddressOf());
                 if (FAILED(result)) return result;
+                const HRESULT effect = blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, menu->blur);
+                if (FAILED(effect)) return effect;
                 uploaded_ = menu;
             }
             return S_OK;

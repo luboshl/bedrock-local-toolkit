@@ -40,6 +40,14 @@ void TestLayout()
                 Check(index >= 0 && Controls(page)[index] == item.control, "hit test matches displayed control");
         }
     }
+    nav.Show(Page::General);
+    nav.Move(0, 1);
+    Check(nav.Selected() == BlurStrength, "keyboard navigation skips the fixed key labels");
+    const Layout general(640, 360, nav);
+    const auto row = general.items.back().rect;
+    const auto track = Layout::BlurTrack(row);
+    Check(Layout::BlurAt(row, row.X) == 0 && Layout::BlurAt(row, row.GetRight()) == kMaxBlur &&
+        Layout::BlurAt(row, track.X + track.Width / 2) == kMaxBlur / 2, "slider range and midpoint");
     nav.Show(Page::Zoom);
     Layout first(320, 200, nav);
     Layout last(320, 200, nav, 100);
@@ -61,7 +69,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
 {
     Painter painter;
     Check(painter.Start(avatarPath, fontPath), "load avatar and game font");
-    for (const int width : {640, 1280})
+    for (const int width : {640, 933, 1280})
     {
         const int height = width * 9 / 16;
         Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppPARGB);
@@ -88,6 +96,16 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
                 &control) == Gdiplus::Ok && control.GetA() == 204 &&
                 control.GetR() <= 17 && control.GetG() <= 17 && control.GetB() <= 17,
                 "the black control at 75 percent opacity is composited over the panel");
+            const auto portrait = layout.items.front().rect;
+            int blended = 0;
+            for (int x = int(portrait.X); x < portrait.GetRight(); ++x)
+                for (int y = int(portrait.Y); y < portrait.GetBottom(); ++y)
+                {
+                    Gdiplus::Color pixel;
+                    bitmap.GetPixel(x, y, &pixel);
+                    if (pixel.GetA() > 51 && pixel.GetA() < 255) ++blended;
+                }
+            Check(blended > portrait.Width, "the circular portrait has antialiased edge coverage");
             if (page == Page::Home)
             {
                 Gdiplus::Bitmap withFeedback(width, height, PixelFormat32bppPARGB);

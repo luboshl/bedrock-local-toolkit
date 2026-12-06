@@ -2,15 +2,19 @@
 
 #include <algorithm>
 #include <vector>
+#include <cmath>
 
 namespace clientmenu
 {
+    constexpr int kDefaultBlur = 3;
+    constexpr int kMaxBlur = 8;
+
     enum class Page { Home, General, Zoom, Nametag, Fps };
     enum Control {
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition, MenuSensitivity,
         MenuScaling, MenuSmoothing, MenuSmoothingStrength, MenuNametagHud, MenuFpsSize,
-        OpenKey, CloseKeys
+        OpenKey, CloseKeys, BlurStrength
     };
 
     inline const std::vector<Control>& Controls(Page page)
@@ -20,7 +24,7 @@ namespace clientmenu
             MenuSensitivity, MenuScaling, MenuSmoothing, MenuSmoothingStrength};
         static const std::vector<Control> nametag{Avatar, MenuNametagHud};
         static const std::vector<Control> fps{Avatar, MenuFpsSize};
-        static const std::vector<Control> general{Avatar, OpenKey, CloseKeys};
+        static const std::vector<Control> general{Avatar, OpenKey, CloseKeys, BlurStrength};
         switch (page)
         {
         case Page::Home: return home;
@@ -57,7 +61,11 @@ namespace clientmenu
 
         void Move(int horizontal, int vertical)
         {
-            if (page == Page::General) return;
+            if (page == Page::General)
+            {
+                index = index == 0 ? 3 : 0;
+                return;
+            }
             const int last = static_cast<int>(Controls(page).size()) - 1;
             if (page == Page::Home && vertical)
             {
@@ -79,9 +87,9 @@ namespace clientmenu
             L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV", L"Animation time (1-10000ms)",
             L"Sensitivity (%)", L"Sensitivity scaling strength", L"Camera smoothing", L"Camera smoothing strength",
-            L"Show when HUD hidden", L"Font size (px)", L"Open key", L"Close keys"
+            L"Show when HUD hidden", L"Font size (px)", L"Open key", L"Close keys", L"Background Blur Strength"
         };
-        static_assert(sizeof(labels) / sizeof(*labels) == CloseKeys + 1);
+        static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];
     }
 }

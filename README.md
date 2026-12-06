@@ -46,8 +46,11 @@ Scroll the wheel to reach additional rows in smaller windows. Use the arrows to 
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
 settings. Select the avatar and press **Enter** to return Home. In a settings page,
 press **Enter** to edit the selected value. **Esc** and **K** close the menu.
-Closing restores Minecraft's mouse controls. Switching applications suspends the menu.
-Return to Minecraft to continue on the same page. If the game paused, select **Resume Game**.
+The gameplay crosshair disappears while the menu is open. Closing restores it and Minecraft's mouse controls.
+Switch applications with **Alt+Tab** and return to the same page, selection, and scroll position.
+In **Settings**, drag **Background Blur Strength** or use the left and right arrows to adjust it
+from 0 to 8 pixels. The default is 3. The background updates immediately and the toolkit saves
+the value in its INI file.
 K is reserved for the menu. The launcher flags conflicting shortcuts in older
 configurations. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 

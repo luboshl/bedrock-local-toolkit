@@ -454,6 +454,28 @@ namespace
             "the first sensitivity scaling strength entry takes precedence");
     }
 
+    void TestMenuBlur()
+    {
+        TemporaryToolkitConfig config;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        Check(LoadMenuBlur(config.Path()) == kDefaultBlur, "missing blur uses the default");
+        for (const wchar_t* invalid : {L"-1", L"9", L"2.5", L"4px"})
+        {
+            config.Set(L"ClientMenu", L"BackgroundBlurStrength", invalid);
+            Check(LoadMenuBlur(config.Path()) == kDefaultBlur, "invalid blur uses the default");
+        }
+        g_menuNavigation.Show(Page::General);
+        g_menuSize = {640, 360};
+        const auto track = Layout::BlurTrack(Layout(640, 360, g_menuNavigation).items.back().rect);
+        UseMenuMouseEvent({MenuMouseEvent::Left, int(track.X), int(track.Y)});
+        Check(g_menuBlurDragging && g_menuBlur == 0, "blur previews on pointer down");
+        UseMenuMouseEvent({MenuMouseEvent::LeftUp, int(track.GetRight()), int(track.Y)});
+        Check(!g_menuBlurDragging && LoadMenuBlur(config.Path()) == kMaxBlur,
+            "a drag completed between worker frames saves the release position");
+        g_toolkitConfigPath = previousPath;
+        g_menuNavigation.Show(Page::Home);
+    }
+
     void TestFpsCounterConfig()
     {
         TemporaryToolkitConfig config;
@@ -1709,6 +1731,7 @@ int main()
         TestCameraTurnFilterLifecycle();
         TestCameraHookRollback();
         TestDuplicateZoomSensitivityScalingStrength();
+        TestMenuBlur();
         TestFpsCounterConfig();
         TestFpsCounterPresentation();
         TestFpsCounterShutdown();

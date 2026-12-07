@@ -3801,9 +3801,16 @@ namespace
         }
     }
 
-    void FinishBlurDrag()
+    void FinishBlurDrag(std::optional<int> releaseX = std::nullopt)
     {
         if (!std::exchange(g_menuBlurDragging, false)) return;
+        if (releaseX)
+        {
+            const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+            const auto& row = layout.items.back();
+            if (row.control == BlurStrength)
+                g_menuBlur = Layout::BlurAt(row.rect, static_cast<float>(*releaseX));
+        }
         SaveMenuNumber(BlurStrength, g_menuBlur);
         g_menuBlur = LoadMenuBlur(g_toolkitConfigPath);
         g_menuDirty = true;
@@ -3842,8 +3849,23 @@ namespace
     void DropPendingMenuInput()
     {
         g_menuKeysPending.clear();
-        std::lock_guard lock(g_menuMouseMutex);
-        g_menuMouseCount = 0;
+        std::optional<int> releaseX;
+        {
+            std::lock_guard lock(g_menuMouseMutex);
+            if (g_menuBlurDragging)
+            {
+                for (size_t i = 0; i < g_menuMouseCount; ++i)
+                {
+                    if (g_menuMouseEvents[i].kind == MenuMouseEvent::LeftUp)
+                    {
+                        releaseX = g_menuMouseEvents[i].x;
+                        break;
+                    }
+                }
+            }
+            g_menuMouseCount = 0;
+        }
+        FinishBlurDrag(releaseX);
     }
 
     bool StartMenuDrawing(HWND gameWindow)
@@ -3861,7 +3883,6 @@ namespace
     void SuspendMenu()
     {
         if (g_menuSuspended) return;
-        FinishBlurDrag();
         g_menuSuspended = true;
         menupresent::drawing.store(false);
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
@@ -3874,7 +3895,6 @@ namespace
     void CloseMenu()
     {
         if (!g_menuOpen.exchange(false)) return;
-        FinishBlurDrag();
         menupresent::drawing.store(false);
         g_menuSuspended = false;
         g_menuEditing = false;
@@ -3995,18 +4015,14 @@ namespace
     void UseMenuMouseEvent(const MenuMouseEvent& event)
     {
         if (g_menuEditing) return;
+        if (event.kind == MenuMouseEvent::LeftUp)
+        {
+            FinishBlurDrag(event.x);
+            return;
+        }
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
         const Layout layout(width, height, g_menuNavigation, g_menuScroll);
         const auto x = static_cast<float>(event.x), y = static_cast<float>(event.y);
-        if (event.kind == MenuMouseEvent::LeftUp)
-        {
-            if (g_menuBlurDragging && layout.items.back().control == BlurStrength)
-            {
-                g_menuBlur = Layout::BlurAt(layout.items.back().rect, x);
-                FinishBlurDrag();
-            }
-            return;
-        }
         const int hit = layout.Hit(x, y);
         if (event.kind == MenuMouseEvent::Wheel)
         {

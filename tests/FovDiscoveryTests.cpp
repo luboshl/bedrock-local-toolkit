@@ -472,6 +472,21 @@ namespace
         UseMenuMouseEvent({MenuMouseEvent::LeftUp, int(track.GetRight()), int(track.Y)});
         Check(!g_menuBlurDragging && LoadMenuBlur(config.Path()) == kMaxBlur,
             "a drag completed between worker frames saves the release position");
+        for (const auto interrupt : {CloseMenu, SuspendMenu})
+        {
+            config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"3");
+            g_menuOpen.store(true);
+            menupresent::drawing.store(true);
+            UseMenuMouseEvent({MenuMouseEvent::Left, int(track.X), int(track.Y)});
+            QueueMenuMouse({MenuMouseEvent::LeftUp, int(track.GetRight()), int(track.Y)});
+            // A later click belongs to another gesture and must not supersede this release.
+            QueueMenuMouse({MenuMouseEvent::Left, int(track.X), int(track.Y)});
+            QueueMenuMouse({MenuMouseEvent::LeftUp, int(track.X), int(track.Y)});
+            interrupt();
+            Check(!g_menuBlurDragging && g_menuMouseCount == 0 && LoadMenuBlur(config.Path()) == kMaxBlur,
+                "closing or suspending before the next frame saves the active drag's queued release");
+            CloseMenu();
+        }
         g_toolkitConfigPath = previousPath;
         g_menuNavigation.Show(Page::Home);
     }

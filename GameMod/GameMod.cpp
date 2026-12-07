@@ -453,7 +453,7 @@ namespace
     MenuPointer g_menuPointer;
     struct MenuMouseEvent
     {
-        enum Kind { Left, Right, Wheel } kind;
+        enum Kind { Left, LeftUp, Right, Wheel } kind;
         int x;
         int y;
         int delta = 0;
@@ -461,7 +461,11 @@ namespace
     std::mutex g_menuMouseMutex;
     std::array<MenuMouseEvent, 512> g_menuMouseEvents;
     size_t g_menuMouseCount = 0;
-    GraphicsHook g_menuButtonDispatchHook;
+    GraphicsHook g_menuButtonDispatchHook, g_menuPauseHook, g_menuCrosshairHook;
+    using PauseRequest = void(__fastcall*)(void*);
+    using CrosshairRender = void(__fastcall*)(void*, void*, void*, void*);
+    PauseRequest g_originalPauseRequest = nullptr;
+    CrosshairRender g_originalCrosshairRender = nullptr;
     using MouseButtonDispatch = void(__fastcall*)(int, int);
     MouseButtonDispatch g_originalMenuButtonDispatch = nullptr;
 
@@ -2362,6 +2366,23 @@ namespace
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
 
+    void __fastcall MenuPauseRequest(void* game)
+    {
+        const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress()) - g_gameModuleBase;
+        InterlockedIncrement(&g_nativeMouseCallbacks);
+        if (caller != profile::kFocusLossPauseReturn || !g_menuOpen.load())
+            g_originalPauseRequest(game);
+        InterlockedDecrement(&g_nativeMouseCallbacks);
+    }
+
+    void __fastcall MenuCrosshairRender(void* renderer, void* context, void* client, void* control)
+    {
+        InterlockedIncrement(&g_nativeMouseCallbacks);
+        if (!menupresent::drawing.load() || GetForegroundWindow() != menupresent::window.load())
+            g_originalCrosshairRender(renderer, context, client, control);
+        InterlockedDecrement(&g_nativeMouseCallbacks);
+    }
+
     void __fastcall FilteredMenuButtonDispatch(int button, int pressed)
     {
         const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress()) - g_gameModuleBase;
@@ -3221,6 +3242,9 @@ namespace
                 case WM_LBUTTONDOWN:
                     QueueMenuMouse({MenuMouseEvent::Left, cursor.x, cursor.y});
                     break;
+                case WM_LBUTTONUP:
+                    QueueMenuMouse({MenuMouseEvent::LeftUp, cursor.x, cursor.y});
+                    break;
                 case WM_RBUTTONDOWN:
                     QueueMenuMouse({MenuMouseEvent::Right, cursor.x, cursor.y});
                     break;
@@ -3646,11 +3670,32 @@ namespace
     bool g_menuHasSelection = false;
     std::wstring g_menuFontPath;
 
+    int g_menuBlur = kDefaultBlur;
+    bool g_menuBlurDragging = false;
+    int g_menuPressed = -1;
+    ULONGLONG g_menuPressUntil = 0;
+    bool g_menuKeyboardSelection = false;
+
+    int LoadMenuBlur(const std::wstring& path)
+    {
+        std::wstring decoded, value;
+        if (!ReadUtf8BomConfig(path, decoded)) return kDefaultBlur;
+        const bool found = decoded.empty() ?
+            ReadToolkitConfigValue(L"ClientMenu", L"BackgroundBlurStrength", value, path) :
+            ReadDecodedConfigValue(decoded, L"ClientMenu", L"BackgroundBlurStrength", value);
+        value = TrimWhitespace(value);
+        wchar_t* end = nullptr;
+        const long number = std::wcstol(value.c_str(), &end, 10);
+        return found && end != value.c_str() && !*end && number >= 0 && number <= kMaxBlur ?
+            static_cast<int>(number) : kDefaultBlur;
+    }
+
     MenuSetting SettingForRow(int row)
     {
         const auto& config = g_menuConfig;
         switch (row)
         {
+        case BlurStrength: return {L"ClientMenu", L"BackgroundBlurStrength", double(g_menuBlur), 0, kMaxBlur, 1, false};
         case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, 1, 120, 1, true};
         case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, 1, 120, 1, true};
         case MenuTransition: return {L"Zoom", L"TransitionDurationMs", double(config.transitionDurationMs), 1, 10000, 25, true};
@@ -3669,7 +3714,7 @@ namespace
     {
         const MenuSetting setting = SettingForRow(row);
         if (!setting.key || !std::isfinite(next) || next < setting.minimum || next > setting.maximum ||
-            ((row == MenuTransition || row == MenuFpsSize) && next != std::trunc(next)))
+            ((row == MenuTransition || row == MenuFpsSize || row == BlurStrength) && next != std::trunc(next)))
         {
             g_menuFeedback = L"Enter a value within the supported range.";
             return;
@@ -3686,6 +3731,7 @@ namespace
 
         switch (row)
         {
+        case BlurStrength: g_menuBlur = static_cast<int>(next); break;
         case MenuFirstFov: g_menuConfig.firstPersonFov = static_cast<float>(next); break;
         case MenuThirdFov: g_menuConfig.thirdPersonFov = static_cast<float>(next); break;
         case MenuTransition: g_menuConfig.transitionDurationMs = static_cast<ULONGLONG>(next); break;
@@ -3755,11 +3801,29 @@ namespace
         }
     }
 
+    void FinishBlurDrag(std::optional<int> releaseX = std::nullopt)
+    {
+        if (!std::exchange(g_menuBlurDragging, false)) return;
+        if (releaseX)
+        {
+            const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+            const auto& row = layout.items.back();
+            if (row.control == BlurStrength)
+                g_menuBlur = Layout::BlurAt(row.rect, static_cast<float>(*releaseX));
+        }
+        SaveMenuNumber(BlurStrength, g_menuBlur);
+        g_menuBlur = LoadMenuBlur(g_toolkitConfigPath);
+        g_menuDirty = true;
+    }
+
     void ActivateMenuControl(Control control)
     {
+        g_menuPressed = control;
+        g_menuPressUntil = GetTickCount64() + 110;
         const MenuSetting setting = SettingForRow(control);
         switch (control)
         {
+        case BlurStrength: g_menuFeedback = L"Use Left or Right to adjust the blur."; break;
         case Avatar: g_menuNavigation.Show(Page::Home); break;
         case Settings: g_menuNavigation.Show(Page::General); break;
         case MenuZoom:
@@ -3785,8 +3849,23 @@ namespace
     void DropPendingMenuInput()
     {
         g_menuKeysPending.clear();
-        std::lock_guard lock(g_menuMouseMutex);
-        g_menuMouseCount = 0;
+        std::optional<int> releaseX;
+        {
+            std::lock_guard lock(g_menuMouseMutex);
+            if (g_menuBlurDragging)
+            {
+                for (size_t i = 0; i < g_menuMouseCount; ++i)
+                {
+                    if (g_menuMouseEvents[i].kind == MenuMouseEvent::LeftUp)
+                    {
+                        releaseX = g_menuMouseEvents[i].x;
+                        break;
+                    }
+                }
+            }
+            g_menuMouseCount = 0;
+        }
+        FinishBlurDrag(releaseX);
     }
 
     bool StartMenuDrawing(HWND gameWindow)
@@ -3852,6 +3931,9 @@ namespace
             g_menuFeedback.clear();
             g_menuNavigation.Show(Page::Home);
             g_menuHasSelection = false;
+            g_menuKeyboardSelection = false;
+            g_menuPressed = -1;
+            g_menuBlur = LoadMenuBlur(g_toolkitConfigPath);
             g_menuFpsReady = fpsReady;
             const auto fpsSettings = fpscounter::LoadSettings(g_toolkitConfigPath);
             g_menuFpsEnabled = fpsSettings.enabled;
@@ -3864,13 +3946,16 @@ namespace
         else if (g_menuOpen.load() && (key == VK_RETURN || key == VK_APPS || key == VK_UP ||
             key == VK_DOWN || key == VK_LEFT || key == VK_RIGHT))
         {
+            g_menuKeyboardSelection = true;
             if (!g_menuHasSelection)
             {
                 if (key == VK_RETURN || key == VK_APPS) return;
                 g_menuHasSelection = true;
+                g_menuFeedback.clear();
                 g_menuDirty = true;
                 return;
             }
+            g_menuFeedback.clear();
             const auto page = g_menuNavigation.page;
             g_menuScroll = -1;
             auto control = g_menuNavigation.Selected();
@@ -3894,8 +3979,11 @@ namespace
     {
         View view;
         view.navigation = g_menuNavigation;
-        view.hasSelection = g_menuHasSelection;
-        view.feedback = view.navigation.page == Page::General ? kToolkitVersion : g_menuFeedback;
+        view.pressed = g_menuPressed;
+        view.blur = g_menuBlur;
+        view.feedback = !g_menuFeedback.empty() ? g_menuFeedback :
+            g_menuKeyboardSelection && g_menuHasSelection ? Label(view.navigation.Selected()) :
+            view.navigation.page == Page::General ? kToolkitVersion : L"";
         auto status = [&](Control control, LONG readiness, bool enabled)
         {
             view.enabled[control] = enabled;
@@ -3927,6 +4015,11 @@ namespace
     void UseMenuMouseEvent(const MenuMouseEvent& event)
     {
         if (g_menuEditing) return;
+        if (event.kind == MenuMouseEvent::LeftUp)
+        {
+            FinishBlurDrag(event.x);
+            return;
+        }
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
         const Layout layout(width, height, g_menuNavigation, g_menuScroll);
         const auto x = static_cast<float>(event.x), y = static_cast<float>(event.y);
@@ -3947,9 +4040,21 @@ namespace
             if (hit < 0) return;
 
             g_menuEditing = false;
+            g_menuKeyboardSelection = false;
             g_menuNavigation.index = hit;
             g_menuHasSelection = true;
             const auto page = g_menuNavigation.page;
+            if (event.kind == MenuMouseEvent::Left && g_menuNavigation.Selected() == BlurStrength)
+            {
+                const auto& row = layout.items.back().rect;
+                if (x >= Layout::BlurTrack(row).X - layout.fontSize)
+                {
+                    g_menuBlur = Layout::BlurAt(row, x);
+                    g_menuBlurDragging = true;
+                    g_menuDirty = true;
+                }
+                return;
+            }
             if (event.kind == MenuMouseEvent::Left) ActivateMenuControl(g_menuNavigation.Selected());
             else if (g_menuNavigation.Selected() != Settings) g_menuNavigation.OpenSettings();
             if (page != g_menuNavigation.page)
@@ -3982,6 +4087,25 @@ namespace
             std::copy_n(g_menuMouseEvents.begin(), count, events.begin());
         }
         for (size_t i = 0; i < count; ++i) UseMenuMouseEvent(events[i]);
+        if (g_menuBlurDragging)
+        {
+            POINT point{};
+            const Layout layout(width, height, g_menuNavigation, g_menuScroll);
+            if (GetCursorPos(&point) && ScreenToClient(window, &point) && layout.items.back().control == BlurStrength)
+            {
+                const int value = Layout::BlurAt(layout.items.back().rect, static_cast<float>(point.x));
+                g_menuDirty |= value != g_menuBlur;
+                g_menuBlur = value;
+            }
+            // A release outside the client area does not enter the game window's message queue.
+            if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000) || layout.items.back().control != BlurStrength)
+                FinishBlurDrag();
+        }
+        if (g_menuPressed >= 0 && GetTickCount64() >= g_menuPressUntil)
+        {
+            g_menuPressed = -1;
+            g_menuDirty = true;
+        }
         if (!g_menuDirty) return true;
 
         std::shared_ptr<MenuPixels> menu;
@@ -3994,6 +4118,7 @@ namespace
         {
             return false;
         }
+        menu->blur = static_cast<float>(g_menuBlur);
         menu->width = width;
         menu->height = height;
         Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppPARGB, menu->bgra.data());
@@ -4053,12 +4178,30 @@ namespace
 
         g_trackedGameWindow = GetGameWindow();
         menupresent::window.store(g_trackedGameWindow);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_module);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(reinterpret_cast<uintptr_t>(g_module) + dos->e_lfanew);
+        const SIZE_T moduleSize = nt->OptionalHeader.SizeOfImage;
+        const auto removeMenuHooks = [&]
+        {
+            for (auto hook : {&g_menuCrosshairHook, &g_menuPauseHook, &g_menuButtonDispatchHook})
+                if (!RemoveMenuInputHook(*hook, g_module, moduleSize, g_nativeMouseCallbacks)) return false;
+            return true;
+        };
         const bool graphicsReady = g_supportedBuild && menupresent::Start(g_gameModuleBase);
         if (g_supportedBuild && !graphicsReady) LogZoomStatus("client-menu-dxgi-hook-unavailable");
         const bool buttonReady = graphicsReady && g_menuButtonDispatchHook.Install(
             reinterpret_cast<void*>(g_gameModuleBase + profile::kButtonDispatch),
             reinterpret_cast<HMODULE>(g_gameModuleBase),
             reinterpret_cast<void*>(&FilteredMenuButtonDispatch), g_originalMenuButtonDispatch);
+        const auto gameModule = reinterpret_cast<HMODULE>(g_gameModuleBase);
+        const bool menuReady = buttonReady && g_menuPauseHook.Install(
+            reinterpret_cast<void*>(g_gameModuleBase + profile::kPauseRequest), gameModule,
+            reinterpret_cast<void*>(&MenuPauseRequest), g_originalPauseRequest) && g_menuCrosshairHook.Install(
+            reinterpret_cast<void*>(g_gameModuleBase + profile::kCrosshairRender), gameModule,
+            reinterpret_cast<void*>(&MenuCrosshairRender), g_originalCrosshairRender);
+        bool menuRollbackPending = g_supportedBuild && !menuReady;
+        ULONGLONG nextMenuRollbackAt = 0;
+        if (menuRollbackPending) LogZoomStatus("client-menu-input-or-render-profile-unavailable");
         ULONGLONG menuOpenedAt = 0;
         const bool cameraRotationReady = g_zoomConfig.cameraSmoothingEnabled && InstallCameraRotationHook();
         constexpr ULONGLONG cameraRollbackRetryMs = 100;
@@ -4109,6 +4252,11 @@ namespace
             g_trackedGameWindow = gameWindow;
             menupresent::window.store(gameWindow);
             const ULONGLONG loopTime = GetTickCount64();
+            if (menuRollbackPending && loopTime >= nextMenuRollbackAt)
+            {
+                menuRollbackPending = !(removeMenuHooks() && menupresent::Stop(g_module, moduleSize));
+                nextMenuRollbackAt = loopTime + 250;
+            }
             const bool foreground = IsGameActive(gameWindow);
             if (g_versionMismatchBypassed)
             {
@@ -4132,8 +4280,7 @@ namespace
             }
             else if (g_menuSuspended)
             {
-                // A real foreground loss may open Minecraft's own pause screen.
-                // Keep the saved page until its normal Resume Game returns to the HUD.
+                // Resume only after the foreground game and its renderer are both ready.
                 if (gameplay && MenuHostReady() && StartMenuDrawing(gameWindow))
                 {
                     g_menuSuspended = false;
@@ -4438,7 +4585,7 @@ namespace
                 }
                 lastGameInputHookScanAt = loopTime;
             }
-            g_menuInputReady.store(buttonReady && g_nativeMouseHookStates[0].replacementVerified &&
+            g_menuInputReady.store(menuReady && g_nativeMouseHookStates[0].replacementVerified &&
                 g_nativeMouseHookStates[1].replacementVerified && g_gameInputV2KeyStateTarget != nullptr &&
                 g_zoomKeyboardHook != nullptr && !g_gameInputHooks.empty() &&
                 g_gameInputHooks.front().threadId == GetWindowThreadProcessId(gameWindow, nullptr));
@@ -4466,10 +4613,9 @@ namespace
             g_zoomKeyboardHook = nullptr;
         }
         g_fpsCounter.BeginShutdown();
-        auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_module);
-        auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(reinterpret_cast<uintptr_t>(g_module) + dos->e_lfanew);
         bool menuRestorePendingLogged = false;
-        while (!g_menuButtonDispatchHook.Disable() || !menupresent::Stop(g_module, nt->OptionalHeader.SizeOfImage))
+        while (!g_menuPauseHook.Disable() || !g_menuCrosshairHook.Disable() ||
+            !g_menuButtonDispatchHook.Disable() || !menupresent::Stop(g_module, moduleSize))
         {
             if (!menuRestorePendingLogged)
             {
@@ -4523,9 +4669,7 @@ namespace
             }
             Sleep(16);
         }
-        while (!RemoveMenuInputHook(g_menuButtonDispatchHook, g_module, nt->OptionalHeader.SizeOfImage,
-            g_nativeMouseCallbacks))
-            WaitForWorkerInput(workerTimer, 16);
+        while (!removeMenuHooks()) WaitForWorkerInput(workerTimer, 16);
         if (hadCameraRelay) LogZoomStatus("camera-rotation-hook-restored");
         RestoreGameInputHooks();
         InterlockedExchange(&g_zoomKeyDown, 0);

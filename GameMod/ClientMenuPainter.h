@@ -48,11 +48,24 @@ namespace clientmenu
             if (nav.page == Page::Home) visibleRows = rows;
             firstRow = std::clamp(scroll < 0 ? (nav.index - 1) / columns - visibleRows + 1 : scroll, 0, rows - visibleRows);
             const float cellHeight = (std::min)((bottom - top - gap * (visibleRows - 1)) / visibleRows,
-                nav.page == Page::Home ? h : h / 8);
+                nav.page == Page::Home ? h : h / 8) * (nav.page == Page::Home ? .92f : 1.f);
             const float cellWidth = (inner - gap * (columns - 1)) / columns;
             for (int i = firstRow * columns; i < (std::min)(count, (firstRow + visibleRows) * columns); ++i)
                 items.push_back({controls[i + 1], RectF(left + (i % columns) * (cellWidth + gap),
-                    top + (i / columns - firstRow) * (cellHeight + gap), cellWidth, cellHeight), i + 1});
+                    top + (i / columns - firstRow) * (cellHeight + gap), controls[i + 1] == BlurStrength ? inner : cellWidth, cellHeight), i + 1});
+        }
+
+        // The General slider shares these endpoints for painting and pointer input.
+        static Gdiplus::RectF BlurTrack(const Gdiplus::RectF& row)
+        {
+            return {row.X + row.Width * .55f, row.Y + row.Height * .5f,
+                row.Width * .35f, (std::max)(2.f, row.Height * .08f)};
+        }
+
+        static int BlurAt(const Gdiplus::RectF& row, float x)
+        {
+            const auto track = BlurTrack(row);
+            return int(std::lround(std::clamp((x - track.X) / track.Width, 0.f, 1.f) * kMaxBlur));
         }
 
         int Hit(float x, float y) const
@@ -86,10 +99,11 @@ namespace clientmenu
     struct View
     {
         Navigation navigation;
-        bool hasSelection = false;
+        int pressed = -1;
+        int blur = kDefaultBlur;
         std::wstring feedback;
-        std::wstring values[CloseKeys + 1];
-        bool enabled[CloseKeys + 1]{};
+        std::wstring values[BlurStrength + 1];
+        bool enabled[BlurStrength + 1]{};
     };
 
     class Painter
@@ -192,34 +206,71 @@ namespace clientmenu
             for (const auto& item : layout.items)
             {
                 RectF rect = item.rect;
-                const bool selected = view.hasSelection && view.navigation.Selected() == item.control;
                 if (item.control == Avatar)
                 {
-                    GraphicsPath circle;
-                    circle.AddEllipse(rect);
-                    auto state = graphics.Save();
-                    graphics.SetClip(&circle);
-                    graphics.DrawImage(avatar_.get(), rect);
-                    graphics.Restore(state);
+                    TextureBrush portrait(avatar_.get(), WrapModeClamp);
+                    Matrix transform(rect.Width / avatar_->GetWidth(), 0, 0,
+                        rect.Height / avatar_->GetHeight(), rect.X, rect.Y);
+                    portrait.SetTransform(&transform);
+                    graphics.FillEllipse(&portrait, rect);
                     continue;
                 }
-                const BYTE shade = selected ? 36 : 0;
-                box(rect, radius * .55f, Color(191,shade,shade,shade));
+                if (view.pressed == item.control)
+                    rect.Inflate(-rect.Width * .012f, -rect.Height * .025f);
+                box(rect, radius * .55f, Color(191,0,0,0));
+                if (item.control == BlurStrength)
+                {
+                    auto label = rect;
+                    label.X += layout.fontSize * .38f;
+                    label.Width *= .51f;
+                    text(Label(BlurStrength), label, layout.fontSize, StringAlignmentNear, cyan);
+                    const auto track = Layout::BlurTrack(rect);
+                    SolidBrush rail(white), thumb(cyan);
+                    graphics.FillRectangle(&rail, track);
+                    const float x = track.X + track.Width * view.blur / kMaxBlur;
+                    const float r = (std::min)(rect.Height * .19f, layout.fontSize * .5f);
+                    graphics.FillEllipse(&thumb, x-r, track.Y + track.Height/2-r, 2*r, 2*r);
+                    auto value = rect;
+                    value.Width *= .09f;
+                    value.X = rect.GetRight() - value.Width;
+                    text(std::to_wstring(view.blur), value, layout.fontSize, StringAlignmentCenter, white);
+                    continue;
+                }
                 rect.Inflate(-layout.fontSize * .38f, 0);
                 if (view.navigation.page == Page::Home)
                 {
                     const auto& status = view.values[item.control];
-                    auto title = rect;
-                    if (!status.empty()) title.Height *= .6f;
-                    const auto color = view.enabled[item.control] ? cyan : white;
-                    text(Label(item.control), title, layout.fontSize * 1.45f, StringAlignmentCenter,
-                        color, titleFamily_.get());
+                    // Center the visible glyph bounds, including any wrapped title lines.
+                    StringFormat centered;
+                    centered.SetAlignment(StringAlignmentCenter);
+                    GraphicsPath title, detail;
+                    const RectF area(0, 0, rect.Width, rect.Height * 3);
+                    title.AddString(Label(item.control), -1, titleFamily_ ? titleFamily_.get() : family_.get(),
+                        FontStyleRegular, layout.fontSize * 1.45f, area, &centered);
+                    RectF ink, detailInk{};
+                    title.GetBounds(&ink);
+                    float gap = 0;
                     if (!status.empty())
                     {
-                        rect.Y = title.GetBottom();
-                        rect.Height -= title.Height;
-                        text(status, rect, layout.fontSize, StringAlignmentCenter, color);
+                        detail.AddString(status.c_str(), -1, family_.get(), FontStyleRegular, layout.fontSize,
+                            area, &centered);
+                        detail.GetBounds(&detailInk);
+                        gap = layout.fontSize * .35f;
                     }
+                    const float block = ink.Height + gap + detailInk.Height;
+                    const float scale = (std::min)(1.f, rect.Height * .9f / (std::max)(1.f, block));
+                    const float top = rect.Y + (rect.Height - block * scale) / 2;
+                    SolidBrush brush(view.enabled[item.control] ? cyan : white);
+                    auto line = [&](GraphicsPath& path, RectF bounds, float y)
+                    {
+                        Matrix position(scale, 0, 0, scale,
+                            rect.X + (rect.Width - bounds.Width * scale) / 2 - bounds.X * scale,
+                            y - bounds.Y * scale);
+                        path.Transform(&position);
+                        graphics.FillPath(&brush, &path);
+                    };
+                    line(title, ink, top);
+                    if (!status.empty()) line(detail, detailInk, top + (ink.Height + gap) * scale);
                 }
                 else
                 {

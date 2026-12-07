@@ -4123,11 +4123,9 @@ namespace
         menu->height = height;
         Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppPARGB, menu->bgra.data());
         if (canvas.GetLastStatus() != Gdiplus::Ok) return false;
-        Gdiplus::Graphics graphics(&canvas);
-        if (graphics.GetLastStatus() != Gdiplus::Ok) return false;
         const auto view = MenuView();
-        g_menuPainter.Draw(graphics, Layout(width, height, view.navigation, g_menuScroll), view);
-        graphics.Flush(Gdiplus::FlushIntentionSync);
+        if (!g_menuPainter.Draw(canvas, Layout(width, height, view.navigation, g_menuScroll), view))
+            return false;
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>(std::move(menu)));
         g_menuDirty = false;
         return true;

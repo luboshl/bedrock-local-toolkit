@@ -65,37 +65,71 @@ void TestLayout()
     Check(nav.Selected() == MenuFps && nav.OpenSettings() && nav.page == Page::Fps, "Home grid navigation");
 }
 
+void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
+{
+    const int center = static_cast<int>(panel.X + panel.Width / 2);
+    const int top = static_cast<int>(std::floor(panel.Y)) - 1;
+    const int bottom = static_cast<int>(std::ceil(panel.GetBottom()));
+    auto alpha = [&](int y)
+    {
+        Gdiplus::Color pixel;
+        Check(bitmap.GetPixel(center, y, &pixel) == Gdiplus::Ok, "read effect pixel");
+        Check(!pixel.GetR() && !pixel.GetG() && !pixel.GetB(), "the exterior effects are black");
+        return int(pixel.GetA());
+    };
+    Check(alpha(bottom) > alpha(top) + 35, "the drop shadow darkens the lower edge");
+    for (const int step : {-1, 1})
+    {
+        int y = step < 0 ? top : bottom;
+        int previous = alpha(y);
+        int levels = 1;
+        while (previous > 0)
+        {
+            y += step;
+            int current = alpha(y);
+            Check(current <= previous && previous - current <= 24, "the edge fades smoothly outwards");
+            if (current != previous) ++levels;
+            previous = current;
+        }
+        Check(levels >= 8, "the falloff resolves more than a handful of bands");
+    }
+}
+
 void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
 {
     Painter painter;
     Check(painter.Start(avatarPath, fontPath), "load avatar and game font");
-    for (const int width : {640, 933, 1280})
+    struct Surface { int width, height; float dpi; };
+    for (const auto [width, height, dpi] : {Surface{640, 360, 96}, {933, 525, 120},
+        {1280, 720, 96}, {1920, 1080, 144}, {2566, 1440, 192}})
     {
-        const int height = width * 9 / 16;
-        Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppPARGB);
+        std::vector<BYTE> pixels(static_cast<size_t>(width) * height * 4);
+        Gdiplus::Bitmap bitmap(width, height, width * 4, PixelFormat32bppPARGB, pixels.data());
+        Check(bitmap.SetResolution(dpi, dpi) == Gdiplus::Ok, "set surface DPI");
         View view;
         for (Page page : {Page::Home, Page::Zoom, Page::Nametag, Page::Fps, Page::General})
         {
             view.navigation.Show(page);
             const Layout layout(width, height, view.navigation);
-            {
-                Gdiplus::Graphics graphics(&bitmap);
-                graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
-                painter.Draw(graphics, layout, view);
-            }
+            Check(painter.Draw(bitmap, layout, view), "draw menu");
+            const auto baseline = pixels;
+            view.navigation.index = view.navigation.index == 0 ? 1 : 0;
+            Check(painter.Draw(bitmap, layout, view) && pixels == baseline,
+                "changing selection adds no outlines or other marks");
             const auto panel = layout.panel;
+            if (page == Page::Home) CheckFalloff(bitmap, panel);
             const auto row = layout.items[1].rect;
             Gdiplus::Color outside, fill, control;
             Check(bitmap.GetPixel(0, 0, &outside) == Gdiplus::Ok && outside.GetA() == 0,
                 "menu bitmap is transparent outside the panel and shadows");
             Check(bitmap.GetPixel(static_cast<int>(panel.X + panel.Width / 4),
                 static_cast<int>(panel.Y + panel.Height / 5), &fill) == Gdiplus::Ok &&
-                fill.GetA() == 51 && fill.GetR() == 255 && fill.GetG() == 255 && fill.GetB() == 255,
-                "the panel is white at 20 percent opacity");
+                fill.GetA() == 32 && fill.GetR() == 255 && fill.GetG() == 255 && fill.GetB() == 255,
+                "the panel is white at 12.5 percent opacity");
             Check(bitmap.GetPixel(static_cast<int>(row.X + 2), static_cast<int>(row.Y + row.Height / 2),
-                &control) == Gdiplus::Ok && control.GetA() == 204 &&
-                control.GetR() <= 17 && control.GetG() <= 17 && control.GetB() <= 17,
-                "the black control at 75 percent opacity is composited over the panel");
+                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 161) <= 1 &&
+                control.GetR() <= 23 && control.GetG() <= 23 && control.GetB() <= 23,
+                "the black control at 58 percent opacity is composited over the panel");
             const auto portrait = layout.items.front().rect;
             int blended = 0;
             for (int x = int(portrait.X); x < portrait.GetRight(); ++x)
@@ -103,18 +137,14 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
                 {
                     Gdiplus::Color pixel;
                     bitmap.GetPixel(x, y, &pixel);
-                    if (pixel.GetA() > 51 && pixel.GetA() < 255) ++blended;
+                    if (pixel.GetA() > 32 && pixel.GetA() < 255) ++blended;
                 }
             Check(blended > portrait.Width, "the circular portrait has antialiased edge coverage");
             if (page == Page::Home)
             {
                 Gdiplus::Bitmap withFeedback(width, height, PixelFormat32bppPARGB);
                 view.feedback = L"Could not save bedrock-toolkit.ini";
-                {
-                    Gdiplus::Graphics graphics(&withFeedback);
-                    graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
-                    painter.Draw(graphics, layout, view);
-                }
+                Check(painter.Draw(withFeedback, layout, view), "draw feedback");
                 bool changed = false;
                 for (int y = static_cast<int>(layout.footer.Y); y < layout.footer.GetBottom() && !changed; ++y)
                     for (int x = static_cast<int>(layout.footer.X); x < layout.footer.GetRight(); ++x)

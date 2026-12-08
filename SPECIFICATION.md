@@ -12,6 +12,8 @@ The version opt-in bypasses only the launcher’s exact package-version check an
 
 ## Current Port Verification
 
+The installed 1.26.7003.0 x64 package contains Minecraft.Windows.exe version 1.26.70.3 with PE timestamp `0x6AFF85C6` and image size `0x149C6000`. All 117 static comparisons against the 1.26.6501.0 reference addresses failed. With default compatibility settings, the launcher opened Minecraft, reported the unsupported package and stopped before loading GameMod.dll. Gameplay features remain unverified on 1.26.7003.0.
+
 On v26.65 (package 1.26.6501.0), the installed binary passed the static profile checks, and a read-only process scan found one matching client and one Options object with the named FOV, sensitivity and perspective options. The launcher started the module in strict mode. In a local Overworld test, Zoom activated with the configured C shortcut, the wheel changed FOV, and opening chat or pressing Esc restored FOV and sensitivity. The C key entered text in chat. F10 was blocked in the pause menu and detached the module after gameplay resumed.
 
 Live visual checks confirmed the FPS display with a visible and a hidden HUD, Nametag in both third-person cameras with a hidden HUD, F7 toggling, first-person suppression, the F9 status indicator, and changes to sky colour and scene brightness when toggling Always day and Full Bright. Diagnostics confirmed renderer calls and all ten original rendering instruction ranges after F10. The FPS and native mouse hooks reported successful restoration, and GameMod.dll was absent from the running process.

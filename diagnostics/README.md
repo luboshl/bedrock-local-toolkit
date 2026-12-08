@@ -8,6 +8,15 @@ python diagnostics\InspectBuildProfile.py "C:\XboxGames\Minecraft for Windows\Co
 
 It validates the exact PE identity, ported screen/input instructions and vtable bindings, FPS caller/target, and full Full Bright producer/consumer bytes. It also validates Nametag gates/getter bindings and all Always day helper/caller contexts. It does not open a process, modify files, or establish visual behavior.
 
+After a game update, the inspector reports the observed PE timestamp and image size and exits with status 1 if the identity differs. To compare the same reference addresses against the newly installed executable, use:
+
+```powershell
+$game = Get-AppxPackage Microsoft.MinecraftUWP
+python diagnostics\InspectBuildProfile.py --compare-reference (Join-Path $game.InstallLocation 'Minecraft.Windows.exe')
+```
+
+The JSON lists each comparison, including the camera smoothing call and the Client Menu button dispatch entry. A missing range counts as a mismatch. A matching range alone cannot establish feature compatibility. The exit status remains 1 for an unrecognized image regardless of individual matches.
+
 ## Live and Snapshot Rendering Tools
 
 `InspectNametag.py`, `InspectAlwaysDay.py`, `InspectFullBright.py` and `InspectScreenInput.py` target 1.26.6501.0. Older FOV/probe scripts retain their previous-build profiles and are not the current build validator. Before using any tool with another version, independently verify its profile.

@@ -18,6 +18,8 @@ Use this software at your own risk. It is provided "as is", without warranties o
 
 The launcher supports **Bedrock v26.65 (package 1.26.6501.0 x64)**. All native feature profiles have been ported and checked against the installed game image.
 
+**Package 1.26.7003.0 is unsupported.** Its executable failed the static checks for the v26.65 profiles. The launcher reports the version mismatch when starting this build with default settings.
+
 A local Overworld test confirmed startup and Zoom activation. The mouse wheel changed FOV, and opening chat or pressing Esc restored FOV and sensitivity. Physical Zoom-key release still awaits verification. The FPS display was visible with the HUD shown and hidden. The test also confirmed Nametag in both third-person views with hidden HUD, F7 toggling, first-person suppression, F6 switching between native nighttime and daytime sky, Full Bright (F8), and F10 restoration and unload. Camera smoothness at FOV 1, geometry occlusion, and the sun's exact overhead position still need dedicated visual checks.
 
 ## Features

@@ -50,11 +50,11 @@ void TestLayout()
         Layout::BlurAt(row, track.X + track.Width / 2) == kMaxBlur / 2, "slider range and midpoint");
     nav.Show(Page::Zoom);
     Layout first(320, 200, nav);
-    Layout last(320, 200, nav, 100);
-    Check(first.visibleRows < 8 && last.firstRow > 0 && last.items.back().control == MenuSmoothingStrength,
+    Layout last(320, 200, nav, first.maxScroll);
+    Check(first.visibleRows < 8 && last.scroll > 0 && last.items.back().control == MenuSmoothingStrength,
         "scroll reveals the last setting when rows overflow");
     nav.index = 8;
-    Layout focused(320, 200, nav);
+    Layout focused(320, 200, nav, first.ScrollToIndex(nav.index));
     Check(focused.items.back().control == nav.Selected(), "keyboard focus scrolls into view");
     nav.Show(Page::Home);
     Check(nav.OpenSettings() && nav.page == Page::Zoom, "open Zoom settings");
@@ -135,6 +135,31 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
             const Layout layout(width, height, view.navigation);
             Check(painter.Draw(bitmap, layout, view), "draw menu");
             const auto baseline = pixels;
+            if (page == Page::Zoom || page == Page::Fps)
+            {
+                const auto& area = layout.viewport;
+                const auto step = layout.ScrollWheel(-WHEEL_DELTA / 2, area.X + 1, area.Y + 1);
+                const bool longList = page == Page::Zoom;
+                Check(step == (longList ? WHEEL_DELTA / 2 : 0), "only overflowing rows scroll");
+                const Layout scrolled(width, height, view.navigation, step);
+                Check(painter.Draw(bitmap, scrolled, view), "draw scrolled settings");
+                Check((pixels != baseline) == longList, "short list stays still and long list moves");
+                for (int y = 0; y < height; ++y)
+                {
+                    if (y >= int(std::floor(area.Y)) && y <= int(std::ceil(area.GetBottom()))) continue;
+                    const size_t start = size_t(y) * width * 4;
+                    Check(std::equal(pixels.begin() + start, pixels.begin() + start + width * 4,
+                        baseline.begin() + start), "scroll leaves the header, avatar, footer and panel stationary");
+                }
+                if (longList)
+                {
+                    Check(scrolled.Hit(area.X + 2, area.Y - 1) == -1, "hidden part of a row rejects clicks");
+                    const Layout end(width, height, view.navigation, INT_MAX);
+                    Check(end.items.back().control == MenuSmoothingStrength &&
+                        std::abs(end.items.back().rect.GetBottom() - area.GetBottom()) < .01f,
+                        "last setting is fully visible at the scroll limit");
+                }
+            }
             view.navigation.Move(1, 0);
             if (page == Page::General)
                 Check(view.navigation.Selected() == BlurStrength && layout.items.back().control == BlurStrength,

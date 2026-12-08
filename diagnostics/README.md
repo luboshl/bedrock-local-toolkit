@@ -1,6 +1,6 @@
 # Build Diagnostics
 
-For the **1.26.6501.0** port, run the standard-library static inspector against the installed executable:
+For the **1.26.7003.0** port, run the standard-library static inspector against the installed executable:
 
 ```powershell
 python diagnostics\InspectBuildProfile.py "C:\XboxGames\Minecraft for Windows\Content\Minecraft.Windows.exe"
@@ -15,11 +15,11 @@ $game = Get-AppxPackage Microsoft.MinecraftUWP
 python diagnostics\InspectBuildProfile.py --compare-reference (Join-Path $game.InstallLocation 'Minecraft.Windows.exe')
 ```
 
-The JSON lists each comparison, including the camera smoothing call and the Client Menu button dispatch entry. A missing range counts as a mismatch. A matching range alone cannot establish feature compatibility. The exit status remains 1 for an unrecognized image regardless of individual matches.
+The JSON lists each comparison, including the camera smoothing contexts, the Client Menu input and render call sites, and the mouse event argument loads. A missing range counts as a mismatch. A matching range alone cannot establish feature compatibility. The exit status remains 1 for an unrecognized image regardless of individual matches.
 
 ## Live and Snapshot Rendering Tools
 
-`InspectNametag.py`, `InspectAlwaysDay.py`, `InspectFullBright.py` and `InspectScreenInput.py` target 1.26.6501.0. Older FOV/probe scripts retain their previous-build profiles and are not the current build validator. Before using any tool with another version, independently verify its profile.
+`InspectNametag.py`, `InspectAlwaysDay.py`, `InspectFullBright.py` and `InspectScreenInput.py` target 1.26.7003.0. Older FOV/probe scripts retain their previous-build profiles and are not the current build validator. Before using any tool with another version, independently verify its profile.
 
 The Python scripts use the standard library. When reading a live process, they verify the supported package identity and open it only for querying and reading memory. They do not inject DLLs or modify game memory. `FovMemoryProbe.ps1` is also read-only, but it can scan a large memory range and saves the resulting snapshot to a local JSON file. PID is a required parameter and must not be copied from an old example.
 
@@ -44,6 +44,6 @@ A static inspection, snapshot, or diagnostic counter does not replace in-game be
 
 `InspectScreenInput.py` checks the native screen getters, transition producer, constructors, background name, and vtable bindings against an image snapshot with the supported PE identity. ScreenView `+0x480` is a transition flag; stable debug/toast overlays have zero there. The native cubemap is accepted only at the bottom of the shared stack, after verifying its separate vtable and fixed-name getter. The module's Zoom log records `screen_profile` and `screen_client`; zero means the profile or client is not available and shortcuts must remain disabled.
 
-Default `C` Zoom in gameplay, typing `C` in chat without Zoom, returning to gameplay, `F6`–`F9` toggles, and `F10` safe detach were confirmed in a local single-player world. Logs also recorded Zoom restoration, rendering toggles, and hook restoration; the module was absent from the process after detach.
+In the local 1.26.7003.0 world, an automated `T` tap activated Zoom and restored FOV and sensitivity. Typing `T` in chat left Zoom inactive. `F10` was blocked in the pause menu and detached the module from gameplay.
 
 For the remaining live input checks, try a configured Zoom letter such as `F`, sign/anvil text entry, and the inventory/pause menus. Open chat while holding Zoom and confirm FOV restoration and normal UI scrolling. Close chat while keeping a shortcut held, then release and press it again; only the fresh gameplay press should activate it. Repeat with the other feature shortcuts temporarily configured to letters, and confirm that gameplay Zoom still captures its key and wheel without hotbar scrolling or false mouse movement. These additional checks have isolated test coverage but have not yet been performed in-game for the screen profile.

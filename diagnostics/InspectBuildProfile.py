@@ -10,8 +10,8 @@ import re
 import struct
 
 
-REFERENCE_BUILD = "1.26.6501.0"
-REFERENCE_IDENTITY = (0x8664, 0x6AFA31EC, 0x1383E000)
+REFERENCE_BUILD = "1.26.7003.0"
+REFERENCE_IDENTITY = (0x8664, 0x6AFF85C6, 0x149C6000)
 
 
 def inspect(path, compare_reference=False):
@@ -58,19 +58,19 @@ def inspect(path, compare_reference=False):
         text = (root / "GameMod" / name).read_text()
         constants = {key: int(value, 16) for key, value in re.findall(
             r"constexpr uintptr_t (k\w+) = (0x[0-9A-Fa-f]+);", text)}
-        for key, base, offset in re.findall(
-                r"constexpr uintptr_t (k\w+) = (k\w+) - (\d+);", text):
-            constants[key] = constants[base] - int(offset)
+        for key, base, sign, offset in re.findall(
+                r"constexpr uintptr_t (k\w+) = (k\w+) ([+-]) (\d+);", text):
+            constants[key] = constants[base] + int(sign + offset)
         arrays = {key: bytes(int(value.strip(), 0) for value in body.split(",") if value.strip())
                   for key, body in re.findall(
-                      r"constexpr (?:unsigned char|std::array<unsigned char, \d+>) (k\w+)(?:\[\])?\s*=?\s*\{(.*?)\};",
+                      r"constexpr (?:unsigned char|std::array<unsigned char, \d+>) (\w+)(?:\[\])?\s*=?\s*\{(.*?)\};",
                       text, re.S)}
         return constants, arrays
 
     constants, arrays = source("ScreenInputProfile.h")
     for key, expected in arrays.items():
         check(key, constants[key.removesuffix("Bytes") + "Rva"], expected)
-    for owner, slot, method in (("Client", 0x730, "ClientStack"), ("Game", 0x3C8, "GameStack"),
+    for owner, slot, method in (("Client", 0x660, "ClientStack"), ("Game", 0x3C8, "GameStack"),
                                 ("Stack", 0x1A8, "TopScene"), ("Scene", 0x1D0, "SceneName"),
                                 ("Scene", 0x288, "Transition"), ("Background", 0x1B8, "BackgroundName"),
                                 ("Background", 0x118, "False"), ("Background", 0x230, "False"),
@@ -78,10 +78,25 @@ def inspect(path, compare_reference=False):
         check(f"{owner} slot {slot:#x}", constants[f"k{owner}VtableRva"] + slot,
               struct.pack("<Q", image_base + constants[f"k{method}Rva"]))
     check("Background name", constants["kBackgroundNameStringRva"], b"cubemap_background_screen\0")
-    constants, arrays = source("CameraRotationProfile.h")
+    def code_contexts(header, feature, matcher):
+        constants, arrays = source(header)
+        source_text = (root / "GameMod" / header).read_text()
+        pattern = (rf"{matcher}\((?:base, )?(0x[0-9A-Fa-f]+|k\w+)"
+                   r"(?: - (?:sizeof\((\w+)\)|(\d+)))?, (\w+)\)")
+        for address, size_of, offset, name in re.findall(pattern, source_text):
+            rva = int(address, 16) if address.startswith("0x") else constants[address]
+            if offset:
+                rva -= int(offset)
+            elif size_of:
+                rva -= len(arrays[size_of])
+            check(f"{feature} {name}", rva, arrays[name])
+        return constants, arrays
+
+    constants, arrays = code_contexts("CameraRotationProfile.h", "Camera smoothing", "check")
     check("Camera smoothing call", constants["kCallRva"], arrays["kCall"])
-    constants, arrays = source("ClientMenuProfile.h")
-    check("Client Menu button dispatch entry", constants["kButtonDispatch"], arrays["kButtonEntry"])
+    code_contexts("ClientMenuProfile.h", "Client Menu", "Matches")
+    check("Client Menu crosshair vtable slot", 0x107642E0, struct.pack("<Q", image_base + 0xE648D00))
+    check("Client Menu crosshair texture", 0x10847D36, b"textures/ui/cross_hair\0")
     constants, arrays = source("FpsProfile.h")
     check("FPS update entry", constants["kMinecraftGameUpdateRva"], arrays["kMinecraftGameUpdateEntry"])
     caller = constants["kUpdateCallerRva"]
@@ -92,17 +107,22 @@ def inspect(path, compare_reference=False):
     for label in ("Producer", "Consumer"):
         check("Full Bright " + label, constants[f"k{label}Rva"], arrays[f"k{label}Bytes"])
     check("Full Bright patch", constants["kPatchRva"], arrays["kOriginal"])
-    check("Mouse wheel consumer", 0x331790, bytes.fromhex("55 56 57 48 83 ec 60 48 8d 6c 24 60 0f 29 75 f0"))
-    check("Mouse event consumer", 0x427530, bytes.fromhex("41 57 41 56 41 55 41 54 56 57 55 53 48 83 ec 48"))
-    check("Wheel delta", 0x8C6D0, bytes.fromhex("8b 9d 10 01 00 00 41 2b 5f 40 66 85 db"))
-    for site, target in ((0x8C746, 0x331790), (0x8C77F, 0x427530)):
+    check("Mouse wheel consumer", 0xB27E60, bytes.fromhex("55 56 57 48 83 ec 60 48 8d 6c 24 60 0f 29 75 f0"))
+    check("Mouse event consumer", 0xF256C0, bytes.fromhex("41 57 41 56 41 55 41 54 56 57 55 53 48 83 ec 48"))
+    check("Mouse event data parameter", 0xF256DB, bytes.fromhex("44 8b b4 24 c8 00 00 00"))
+    check("Mouse event flag parameter", 0xF256FE, bytes.fromhex("0f b6 84 24 d0 00 00 00"))
+    check("Wheel delta", 0x8C0CD1, bytes.fromhex("8b 9d 20 01 00 00 48 8b 85 e8 00 00 00 2b 58 40 66 85 db"))
+    for site, target in ((0x8C0D4E, 0xB27E60), (0x8C0D8F, 0xF256C0)):
         check("Mouse call", site, b"\xe8" + struct.pack("<i", target - site - 5))
     from InspectAlwaysDay import profile
     function, expected, callers, extra, _ = profile()
     check("Always day function", function, expected)
-    check("Always day cycle constant", 0xF1537AC, struct.pack("<f", 24000.0))
-    check("Always day phase constant", 0xF1537B0, struct.pack("<f", -0.25))
-    check("Always day cloud uniform name", 0xF564D36, b"CloudColor\0")
+    check("Always day cycle constant", 0x1035BE60, struct.pack("<f", 24000.0))
+    check("Always day phase constant", 0x104380E8, struct.pack("<f", -0.25))
+    check("Always day cloud uniform name", 0x108471DF, b"CloudColor\0")
+    constants, arrays = source("AlwaysDayProfile.h")
+    for label in ("Stars", "Cloud", "Celestial"):
+        check(f"Always day {label} patch", constants[f"k{label}PatchRva"], arrays[f"k{label}Original"])
     for context, ret, expected in callers:
         check("Always day caller", context, expected)
         checks.append({"name": "Always day return boundary", "rva": hex(ret),
@@ -114,9 +134,10 @@ def inspect(path, compare_reference=False):
              "kProducerFrame": "kProducerFrameRva", "kLocalPlayer": "kLocalPlayerRva",
              "kGateContext": "kGateContextRva", "kLoopExitContext": "kLoopExitContextRva",
              "kOtherLabels": "kOtherLabelsContextRva", "kCleanupContext": "kCleanupContextRva",
-             "kGetterContext": "kGetterContextRva", "kNamesMaskOriginal": "kNamesMaskRva",
-             "kMetadataFrame": "kMetadataFrameRva", "kNamesSource": "kNamesSourceRva",
-             "kNamesMaskContext": "kNamesMaskContextRva", "kNamesGetter": "kNamesGetterRva",
+             "kGetterContext": "kGetterContextRva", "kNamesSource": "kNamesSourceRva",
+             "kNamesMaskOriginal": "kNamesMaskRva", "kMetadataFrame": "kMetadataFrameRva",
+             "kNamesMaskContext": "kNamesMaskContextRva",
+             "kNamesGetter": "kNamesGetterRva",
              "kSplitNamesGetter": "kSplitNamesGetterRva"}
     for name, key in pairs.items():
         check("Nametag " + name, constants[key], arrays[name])
@@ -126,6 +147,8 @@ def inspect(path, compare_reference=False):
     constants, arrays = source("NametagProfile.h")
     for label, key in (("own gate context", "kOwnContext"),
                        ("depth argument context", "kDepthContext"),
+                       ("depth actor source", "kDepthActorSource"),
+                       ("depth consumer call", "kDepthCallContext"),
                        ("material selector", "kMaterialSelector")):
         check("Nametag " + label, constants[key + "Rva"], arrays[key])
     result["portedProfilesMatch"] = identity_matches and all(item["matches"] for item in checks)

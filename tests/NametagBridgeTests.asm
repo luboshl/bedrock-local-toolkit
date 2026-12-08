@@ -15,6 +15,7 @@ prepare MACRO
     push r12
     push rbp
     sub rsp,88h
+    mov qword ptr [rsp+78h],r14
     mov qword ptr [rsp+70h],r8
     lea rbp,[rsp-48h]
     mov rbx,rdx
@@ -38,6 +39,7 @@ InvokeOwnBridge ENDP
 
 InvokeDepthBridge PROC
     prepare
+    mov r14,rdi
     mov byte ptr [rsp+50h],7Ch
     cmp rax,rax
     jmp rcx
@@ -45,6 +47,8 @@ InvokeDepthBridge ENDP
 
 InvokeHudBridge PROC
     prepare
+    test r8,r8
+    setne r14b
     mov al,dl
     jmp rcx
 InvokeHudBridge ENDP
@@ -57,21 +61,18 @@ InvokeLoopExitBridge ENDP
 
 InvokeNamesMaskBridge PROC
     prepare
-    mov rbp,r8
-    sub rbp,2F1Ch
+    lea rbp,[r9+160]
+    sub rbp,2DE1h
     mov al,dl
     jmp rcx
 InvokeNamesMaskBridge ENDP
 
 NamesMaskContinueTest PROC
-    ; Continue the actual native AND and store without touching other metadata.
-    and dl,al
-    mov byte ptr [r9+160],dl
     jmp capture
 NamesMaskContinueTest ENDP
 
 HudContinueTest PROC
-    mov byte ptr [r9+160],cl
+    mov byte ptr [r9+160],r14b
     jmp capture
 HudContinueTest ENDP
 LoopContinueTest PROC
@@ -121,6 +122,7 @@ capture:
     movdqu xmmword ptr [r9+112],xmm3
     movdqu xmmword ptr [r9+128],xmm4
     movdqu xmmword ptr [r9+144],xmm5
+    mov r14,qword ptr [rsp+78h]
     add rsp,88h
     pop rbp
     pop r12

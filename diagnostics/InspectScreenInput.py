@@ -12,7 +12,7 @@ from pathlib import Path
 def inspect_snapshot(directory):
     root = Path(directory)
     metadata = json.loads((root / "image.json").read_text())
-    if metadata.get("timestamp") != "0x6afa31ec" or metadata.get("imageSize") != "0x1383e000":
+    if metadata.get("timestamp") != "0x6aff85c6" or metadata.get("imageSize") != "0x149c6000":
         raise RuntimeError("Unsupported snapshot identity")
     base = int(metadata["moduleBase"], 16)
     sections = [(base + rva, size, (root / f"{name[1:]}.bin").read_bytes())
@@ -35,7 +35,7 @@ def inspect_snapshot(directory):
         rva = constants[name + "Rva"]
         checks.append({"context": name, "rva": hex(rva), "size": len(expected),
                        "matches": read(base + rva, len(expected)) == expected})
-    for table, slot, method in (("Client", 0x730, "ClientStack"), ("Game", 0x3C8, "GameStack"),
+    for table, slot, method in (("Client", 0x660, "ClientStack"), ("Game", 0x3C8, "GameStack"),
                                 ("Stack", 0x1A8, "TopScene"), ("Scene", 0x1D0, "SceneName"),
                                 ("Scene", 0x288, "Transition"),
                                 ("Background", 0x1B8, "BackgroundName"),

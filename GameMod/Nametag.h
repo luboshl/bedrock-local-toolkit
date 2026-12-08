@@ -14,12 +14,12 @@
 
 namespace nametag
 {
-    constexpr uintptr_t kOwnSkipRva = 0x5397F10;
-    constexpr uintptr_t kPerspectiveOffset = 0x28;
-    constexpr uintptr_t kEnumVtableRva = 0xF0A0250;
+    constexpr uintptr_t kOwnSkipRva = 0x5D2E080;
+    constexpr uintptr_t kPerspectiveOffset = 0x38;
+    constexpr uintptr_t kEnumVtableRva = 0x10351350;
     constexpr size_t kAllocationSize = 8192;
     constexpr size_t kDataOffset = 4096;
-    constexpr unsigned char kOwnOriginal[] = {0x48, 0x3B, 0x9D, 0xB8, 0, 0, 0, 0x74, 0xDB};
+    constexpr unsigned char kOwnOriginal[] = {0x48, 0x3B, 0x9D, 0xB8, 0, 0, 0, 0x74, 0xDA};
     // Native BaseActorRenderer::prepareText argument 11: use depth-tested
     // materials for BOTH the text and the background. No actor flag is changed.
     constexpr unsigned char kDepthOriginal[] = {0xC6, 0x44, 0x24, 0x50, 0x00};
@@ -122,8 +122,8 @@ namespace nametag
             MatchesCode(base + kCleanupContextRva, kCleanupContext) &&
             MatchesCode(base + kGetterContextRva, kGetterContext) &&
             MatchesCode(base + kMetadataFrameRva, kMetadataFrame) &&
-            MatchesCode(base + kNamesSourceRva, kNamesSource) &&
             MatchesCode(base + kNamesMaskContextRva, kNamesMaskContext) &&
+            MatchesCode(base + kNamesSourceRva, kNamesSource) &&
             MatchesCode(base + kNamesGetterRva, kNamesGetter) &&
             MatchesCode(base + kSplitNamesGetterRva, kSplitNamesGetter);
     }
@@ -143,6 +143,8 @@ namespace nametag
         imageBase = base;
         return MatchesCode(base + kOwnContextRva, kOwnContext) &&
             MatchesCode(base + kDepthContextRva, kDepthContext) &&
+            MatchesCode(base + kDepthActorSourceRva, kDepthActorSource) &&
+            MatchesCode(base + kDepthCallContextRva, kDepthCallContext) &&
             MatchesCode(base + kMaterialSelectorRva, kMaterialSelector) &&
             ValidateHudProfile(base);
     }
@@ -206,13 +208,6 @@ namespace nametag
         return static_cast<unsigned char>((localPlayer ? 0 : 1) | nativeHidden);
     }
 
-    inline bool __fastcall SkipOtherHudLabels()
-    {
-        // The code following the actor loop also emits hovered-object text.
-        // It must retain the native suppression even when our name is shown.
-        return frameHudHidden;
-    }
-
     inline unsigned char __fastcall NamesHudMask(unsigned char nativeHidden)
     {
         // Only the transient in-game player-name mask is changed. The native
@@ -228,6 +223,13 @@ namespace nametag
             }
         }
         return nativeHidden ^ 1;
+    }
+
+    inline bool __fastcall SkipOtherHudLabels()
+    {
+        // The code following the actor loop also emits hovered-object text.
+        // It must retain the native suppression even when our name is shown.
+        return frameHudHidden;
     }
 
     inline bool __fastcall UseDepth(uintptr_t actor)
@@ -327,7 +329,7 @@ namespace nametag
         depth.Rip({0x48, 0x8B, 0x05}, reinterpret_cast<uintptr_t>(&state->depthCallback));
         depth.Emit({0x48, 0x85, 0xC0});
         const size_t noCallback = depth.Branch(0x84);
-        depth.Emit({0x48, 0x8D, 0x4F, 0xF8, 0xFF, 0xD0}); // rdi = Actor + 8
+        depth.Emit({0x49, 0x8D, 0x4E, 0xF8, 0xFF, 0xD0}); // r14 = Actor + 8
         const size_t haveResult = depth.Jump();
         depth.Bind(noCallback);
         depth.Emit({0x31, 0xC0});
@@ -346,11 +348,11 @@ namespace nametag
         const size_t nativeHud = hud.Branch(0x84);
         // Original AL is at saved RAX (+0xB0); the local player is at RBP+0xB8.
         hud.Emit({0x48, 0x8B, 0x8D, 0xB8, 0, 0, 0, 0x0F, 0xB6, 0x94, 0x24, 0xB0, 0, 0, 0, 0xFF, 0xD0});
-        hud.Emit({0x88, 0x84, 0x24, 0xA8, 0, 0, 0}); // replace saved CL only
+        hud.Emit({0x88, 0x84, 0x24, 0xB0, 0, 0, 0}); // replace saved AL only
         hud.Rip({0xF0, 0xFF, 0x0D}, activeAddress);
         hud.Restore();
-        // TEST produces the same defined flags as the original OR of CL/AL.
-        hud.Emit({0x84, 0xC9});
+        // Preserve the native preference in R14B and replay its AND with HUD visibility.
+        for (unsigned char byte : hudprofile::kGateOriginal) hud.Emit({byte});
         hud.Rip({0xFF, 0x25}, reinterpret_cast<uintptr_t>(&state->hudContinue));
         hud.Bind(nativeHud);
         hud.Rip({0xF0, 0xFF, 0x0D}, activeAddress);
@@ -401,7 +403,7 @@ namespace nametag
         mask.Restore();
         mask.Emit({0x34, 0x01});
         mask.Bind(loadNames);
-        mask.Emit({0x8B, 0x95, 0x1C, 0x2F, 0, 0}); // preserve native names preference
+        mask.Emit({0x88, 0x85, 0xE1, 0x2D, 0, 0}); // write the native temporary visibility flag
         mask.Rip({0xFF, 0x25}, reinterpret_cast<uintptr_t>(&state->namesMaskContinue));
         mask.Finish(memory + 2048);
         if (own.Size() > 512 || depth.Size() > 512 || hud.Size() > 512 || loop.Size() > 512 || mask.Size() > 512)

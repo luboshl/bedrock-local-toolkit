@@ -99,6 +99,28 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
 {
     Painter painter;
     Check(painter.Start(avatarPath, fontPath), "load avatar and game font");
+    for (const auto [width, height] : {std::pair{320, 200}, {480, 320}, {320, 720}, {1280, 320}})
+    {
+        View view;
+        Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppPARGB);
+        Check(painter.Draw(bitmap, Layout(width, height, view.navigation), view), "draw compact menu");
+        auto checkTransparent = [&](int x, int y)
+        {
+            Gdiplus::Color pixel;
+            Check(bitmap.GetPixel(x, y, &pixel) == Gdiplus::Ok && pixel.GetA() == 0,
+                "the glow and shadow fade to transparent before the window edge");
+        };
+        for (int x = 0; x < width; ++x)
+        {
+            checkTransparent(x, 0);
+            checkTransparent(x, height - 1);
+        }
+        for (int y = 0; y < height; ++y)
+        {
+            checkTransparent(0, y);
+            checkTransparent(width - 1, y);
+        }
+    }
     struct Surface { int width, height; float dpi; };
     for (const auto [width, height, dpi] : {Surface{640, 360, 96}, {933, 525, 120},
         {1280, 720, 96}, {1920, 1080, 144}, {2566, 1440, 192}})
@@ -113,7 +135,10 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
             const Layout layout(width, height, view.navigation);
             Check(painter.Draw(bitmap, layout, view), "draw menu");
             const auto baseline = pixels;
-            view.navigation.index = view.navigation.index == 0 ? 1 : 0;
+            view.navigation.Move(1, 0);
+            if (page == Page::General)
+                Check(view.navigation.Selected() == BlurStrength && layout.items.back().control == BlurStrength,
+                    "the selection comparison exercises the visible blur slider");
             Check(painter.Draw(bitmap, layout, view) && pixels == baseline,
                 "changing selection adds no outlines or other marks");
             const auto panel = layout.panel;

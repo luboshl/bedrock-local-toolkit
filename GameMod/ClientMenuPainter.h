@@ -28,8 +28,9 @@ namespace clientmenu
         Layout(int width, int height, const Navigation& nav, int scroll = -1)
         {
             using Gdiplus::RectF;
-            const float w = (std::min)(width * .96f, (std::max)(width * .61f, 460.f));
-            const float h = (std::min)(height * .96f, (std::max)(height * .60f, 320.f));
+            // Reserve 4% on each side for the glow and 6% below for the longer shadow.
+            const float w = (std::min)(width * .92f, (std::max)(width * .61f, 460.f));
+            const float h = (std::min)(height * .88f, (std::max)(height * .60f, 320.f));
             panel = RectF((width - w) / 2, (height - h) / 2, w, h);
             const float gap = (std::min)(w / 65, h / 40);
             const float diameter = (std::min)(h / 4, w / 5);

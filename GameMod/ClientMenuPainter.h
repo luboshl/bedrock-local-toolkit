@@ -28,8 +28,9 @@ namespace clientmenu
         Layout(int width, int height, const Navigation& nav, int scroll = -1)
         {
             using Gdiplus::RectF;
-            const float w = (std::min)(width * .96f, (std::max)(width * .61f, 460.f));
-            const float h = (std::min)(height * .96f, (std::max)(height * .60f, 320.f));
+            // Reserve 4% on each side for the glow and 6% below for the longer shadow.
+            const float w = (std::min)(width * .92f, (std::max)(width * .61f, 460.f));
+            const float h = (std::min)(height * .88f, (std::max)(height * .60f, 320.f));
             panel = RectF((width - w) / 2, (height - h) / 2, w, h);
             const float gap = (std::min)(w / 65, h / 40);
             const float diameter = (std::min)(h / 4, w / 5);
@@ -147,50 +148,29 @@ namespace clientmenu
 
         bool Ready() const { return ready_; }
 
-        void Draw(Gdiplus::Graphics& graphics, const Layout& layout, const View& view) const
+        bool Draw(Gdiplus::Bitmap& target, const Layout& layout, const View& view) const
         {
             using namespace Gdiplus;
-            if (!ready_) return;
-            graphics.SetSmoothingMode(SmoothingModeAntiAlias);
-            graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            if (!ready_) return false;
             const auto& panel = layout.panel;
             const float radius = (std::min)(panel.Width, panel.Height) * .052f;
-            auto roundedPath = [](GraphicsPath& path, RectF bounds, float r)
+            if (!PaintPanel(target, panel, radius)) return false;
+            Graphics graphics(&target);
+            if (graphics.GetLastStatus() != Ok) return false;
+            graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+            graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            auto box = [&](RectF bounds, float r, Color fill)
             {
+                GraphicsPath path;
                 r = (std::min)(r, (std::min)(bounds.Width, bounds.Height) / 2);
                 path.AddArc(bounds.X, bounds.Y, r*2, r*2, 180, 90);
                 path.AddArc(bounds.GetRight()-r*2, bounds.Y, r*2, r*2, 270, 90);
                 path.AddArc(bounds.GetRight()-r*2, bounds.GetBottom()-r*2, r*2, r*2, 0, 90);
                 path.AddArc(bounds.X, bounds.GetBottom()-r*2, r*2, r*2, 90, 90);
                 path.CloseFigure();
-            };
-            auto box = [&](RectF bounds, float r, Color fill)
-            {
-                GraphicsPath path;
-                roundedPath(path, bounds, r);
                 SolidBrush brush(fill);
                 graphics.FillPath(&brush, &path);
             };
-            // Shadows surround the panel without changing its fill opacity.
-            GraphicsPath panelPath;
-            roundedPath(panelPath, panel, radius);
-            const auto shadowClip = graphics.Save();
-            graphics.SetClip(&panelPath, CombineModeExclude);
-            for (int offset = 4; offset > 0; --offset)
-            {
-                RectF shadow = panel;
-                shadow.Inflate(radius * offset / 20, radius * offset / 20);
-                box(shadow, radius, Color(static_cast<BYTE>(7 + offset * 2),0,0,0));
-            }
-            for (int offset = 5; offset > 0; --offset)
-            {
-                RectF shadow = panel;
-                shadow.Inflate(radius * offset / 18, radius * offset / 18);
-                shadow.Y += radius * offset / 4;
-                box(shadow, radius, Color(static_cast<BYTE>(5 + offset * 2),0,0,0));
-            }
-            graphics.Restore(shadowClip);
-            box(panel, radius, Color(51,255,255,255));
             const Color cyan(255,0,204,255), white(255,255,255,255);
             auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color,
                 const FontFamily* family = nullptr)
@@ -217,7 +197,7 @@ namespace clientmenu
                 }
                 if (view.pressed == item.control)
                     rect.Inflate(-rect.Width * .012f, -rect.Height * .025f);
-                box(rect, radius * .55f, Color(191,0,0,0));
+                box(rect, radius * .55f, Color(148,0,0,0));
                 if (item.control == BlurStrength)
                 {
                     auto label = rect;
@@ -303,9 +283,74 @@ namespace clientmenu
                 }
             }
             text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, cyan);
+            graphics.Flush(FlushIntentionSync);
+            return graphics.GetLastStatus() == Ok;
         }
 
     private:
+        // Signed distance to a rounded rectangle, given offsets from its straight edges.
+        static float EdgeDistance(float dx, float dy, float radius)
+        {
+            if (dx <= 0 || dy <= 0) return (std::max)(dx, dy) - radius;
+            return std::sqrt(dx * dx + dy * dy) - radius;
+        }
+
+        static float Fade(float distance, float width)
+        {
+            const float t = std::clamp(distance / width, 0.f, 1.f);
+            return 1.f - t * t * (3.f - 2.f * t);
+        }
+
+        static bool PaintPanel(Gdiplus::Bitmap& target, const Gdiplus::RectF& panel, float radius)
+        {
+            using namespace Gdiplus;
+            constexpr ARGB panelAlpha = 32; // Pure white at 12.5% opacity.
+            const float glowWidth = radius * .7f;
+            const float shadowOffset = radius * .95f;
+            const float shadowSoftness = radius * 1.35f;
+            const float halfW = panel.Width / 2, halfH = panel.Height / 2;
+            const float centerX = panel.X + halfW, centerY = panel.Y + halfH;
+            Rect bounds(0, 0, target.GetWidth(), target.GetHeight());
+            // Between the corner centers, both distances depend only on the scanline.
+            const int flatStart = std::clamp(int(std::ceil(panel.X + radius - .5f)), 0, bounds.Width);
+            const int flatEnd = std::clamp(int(std::ceil(panel.GetRight() - radius - .5f)), flatStart, bounds.Width);
+            BitmapData pixels{};
+            if (target.LockBits(&bounds, ImageLockModeWrite, PixelFormat32bppPARGB, &pixels) != Ok)
+                return false;
+            for (int y = 0; y < bounds.Height; ++y)
+            {
+                auto* row = reinterpret_cast<ARGB*>(static_cast<BYTE*>(pixels.Scan0) + y * pixels.Stride);
+                const float py = y + .5f - centerY;
+                const float dy = std::abs(py) - (halfH - radius);
+                const float shadowY = std::abs(py - shadowOffset) - (halfH - radius);
+                auto shade = [&](float dx) -> ARGB
+                {
+                    const float distance = EdgeDistance(dx, dy, radius);
+                    if (distance <= -.5f)
+                        return panelAlpha * 0x01010101; // Premultiplied white.
+                    const float glow = .28f * Fade(distance, glowWidth);
+                    // Inset the shadow silhouette to concentrate it beneath the panel.
+                    const float shadowDistance = EdgeDistance(dx, shadowY, radius) + radius * .42f;
+                    const float shadow = .50f * Fade(shadowDistance + shadowSoftness / 2, shadowSoftness);
+                    const float coverage = std::clamp(.5f - distance, 0.f, 1.f);
+                    const auto white = static_cast<ARGB>(panelAlpha * coverage + .5f);
+                    const auto alpha = static_cast<ARGB>(panelAlpha * coverage +
+                        255 * (1 - coverage) * (glow + shadow * (1 - glow)) + .5f);
+                    return (alpha << 24) | (white * 0x010101);
+                };
+                if (dy - radius >= glowWidth && shadowY - radius >= shadowSoftness / 2)
+                {
+                    std::fill_n(row, bounds.Width, 0);
+                    continue;
+                }
+                for (int x = 0; x < flatStart; ++x)
+                    row[x] = shade(centerX - (x + .5f) - (halfW - radius));
+                std::fill(row + flatStart, row + flatEnd, shade(0));
+                for (int x = flatEnd; x < bounds.Width; ++x)
+                    row[x] = shade(x + .5f - centerX - (halfW - radius));
+            }
+            return target.UnlockBits(&pixels) == Ok;
+        }
         ULONG_PTR token_{};
         bool ready_ = false;
         std::unique_ptr<Gdiplus::Bitmap> avatar_;

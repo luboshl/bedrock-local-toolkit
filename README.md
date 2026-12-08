@@ -42,7 +42,7 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 Press **K** during windowed or borderless gameplay to open the menu over the lightly blurred world.
 Use the Windows mouse pointer to interact. Left-click a module to toggle it, right-click
 Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
-Scroll the wheel to reach additional rows in smaller windows. Use the arrows to navigate Home,
+Scroll over a settings list to see more rows. One wheel notch moves one row while the hotbar keeps its slot. Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
 settings. Select the avatar and press **Enter** to return Home. In a settings page,
 press **Enter** to edit the selected value. **Esc** and **K** close the menu.

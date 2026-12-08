@@ -22,10 +22,14 @@ namespace clientmenu
         std::vector<Item> items;
         float fontSize;
         Gdiplus::RectF footer;
-        int firstRow = 0;
+        Gdiplus::RectF title;
+        Gdiplus::RectF viewport;
+        int scroll = 0; // Wheel units, with WHEEL_DELTA units per row.
+        int maxScroll = 0;
         int visibleRows = 0;
+        int columns;
 
-        Layout(int width, int height, const Navigation& nav, int scroll = -1)
+        Layout(int width, int height, const Navigation& nav, int requestedScroll = 0)
         {
             using Gdiplus::RectF;
             // Reserve 4% on each side for the glow and 6% below for the longer shadow.
@@ -36,24 +40,53 @@ namespace clientmenu
             const float diameter = (std::min)(h / 4, w / 5);
             items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + gap, diameter, diameter), 0});
             const float left = panel.X + gap * 2;
-            const float top = panel.Y + diameter + gap * 3;
+            float top = panel.Y + diameter + gap * 3;
             const float inner = w - gap * 4;
             fontSize = (std::max)(9.f, (std::min)(w / 40, h / 24));
+            if (nav.page != Page::Home)
+            {
+                title = RectF(left, top - gap, inner, fontSize * 1.5f);
+                top = title.GetBottom() + gap;
+            }
             footer = RectF(left, panel.GetBottom() - fontSize * 1.7f - gap, inner, fontSize * 1.7f);
             const auto& controls = Controls(nav.page);
             const int count = static_cast<int>(controls.size()) - 1;
-            const int columns = nav.page == Page::Home ? 3 : nav.page == Page::General ? 2 : 1;
+            columns = nav.page == Page::Home ? 3 : nav.page == Page::General ? 2 : 1;
             const int rows = (count + columns - 1) / columns;
             const float bottom = footer.Y - gap;
-            visibleRows = std::clamp(int((bottom - top + gap) / (24.f + gap)), 1, rows);
+            viewport = RectF(left, top, inner, bottom - top);
+            const float minRowHeight = (std::max)(24.f, fontSize * 2.f);
+            visibleRows = std::clamp(int((viewport.Height + gap) / (minRowHeight + gap)), 1, rows);
             if (nav.page == Page::Home) visibleRows = rows;
-            firstRow = std::clamp(scroll < 0 ? (nav.index - 1) / columns - visibleRows + 1 : scroll, 0, rows - visibleRows);
-            const float cellHeight = (std::min)((bottom - top - gap * (visibleRows - 1)) / visibleRows,
-                nav.page == Page::Home ? h : h / 8) * (nav.page == Page::Home ? .92f : 1.f);
+            maxScroll = (rows - visibleRows) * WHEEL_DELTA;
+            scroll = std::clamp(requestedScroll, 0, maxScroll);
+            const int firstRow = scroll / WHEEL_DELTA;
+            const float offset = float(scroll % WHEEL_DELTA) / WHEEL_DELTA;
+            float cellHeight = (viewport.Height - gap * (visibleRows - 1)) / visibleRows;
+            if (nav.page == Page::Home) cellHeight *= .92f;
+            else if (maxScroll == 0) cellHeight = (std::min)(cellHeight, h / 8);
             const float cellWidth = (inner - gap * (columns - 1)) / columns;
-            for (int i = firstRow * columns; i < (std::min)(count, (firstRow + visibleRows) * columns); ++i)
-                items.push_back({controls[i + 1], RectF(left + (i % columns) * (cellWidth + gap),
-                    top + (i / columns - firstRow) * (cellHeight + gap), controls[i + 1] == BlurStrength ? inner : cellWidth, cellHeight), i + 1});
+            const int endRow = firstRow + visibleRows + (offset > 0 ? 1 : 0);
+            for (int i = firstRow * columns; i < (std::min)(count, endRow * columns); ++i)
+            {
+                const auto control = controls[i + 1];
+                const float x = left + (i % columns) * (cellWidth + gap);
+                const float y = top + (i / columns - firstRow - offset) * (cellHeight + gap);
+                items.push_back({control, RectF(x, y, control == BlurStrength ? inner : cellWidth, cellHeight), i + 1});
+            }
+        }
+
+        int ScrollToIndex(int index) const
+        {
+            if (index == 0) return scroll; // The avatar is always visible.
+            const int row = (index - 1) / columns;
+            return std::clamp(scroll, (std::max)(0, row - visibleRows + 1) * WHEEL_DELTA,
+                (std::min)(row * WHEEL_DELTA, maxScroll));
+        }
+
+        int ScrollWheel(int delta, float x, float y) const
+        {
+            return viewport.Contains(x, y) ? std::clamp(scroll - delta, 0, maxScroll) : scroll;
         }
 
         // The General slider shares these endpoints for painting and pointer input.
@@ -74,6 +107,7 @@ namespace clientmenu
             for (int i = 0; i < static_cast<int>(items.size()); ++i)
             {
                 const auto& rect = items[i].rect;
+                if (items[i].control != Avatar && !viewport.Contains(x, y)) continue;
                 if (!rect.Contains(x, y)) continue;
                 if (items[i].control == OpenKey || items[i].control == CloseKeys) return -1;
                 if (items[i].control == Avatar)
@@ -85,15 +119,6 @@ namespace clientmenu
                 return items[i].index;
             }
             return -1;
-        }
-
-        bool OverSettingsList(Page page, float x, float y) const
-        {
-            if (page == Page::Home || items.size() <= 1) return false;
-            auto bounds = items[1].rect;
-            for (size_t i = 2; i < items.size(); ++i)
-                Gdiplus::RectF::Union(bounds, bounds, items[i].rect);
-            return bounds.Contains(x, y);
         }
     };
 
@@ -193,6 +218,14 @@ namespace clientmenu
                         rect.Height / avatar_->GetHeight(), rect.X, rect.Y);
                     portrait.SetTransform(&transform);
                     graphics.FillEllipse(&portrait, rect);
+                    if (view.navigation.page != Page::Home)
+                    {
+                        const auto page = view.navigation.page;
+                        const auto heading = page == Page::Zoom ? MenuZoom : page == Page::Fps ? MenuFps :
+                            page == Page::Nametag ? MenuNametag : Settings;
+                        text(Label(heading), layout.title, layout.fontSize, StringAlignmentCenter, white);
+                        graphics.SetClip(layout.viewport);
+                    }
                     continue;
                 }
                 if (view.pressed == item.control)
@@ -282,6 +315,7 @@ namespace clientmenu
                     text(view.values[item.control], value, size, StringAlignmentFar, white);
                 }
             }
+            graphics.ResetClip();
             text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, cyan);
             graphics.Flush(FlushIntentionSync);
             return graphics.GetLastStatus() == Ok;

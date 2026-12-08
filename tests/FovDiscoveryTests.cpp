@@ -933,24 +933,45 @@ namespace
         g_menuNavigation.Show(Page::Zoom);
         g_menuSize = {500, 260};
         g_menuScroll = 0;
-        g_menuWheelRemainder = 0;
         const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
         const auto row = layout.items[1].rect;
         UseMenuMouseEvent({MenuMouseEvent::Wheel, 0, 0, -WHEEL_DELTA});
-        Check(g_menuScroll == 0 && g_menuWheelRemainder == 0, "wheel outside the list is ignored");
+        Check(g_menuScroll == 0, "wheel outside the list is ignored");
         const POINT cursor{static_cast<LONG>(row.X + row.Width / 2), static_cast<LONG>(row.Y + row.Height / 2)};
+        g_menuOpen.store(true);
+        menupresent::drawing.store(true);
+        for (const bool pointer : {false, true})
+        {
+            for (const UINT type : {WM_MOUSEWHEEL, WM_POINTERWHEEL, WM_MOUSEHWHEEL, WM_POINTERHWHEEL})
+            {
+                MSG message{};
+                message.hwnd = GetDesktopWindow();
+                message.message = type;
+                message.lParam = MAKELPARAM(cursor.x, cursor.y);
+                message.wParam = MAKEWPARAM(0, -WHEEL_DELTA / 2);
+                FilterMenuWheelMessage(message, pointer);
+                Check(message.message == WM_NULL, "menu consumes every wheel representation");
+            }
+            Check(g_menuMouseCount == 1, "paired mouse and pointer messages yield one vertical event");
+            const auto event = g_menuMouseEvents[0];
+            Check(event.x == cursor.x && event.y == cursor.y && event.delta == -WHEEL_DELTA / 2,
+                "wheel event retains its own location and signed partial delta");
+            g_menuMouseCount = 0;
+        }
+        g_menuOpen.store(false);
+        menupresent::drawing.store(false);
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
-        Check(g_menuScroll == 0, "a partial notch is retained");
+        Check(g_menuScroll == WHEEL_DELTA / 2, "a partial notch immediately moves half a row");
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
-        Check(g_menuScroll == 1 && g_menuWheelRemainder == 0, "one notch scrolls one row");
+        Check(g_menuScroll == WHEEL_DELTA, "one notch scrolls one row");
         g_menuEditing = true;
         UseMenuMouseEvent({MenuMouseEvent::Left, cursor.x, cursor.y});
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA});
-        Check(g_menuEditing && g_menuNavigation.Selected() == ActivationKey && g_menuScroll == 1,
+        Check(g_menuEditing && g_menuNavigation.Selected() == ActivationKey && g_menuScroll == WHEEL_DELTA,
             "mouse input keeps an unfinished edit on its current setting");
         g_menuEditing = false;
         g_menuNavigation.Show(Page::Home);
-        g_menuScroll = -1;
+        g_menuScroll = 0;
     }
 
     struct DiagnosticWriterScope

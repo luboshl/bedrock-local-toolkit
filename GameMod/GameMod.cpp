@@ -323,8 +323,7 @@ namespace
     using namespace clientmenu;
     Navigation g_menuNavigation;
     Painter g_menuPainter;
-    int g_menuScroll = -1;
-    int g_menuWheelRemainder = 0;
+    int g_menuScroll = 0;
     bool g_menuDirty = false;
     bool g_menuSuspended = false;
     SIZE g_menuSize{};
@@ -3220,6 +3219,22 @@ namespace
         return true;
     }
 
+    void FilterMenuWheelMessage(MSG& message, bool mouseInPointer)
+    {
+        // Use the window's native mouse message family. Its compatibility
+        // counterpart and the game's derived wheel events must not add another step.
+        const UINT verticalWheel = mouseInPointer ? WM_POINTERWHEEL : WM_MOUSEWHEEL;
+        if (message.message == verticalWheel)
+        {
+            POINT point{static_cast<short>(LOWORD(message.lParam)), static_cast<short>(HIWORD(message.lParam))};
+            if (ScreenToClient(message.hwnd, &point))
+                QueueMenuMouse({MenuMouseEvent::Wheel, point.x, point.y, GET_WHEEL_DELTA_WPARAM(message.wParam)});
+        }
+        message.message = WM_NULL;
+        message.wParam = 0;
+        message.lParam = 0;
+    }
+
     LRESULT CALLBACK GameInputMessageHookProc(int code, WPARAM removeFlag, LPARAM data)
     {
         if (code >= 0 && removeFlag == PM_REMOVE && data != 0)
@@ -3230,6 +3245,12 @@ namespace
                 message->message == WM_POINTERWHEEL || message->message == WM_POINTERHWHEEL) &&
                 message->hwnd == menupresent::window.load() && MenuCapturesInput())
             {
+                if (message->message == WM_MOUSEWHEEL || message->message == WM_POINTERWHEEL ||
+                    message->message == WM_MOUSEHWHEEL || message->message == WM_POINTERHWHEEL)
+                {
+                    FilterMenuWheelMessage(*message, IsMouseInPointerEnabled() != FALSE);
+                    return 0;
+                }
                 POINT cursor = message->pt;
                 RECT client{};
                 GUITHREADINFO gui{sizeof(gui)};
@@ -3247,11 +3268,6 @@ namespace
                     break;
                 case WM_RBUTTONDOWN:
                     QueueMenuMouse({MenuMouseEvent::Right, cursor.x, cursor.y});
-                    break;
-                case WM_MOUSEWHEEL:
-                    // Legacy wheel messages are the sole scrolling source for the menu.
-                    QueueMenuMouse({MenuMouseEvent::Wheel, cursor.x, cursor.y,
-                        GET_WHEEL_DELTA_WPARAM(message->wParam)});
                     break;
                 }
                 message->message = WM_NULL;
@@ -3925,8 +3941,7 @@ namespace
             if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                 GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000)
                 return;
-            g_menuScroll = -1;
-            g_menuWheelRemainder = 0;
+            g_menuScroll = 0;
             g_menuEditing = false;
             g_menuFeedback.clear();
             g_menuNavigation.Show(Page::Home);
@@ -3951,13 +3966,14 @@ namespace
             {
                 if (key == VK_RETURN || key == VK_APPS) return;
                 g_menuHasSelection = true;
+                const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+                g_menuScroll = layout.ScrollToIndex(g_menuNavigation.index);
                 g_menuFeedback.clear();
                 g_menuDirty = true;
                 return;
             }
             g_menuFeedback.clear();
             const auto page = g_menuNavigation.page;
-            g_menuScroll = -1;
             auto control = g_menuNavigation.Selected();
             if (key == VK_RETURN) { g_menuHasSelection = true; ActivateMenuControl(control); }
             else if (key == VK_APPS) { g_menuHasSelection = true; g_menuNavigation.OpenSettings(); g_menuHasSelection = false; g_menuFeedback.clear(); }
@@ -3970,7 +3986,12 @@ namespace
                 else if (setting.step) SaveMenuNumber(control, std::clamp(setting.value +
                     (key == VK_RIGHT ? setting.step : -setting.step), setting.minimum, setting.maximum));
             }
-            if (page != g_menuNavigation.page) g_menuWheelRemainder = 0;
+            if (page != g_menuNavigation.page) g_menuScroll = 0;
+            else
+            {
+                const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+                g_menuScroll = layout.ScrollToIndex(g_menuNavigation.index);
+            }
         }
         g_menuDirty = true;
     }
@@ -4023,20 +4044,15 @@ namespace
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
         const Layout layout(width, height, g_menuNavigation, g_menuScroll);
         const auto x = static_cast<float>(event.x), y = static_cast<float>(event.y);
-        const int hit = layout.Hit(x, y);
         if (event.kind == MenuMouseEvent::Wheel)
         {
-            if (!layout.OverSettingsList(g_menuNavigation.page, x, y)) return;
-            g_menuWheelRemainder += event.delta;
-            const int rows = g_menuWheelRemainder / WHEEL_DELTA;
-            g_menuWheelRemainder %= WHEEL_DELTA;
-            const Layout scrolled(width, height, g_menuNavigation, layout.firstRow - rows < 0
-                ? 0 : layout.firstRow - rows);
-            g_menuScroll = scrolled.firstRow;
-            g_menuDirty |= scrolled.firstRow != layout.firstRow;
+            if (g_menuBlurDragging) return;
+            g_menuScroll = layout.ScrollWheel(event.delta, x, y);
+            g_menuDirty |= g_menuScroll != layout.scroll;
         }
         else
         {
+            const int hit = layout.Hit(x, y);
             if (hit < 0) return;
 
             g_menuEditing = false;
@@ -4060,8 +4076,7 @@ namespace
             if (page != g_menuNavigation.page)
             {
                 g_menuHasSelection = false;
-                g_menuScroll = -1;
-                g_menuWheelRemainder = 0;
+                g_menuScroll = 0;
                 g_menuFeedback.clear();
             }
             g_menuDirty = true;
@@ -4077,6 +4092,9 @@ namespace
         if (g_menuSize.cx != width || g_menuSize.cy != height)
         {
             g_menuSize = {width, height};
+            const Layout layout(width, height, g_menuNavigation, g_menuScroll);
+            g_menuScroll = g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection)
+                ? layout.ScrollToIndex(g_menuNavigation.index) : layout.scroll;
             g_menuDirty = true;
         }
         std::array<MenuMouseEvent, 512> events;

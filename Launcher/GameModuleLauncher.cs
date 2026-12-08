@@ -11,7 +11,7 @@ internal static class GameModuleLauncher
 {
     internal const string ProcessName = "Minecraft.Windows";
     internal const string PackageFamily = "Microsoft.MinecraftUWP_8wekyb3d8bbwe";
-    private const string ExpectedPackageFullName = "Microsoft.MinecraftUWP_1.26.6501.0_x64__8wekyb3d8bbwe";
+    private const string ExpectedPackageFullName = "Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe";
     private const ushort ImageFileMachineUnknown = 0;
     private const ushort ImageFileMachineAmd64 = 0x8664;
     private const uint ErrorInsufficientBuffer = 122;

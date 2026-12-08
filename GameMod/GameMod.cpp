@@ -511,7 +511,7 @@ namespace
     static_assert(sizeof(GameInputMouseStateV2Compat) == 0x38);
     static_assert(offsetof(GameInputMouseStateV2Compat, wheelY) == 0x30);
     using NativeMouseWheelFunction = void(__fastcall*)(float);
-    using NativeMouseEventFunction = void(__fastcall*)(void*, int, int, int, int, int, int, bool);
+    using NativeMouseEventFunction = void(__fastcall*)(void*, int, int, int, int, int, int, uint32_t, bool);
     NativeMouseWheelFunction g_originalNativeMouseWheel = nullptr;
     NativeMouseEventFunction g_originalNativeMouseEvent = nullptr;
     void* g_nativeMouseWheelTarget = nullptr;
@@ -523,10 +523,8 @@ namespace
     volatile LONG g_cameraSession = 0;
     PVOID volatile g_cameraZoomWindow = nullptr;
     constexpr unsigned char kNativeMouseEntries[2][16] = {
-        { 0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x60, 0x48,
-            0x8D, 0x6C, 0x24, 0x60, 0x0F, 0x29, 0x75, 0xF0 },
-        { 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
-            0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48 }
+        {0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x60, 0x48, 0x8D, 0x6C, 0x24, 0x60, 0x0F, 0x29, 0x75, 0xF0},
+        {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48},
     };
     struct NativeMouseHookState
     {
@@ -1675,13 +1673,19 @@ namespace
                     actual, sizeof(expected), &read) && read == sizeof(expected) &&
                 std::memcmp(actual, expected, sizeof(expected)) == 0;
         };
-        constexpr unsigned char wheelCall[] = { 0xE8, 0x45, 0x50, 0x2A, 0x00 };
-        constexpr unsigned char eventCall[] = { 0xE8, 0xAC, 0xAD, 0x39, 0x00 };
-        constexpr unsigned char wheelDelta[] = { 0x8B, 0x9D, 0x10, 0x01, 0x00, 0x00,
-            0x41, 0x2B, 0x5F, 0x40, 0x66, 0x85, 0xDB };
-        if (!matchesCode(0x331790, kNativeMouseEntries[0]) || !matchesCode(0x427530, kNativeMouseEntries[1]) ||
-            !matchesCode(0x8C746, wheelCall) || !matchesCode(0x8C77F, eventCall) ||
-            !matchesCode(0x8C6D0, wheelDelta)) return false;
+        constexpr unsigned char wheelCall[] = {0xE8, 0x0D, 0x71, 0x26, 0x00};
+        constexpr unsigned char eventCall[] = {0xE8, 0x2C, 0x49, 0x66, 0x00};
+        constexpr unsigned char wheelDelta[] = {
+            0x8B, 0x9D, 0x20, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x85, 0xE8, 0x00, 0x00, 0x00, 0x2B, 0x58, 0x40,
+            0x66, 0x85, 0xDB,
+        };
+        // The native event now takes a 32-bit field before its final flag.
+        constexpr unsigned char eventDataLoad[] = {0x44, 0x8B, 0xB4, 0x24, 0xC8, 0x00, 0x00, 0x00};
+        constexpr unsigned char eventFlagLoad[] = {0x0F, 0xB6, 0x84, 0x24, 0xD0, 0x00, 0x00, 0x00};
+        if (!matchesCode(0xF256DB, eventDataLoad) || !matchesCode(0xF256FE, eventFlagLoad) ||
+            !matchesCode(0xB27E60, kNativeMouseEntries[0]) || !matchesCode(0xF256C0, kNativeMouseEntries[1]) ||
+            !matchesCode(0x8C0D4E, wheelCall) || !matchesCode(0x8C0D8F, eventCall) ||
+            !matchesCode(0x8C0CD1, wheelDelta)) return false;
         if (!screens::Initialize(g_gameModuleBase, true))
         {
             LogZoomStatus("screen-profile-rejected");
@@ -2392,14 +2396,12 @@ namespace
     }
 
     void __fastcall FilteredNativeMouseEvent(void* mouse, int button, int value,
-        int x, int y, int dx, int dy, bool extra)
+        int x, int y, int dx, int dy, uint32_t eventData, bool extra)
     {
         const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
         InterlockedIncrement(&g_nativeMouseCallbacks);
         const auto source = caller - g_gameModuleBase;
-        if ((source == profile::kWheelEvent || source == profile::kButton || source == profile::kWindowButton ||
-            source == profile::kLeftPress || source == profile::kMove || source == profile::kMoveAlternate) &&
-            MenuCapturesInput())
+        if (profile::CapturesMouseEvent(source) && MenuCapturesInput())
         {
             // Preserve cumulative GameInput readings. Drop only local derived events.
         }
@@ -2412,7 +2414,7 @@ namespace
         }
         else if (g_originalNativeMouseEvent != nullptr)
         {
-            g_originalNativeMouseEvent(mouse, button, value, x, y, dx, dy, extra);
+            g_originalNativeMouseEvent(mouse, button, value, x, y, dx, dy, eventData, extra);
         }
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
@@ -2532,9 +2534,9 @@ namespace
             unsigned int index;
         };
         Hook hooks[] = {
-            { 0x331790, reinterpret_cast<void*>(&FilteredNativeMouseWheel),
+            { 0xB27E60, reinterpret_cast<void*>(&FilteredNativeMouseWheel),
                 reinterpret_cast<void**>(&g_originalNativeMouseWheel), &g_nativeMouseWheelTarget, 0 },
-            { 0x427530, reinterpret_cast<void*>(&FilteredNativeMouseEvent),
+            { 0xF256C0, reinterpret_cast<void*>(&FilteredNativeMouseEvent),
                 reinterpret_cast<void**>(&g_originalNativeMouseEvent), &g_nativeMouseEventTarget, 1 }
         };
         for (const Hook& hook : hooks)

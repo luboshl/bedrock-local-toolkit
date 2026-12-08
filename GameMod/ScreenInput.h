@@ -81,7 +81,7 @@ namespace screens
             Code(base, kStackConstructorRva, kStackConstructorBytes) &&
             Code(base, kClientConstructorRva, kClientConstructorBytes) &&
             Code(base, kClientGameRva, kClientGameBytes) &&
-            Slot(base, kClientVtableRva, 0x730, kClientStackRva) &&
+            Slot(base, kClientVtableRva, 0x660, kClientStackRva) &&
             Slot(base, kGameVtableRva, 0x3C8, kGameStackRva) &&
             Slot(base, kStackVtableRva, 0x1A8, kTopSceneRva) &&
             Slot(base, kSceneVtableRva, 0x1D0, kSceneNameRva) &&
@@ -96,13 +96,13 @@ namespace screens
     constexpr size_t kMaxScenes = 32;
     struct StackHeader
     {
-        uintptr_t vtable, alive, control, begin, end, capacity;
+        uintptr_t vtable, alive, control, internalVtable, begin, end, capacity;
     };
     struct SceneEntry
     {
         uintptr_t owner, scene, control, flags;
     };
-    static_assert(sizeof(StackHeader) == 0x30 && sizeof(SceneEntry) == 0x20);
+    static_assert(sizeof(StackHeader) == 0x38 && offsetof(StackHeader, begin) == 0x20 && sizeof(SceneEntry) == 0x20);
 
     inline bool StackIdentity(uintptr_t address, StackHeader& header)
     {
@@ -118,7 +118,7 @@ namespace screens
             header.begin <= header.end && header.end <= header.capacity &&
             (header.begin & 7) == 0 && (header.end - header.begin) % sizeof(SceneEntry) == 0 &&
             header.capacity - header.begin <= kMaxScenes * sizeof(SceneEntry) &&
-            Read(address + 0x88, count) && count <= kMaxScenes &&
+            Read(address + kStackCountOffset, count) && count <= kMaxScenes &&
             count == (header.end - header.begin) / sizeof(SceneEntry);
     }
 

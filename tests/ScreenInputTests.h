@@ -6,7 +6,7 @@ namespace
     {
         std::array<unsigned char, screens::kClientStackOffset + sizeof(uintptr_t)> client{};
         std::array<unsigned char, screens::kGameStackOffset + sizeof(uintptr_t)> game{};
-        std::array<unsigned char, 0x90> local{}, global{};
+        std::array<unsigned char, screens::kStackCountOffset + sizeof(uint32_t)> local{}, global{};
         std::array<screens::SceneEntry, 4> entries{};
         std::array<unsigned char, 0x48> scene{};
         std::array<unsigned char, screens::kViewTransitionOffset + 1> view{};
@@ -41,12 +41,12 @@ namespace
             Store(root, screens::kRootNameOffset, name);
         }
 
-        void SetStack(std::array<unsigned char, 0x90>& stack, bool populated)
+        void SetStack(std::array<unsigned char, screens::kStackCountOffset + sizeof(uint32_t)>& stack, bool populated)
         {
             SetStack(stack, entries.data(), populated ? 1u : 0u, entries.size());
         }
 
-        void SetStack(std::array<unsigned char, 0x90>& stack, screens::SceneEntry* data,
+        void SetStack(std::array<unsigned char, screens::kStackCountOffset + sizeof(uint32_t)>& stack, screens::SceneEntry* data,
             uint32_t count, size_t capacity)
         {
             screens::StackHeader header{};
@@ -57,7 +57,7 @@ namespace
             header.end = header.begin + count * sizeof(screens::SceneEntry);
             header.capacity = header.begin + capacity * sizeof(screens::SceneEntry);
             Store(stack, 0, header);
-            Store(stack, 0x88, count);
+            Store(stack, screens::kStackCountOffset, count);
         }
 
         ScreenFixture()
@@ -252,9 +252,9 @@ namespace
             menu.SetName("toast_screen");
             menu.view[screens::kViewTransitionOffset] = 0;
             fixture.entries[1].scene = reinterpret_cast<uintptr_t>(menu.scene.data());
-            ScreenFixture::Store(fixture.local, 0x20,
+            ScreenFixture::Store(fixture.local, offsetof(screens::StackHeader, end),
                 reinterpret_cast<uintptr_t>(fixture.entries.data()) + 2 * sizeof(screens::SceneEntry));
-            ScreenFixture::Store(fixture.local, 0x88, uint32_t{2});
+            ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{2});
             Check(screens::AllowsShortcuts(), "native non-interactive toast above HUD does not block gameplay");
             menu.SetName("chat_screen");
             Check(!screens::AllowsShortcuts(), "unknown layer above HUD still denies shortcuts");
@@ -267,7 +267,7 @@ namespace
         fixture.alive = 0;
         Check(!screens::AllowsShortcuts(), "destroyed stack denies shortcuts");
         fixture.alive = 1;
-        ScreenFixture::Store(fixture.local, 0x88, uint32_t{2});
+        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{2});
         Check(!screens::AllowsShortcuts(), "inconsistent active count denies shortcuts");
         fixture.SetStack(fixture.local, true);
         ScreenFixture::Store(fixture.scene, 0, uintptr_t{1});
@@ -304,7 +304,7 @@ namespace
         discovery.Advance(0, 0);
         Check(discovery.state == screens::Discovery::State::Ready && screens::AllowsShortcuts(),
             "discovery revalidates the unique candidate before publishing");
-        ScreenFixture::Store(fixture.local, 0x88, uint32_t{2});
+        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{2});
         discovery.Advance(0, 0);
         Check(discovery.state == screens::Discovery::State::Ready && !screens::AllowsShortcuts(),
             "transient stack mutation blocks input without losing the verified client");

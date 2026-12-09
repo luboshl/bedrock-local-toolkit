@@ -172,7 +172,10 @@ namespace
         bool restoring = false;
     };
 
-    void StartZoomTransition(FovZoomState& zoom, float target, double startedAt, bool restoring = false)
+    enum class ZoomTransition { ZoomIn, WheelOut, Restore };
+
+    void StartZoomTransition(FovZoomState& zoom, float target, double startedAt,
+        ZoomTransition transition = ZoomTransition::ZoomIn)
     {
         zoom.transitionStartValue = zoom.displayedValue;
         zoom.transitionTargetValue = target;
@@ -182,11 +185,11 @@ namespace
         const double deepMs = static_cast<double>(g_zoomConfig.zoomOutDurationAtFov1Ms);
         zoom.transitionDurationMs = regularMs;
         if (target == zoom.displayedValue) zoom.transitionDurationMs = 0.0;
-        else if (restoring || target > zoom.displayedValue)
+        else if (transition != ZoomTransition::ZoomIn)
             zoom.transitionDurationMs = InterpolateZoomSetting(zoom.displayedValue, regularMs, deepMs);
         zoom.transitionStartedAt = startedAt;
         zoom.transitionActive = true;
-        zoom.restoring = restoring;
+        zoom.restoring = transition == ZoomTransition::Restore;
     }
 
     float InterpolateZoomFov(const FovZoomState& zoom, double elapsedMs)
@@ -208,7 +211,7 @@ namespace
         if (std::fabs(nextValue - zoom.transitionTargetValue) < kFovMatchTolerance) return false;
 
         zoom.currentZoomValue = nextValue;
-        StartZoomTransition(zoom, nextValue, startedAt);
+        StartZoomTransition(zoom, nextValue, startedAt, steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::ZoomIn);
         return true;
     }
 
@@ -3008,7 +3011,7 @@ namespace
     void BeginZoomRestoreTransition(double releasedAt = ZoomTimeMs())
     {
         if (!g_zoom.active || g_zoom.restoring || g_zoomRestorePending) return;
-        StartZoomTransition(g_zoom, g_zoom.originalValue, releasedAt, true);
+        StartZoomTransition(g_zoom, g_zoom.originalValue, releasedAt, ZoomTransition::Restore);
     }
 
     void AdvanceZoomTransition(double now = ZoomTimeMs())
@@ -3334,7 +3337,7 @@ namespace
         }
 
         wchar_t numeric[32]{};
-        swprintf_s(numeric, L"%.6g", next);
+        swprintf_s(numeric, L"%.*g", std::numeric_limits<float>::max_digits10, static_cast<float>(next));
         const wchar_t* value = setting.step == 0 ? (next != 0 ? L"true" : L"false") : numeric;
         if (!toolkitini::SaveValue(g_toolkitConfigPath, setting.section, setting.key, value))
         {
@@ -3401,7 +3404,8 @@ namespace
         if (key == VK_RETURN)
         {
             wchar_t* end = nullptr;
-            double value = std::wcstod(g_menuEditValue.c_str(), &end);
+            const double value = row == MenuSensitivity25 || row == MenuSensitivity1 ?
+                std::wcstof(g_menuEditValue.c_str(), &end) : std::wcstod(g_menuEditValue.c_str(), &end);
             if (end == g_menuEditValue.c_str() || *end)
                 g_menuFeedback = L"Enter a number.";
             else SaveMenuNumber(row, value);

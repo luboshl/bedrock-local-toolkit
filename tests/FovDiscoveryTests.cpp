@@ -206,6 +206,22 @@ namespace
             ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov25", saved, config.Path()) && saved == L"30" &&
             ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov1", saved, config.Path()) && saved == L"2.5",
             "menu persists both endpoints and rejects an inverted sensitivity range");
+
+        const auto previousZoomConfig = g_zoomConfig;
+        config.Set(L"Zoom", L"SensitivityAtFov25", L"12.345678");
+        Check(LoadZoomConfigFromPath(config.Path()), "load the fractional upper endpoint");
+        g_menuConfig = g_zoomConfig;
+        for (const auto row : {MenuSensitivity1, MenuSensitivity25})
+        {
+            g_menuEditing = true;
+            g_menuEditValue = L"12.345678";
+            EditMenuValue(row, VK_RETURN);
+            Check(!g_menuEditing && LoadZoomConfigFromPath(config.Path()) &&
+                g_zoomConfig.sensitivityAtFov25 == 12.345678f && g_zoomConfig.sensitivityAtFov1 == 12.345678f &&
+                g_zoomConfig.zoomKey == 'C' && g_zoomConfig.transitionDurationMs == 120 &&
+                g_zoomConfig.zoomOutDurationAtFov1Ms == 612, "equal fractional endpoints survive a menu save and reload");
+        }
+        g_zoomConfig = previousZoomConfig;
         g_menuConfig = previousConfig;
         g_toolkitConfigPath = previousPath;
         g_menuFeedback.clear();
@@ -1268,10 +1284,22 @@ namespace
             const double expected = 125 + 375 * (25 - (std::min)(25.0f, fov)) / 24;
             Check(ScheduleZoomWheelTransition(sample, -1, 2000) && sample.transitionDurationMs == expected,
                 "outward wheel timing follows the displayed FOV");
-            StartZoomTransition(sample, 70, 2000, true);
+            StartZoomTransition(sample, 70, 2000, ZoomTransition::Restore);
             Check(sample.transitionDurationMs == expected && InterpolateZoomFov(sample, 1) > fov,
                 "release uses the same timing and starts moving on the first update");
         }
+        FovZoomState reversing;
+        reversing.displayedValue = 13;
+        reversing.currentZoomValue = 1;
+        StartZoomTransition(reversing, reversing.currentZoomValue, 1900);
+        Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue == 6 &&
+            reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 312.5 && !reversing.restoring,
+            "an outward notch uses deep timing even when its new target is below the displayed FOV");
+        reversing.currentZoomValue = 25;
+        StartZoomTransition(reversing, reversing.currentZoomValue, 2000, ZoomTransition::WheelOut);
+        Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue == 20 &&
+            reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 125 && !reversing.restoring,
+            "an inward notch uses regular timing even when its new target is above the displayed FOV");
         BeginZoomRestoreTransition();
         const double restoreStartedAt = g_zoom.transitionStartedAt;
         const double restoreDuration = g_zoom.transitionDurationMs;

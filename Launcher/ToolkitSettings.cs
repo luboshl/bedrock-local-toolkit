@@ -37,8 +37,9 @@ internal sealed class ToolkitSettings
         Add(Zoom, "FirstPersonFov", "First-person FOV (1–120°)", legacyFov ?? "25", fov);
         Add(Zoom, "ThirdPersonFov", "Third-person FOV (1–120°)", legacyFov ?? "29", fov);
         Add(Zoom, "TransitionDurationMs", "Transition time (1–10,000 ms)", "75", IntegerInRange(1, 10_000));
-        Add(Zoom, "MouseSensitivity", "Sensitivity at minimum FOV (0–100)", "45", NumberInRange(0, 100));
-        Add(Zoom, "SensitivityScalingStrength", "Sensitivity scaling strength (1–2)", "1.5", NumberInRange(1, 2));
+        Add(Zoom, "ZoomOutDurationAtFov1Ms", "Zoom-out time at FOV 1 (1-10,000 ms)", "500", IntegerInRange(1, 10_000));
+        Add(Zoom, "SensitivityAtFov25", "Mouse turn at FOV 25 (0-100%)", "25", NumberInRange(0, 100));
+        Add(Zoom, "SensitivityAtFov1", "Mouse turn at FOV 1 (0-100%)", "0.5", NumberInRange(0, 100));
         Add(Zoom, "CameraSmoothingEnabled", "Smooth mouse rotation during Zoom", "false", NormalizeBoolean, toggle: true);
         Add(Zoom, "CameraSmoothingStrength", "Camera smoothing strength (1–10)", "5", NumberInRange(1, 10));
         Add("nametag", "show_when_hud_hidden", "Show your nametag when the HUD is hidden", "true",
@@ -81,6 +82,12 @@ internal sealed class ToolkitSettings
                 "Enter a supported key." : field.IsToggle ? "Choose on or off." :
                 "Enter a number in the indicated range. Use a decimal point for fractions.";
         }
+
+        var at25 = ZoomFields.Single(field => field.Key == "SensitivityAtFov25");
+        var at1 = ZoomFields.Single(field => field.Key == "SensitivityAtFov1");
+        if (at1.Normalized is { } deep && at25.Normalized is { } regular &&
+            float.Parse(deep, CultureInfo.InvariantCulture) > float.Parse(regular, CultureInfo.InvariantCulture))
+            at1.Error = "Use a value at or below the FOV 25 sensitivity.";
 
         var duplicates = ShortcutsFields.Where(field => field.Normalized is not null)
             .GroupBy(field => field.Normalized).Where(group => group.Count() > 1);

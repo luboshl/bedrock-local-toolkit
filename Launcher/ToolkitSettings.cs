@@ -45,7 +45,7 @@ internal sealed class ToolkitSettings
         Add("nametag", "show_when_hud_hidden", "Show your nametag when the HUD is hidden", "true",
             NormalizeBoolean, toggle: true);
         Add(Fps, "enabled", "Show FPS counter", "true", NormalizeBoolean, toggle: true, invalidFallback: "false");
-        Add(Fps, "font_size", "FPS font size (12–48 px)", "28", IntegerInRange(12, 48), invalidFallback: "28");
+        Add(Fps, "font_size", "FPS font size (12–48 px)", "32", IntegerInRange(12, 48), invalidFallback: "32");
         Add(Compatibility, AllowUnsupported, "Allow unsupported game versions (experimental)", "false",
             NormalizeBoolean, toggle: true, invalidFallback: "false");
 

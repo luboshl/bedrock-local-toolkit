@@ -525,8 +525,8 @@ namespace
     {
         TemporaryToolkitConfig config;
         Check(fpscounter::LoadSettings(config.Path()).enabled, "FPS counter is enabled by default");
-        Check(fpscounter::LoadSettings(config.Path()).fontSize == fpscounter::kDefaultFontSize,
-            "FPS font size has a readable default");
+        Check(fpscounter::LoadSettings(config.Path()).fontSize == 32,
+            "missing FPS font size defaults to 32 pixels");
         config.Set(L"FPS_COUNTER", L"ENABLED", L" false ");
         Check(!fpscounter::LoadSettings(config.Path()).enabled, "FPS counter accepts case and surrounding whitespace");
         config.Set(L"fps_counter", L"enabled", L"true");

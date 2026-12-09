@@ -17,7 +17,7 @@ namespace fpscounter
     using StatusLogger = void(*)(const char*);
     constexpr wchar_t kWindowClass[] = L"BedrockToolkit.FpsCounter";
     constexpr BYTE kBackgroundAlpha = 166; // 65% opacity, rounded to an 8-bit alpha.
-    constexpr int kDefaultFontSize = 28;
+    constexpr int kDefaultFontSize = 32;
     constexpr int kMinimumFontSize = 12;
     constexpr int kMaximumFontSize = 48;
 
@@ -55,7 +55,7 @@ namespace fpscounter
     inline int LoadProfileFontSize(const std::wstring& path)
     {
         wchar_t value[16]{};
-        const DWORD length = GetPrivateProfileStringW(L"fps_counter", L"font_size", L"28",
+        const DWORD length = GetPrivateProfileStringW(L"fps_counter", L"font_size", L"",
             value, static_cast<DWORD>(std::size(value)), path.c_str());
         if (length == 0 || length >= std::size(value) - 1) return kDefaultFontSize;
         return ParseFontSize(value);

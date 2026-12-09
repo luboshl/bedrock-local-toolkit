@@ -8,7 +8,13 @@ try
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
     Check(Find(defaults.ZoomFields, "TransitionDurationMs").Value == "75" &&
+          Find(defaults.ZoomFields, "ZoomOutDurationAtFov1Ms").Value == "500" &&
+          Find(defaults.ZoomFields, "SensitivityAtFov25").Value == "25" &&
+          Find(defaults.ZoomFields, "SensitivityAtFov1").Value == "0.5" &&
           Find(defaults.ZoomFields, "CameraSmoothingEnabled").Checked == false, "missing Zoom settings use built-in defaults");
+
+    Find(defaults.ZoomFields, "SensitivityAtFov1").Value = "26";
+    Check(!defaults.Validate(), "deep zoom cannot turn faster than regular zoom");
 
     var iniEncoding = new UTF8Encoding(true);
     const string original = """

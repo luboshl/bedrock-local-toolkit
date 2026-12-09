@@ -54,11 +54,6 @@ namespace
     constexpr float kZoomMinimumFov = 1.0f;
     constexpr float kZoomMaximumFov = 120.0f;
     constexpr float kZoomWheelStep = 5.0f;
-    constexpr float kMouseSensitivityMinimum = 0.0f;
-    constexpr float kMouseSensitivityMaximum = 100.0f;
-    constexpr float kMouseSensitivityRuntimeMinimum = 0.0f;
-    constexpr float kMouseSensitivityRuntimeMaximum = 1.0f;
-    constexpr float kMouseSensitivityPercentScale = 0.01f;
     constexpr ULONGLONG kDefaultZoomTransitionDurationMs = 75;
     constexpr double kFovHalfAngleRadians = 0.0087266462599716478846;
 
@@ -90,33 +85,10 @@ namespace
         return std::log(std::tan(fov * kFovHalfAngleRadians));
     }
 
-    float GetZoomMouseSensitivityValue(float normalSensitivity, float targetSensitivityPercent,
-        float scalingStrength, float normalFov, float currentFov)
+    double InterpolateZoomSetting(float displayedFov, double atFov25, double atFov1)
     {
-        if (!std::isfinite(normalSensitivity) || !std::isfinite(targetSensitivityPercent) ||
-            !std::isfinite(scalingStrength) || !std::isfinite(normalFov) || !std::isfinite(currentFov) ||
-            normalFov <= kZoomMinimumFov)
-            return normalSensitivity;
-
-        const double minimumFov = kZoomMinimumFov;
-        const double boundedNormalFov = std::clamp(static_cast<double>(normalFov), minimumFov, 120.0);
-        const double boundedCurrentFov = std::clamp(static_cast<double>(currentFov), minimumFov, boundedNormalFov);
-        const double normalHalfAngle = boundedNormalFov * kFovHalfAngleRadians;
-        const double currentHalfAngle = boundedCurrentFov * kFovHalfAngleRadians;
-        const double normalProjectionScale = std::tan(normalHalfAngle);
-        if (!std::isfinite(normalProjectionScale) || normalProjectionScale <= 0.0)
-            return normalSensitivity;
-
-        // A strength of one compensates for optical magnification. Higher
-        // exponents further slow screen-space motion as the view narrows.
-        const double opticalSensitivityScale = std::tan(currentHalfAngle) / normalProjectionScale;
-        const double zoomProgress = std::clamp(
-            (boundedNormalFov - boundedCurrentFov) / (boundedNormalFov - minimumFov), 0.0, 1.0);
-        const double configuredMultiplier = std::clamp(
-            static_cast<double>(targetSensitivityPercent), 0.0, 100.0) * kMouseSensitivityPercentScale;
-        const double zoomMultiplier = 1.0 + (configuredMultiplier - 1.0) * zoomProgress;
-        return static_cast<float>(static_cast<double>(normalSensitivity) *
-            std::pow(opticalSensitivityScale, scalingStrength) * zoomMultiplier);
+        const double depth = std::clamp((25.0 - displayedFov) / 24.0, 0.0, 1.0);
+        return atFov25 + (atFov1 - atFov25) * depth;
     }
 
     struct ZoomConfig
@@ -124,8 +96,9 @@ namespace
         float firstPersonFov = kDefaultFirstPersonZoomFov;
         float thirdPersonFov = kDefaultThirdPersonZoomFov;
         ULONGLONG transitionDurationMs = kDefaultZoomTransitionDurationMs;
-        float mouseSensitivity = 45.0f;
-        float sensitivityScalingStrength = 1.5f;
+        ULONGLONG zoomOutDurationAtFov1Ms = 500;
+        float sensitivityAtFov25 = 25.0f;
+        float sensitivityAtFov1 = 0.5f;
         bool cameraSmoothingEnabled = false;
         float cameraSmoothingStrength = 5.0f;
         bool showNametagWhenHudHidden = true;
@@ -193,40 +166,30 @@ namespace
         float transitionTargetValue = 0.0f;
         double transitionStartProjection = 0.0;
         double transitionTargetProjection = 0.0;
-        double transitionReferenceDistance = 0.0;
         double transitionStartedAt = 0;
         double transitionDurationMs = 0;
         bool transitionActive = false;
         bool restoring = false;
     };
 
-    void StartZoomTransition(FovZoomState& zoom, float target, double startedAt, bool restoring = false)
+    enum class ZoomTransition { ZoomIn, WheelOut, Restore };
+
+    void StartZoomTransition(FovZoomState& zoom, float target, double startedAt,
+        ZoomTransition transition = ZoomTransition::ZoomIn)
     {
         zoom.transitionStartValue = zoom.displayedValue;
         zoom.transitionTargetValue = target;
         zoom.transitionStartProjection = LogFovProjection(zoom.displayedValue);
         zoom.transitionTargetProjection = LogFovProjection(target);
-        const double distance = std::abs(zoom.transitionTargetProjection - zoom.transitionStartProjection);
-        // Give every visible step at least the configured time and extend larger moves
-        // in proportion to the change in magnification. Restoration uses a shorter
-        // scale so deep wheel zooms begin returning promptly without an abrupt snap.
-        constexpr double kZoomRestoreDurationScale = 0.65;
-        const double magnificationScale = distance / zoom.transitionReferenceDistance;
-        const double durationScale = restoring ?
-            (std::max)(1.0, magnificationScale * kZoomRestoreDurationScale) :
-            (std::max)(1.0, magnificationScale);
-        zoom.transitionDurationMs = distance == 0 ? 0 :
-            static_cast<double>(g_zoomConfig.transitionDurationMs) * durationScale;
+        const double regularMs = static_cast<double>(g_zoomConfig.transitionDurationMs);
+        const double deepMs = static_cast<double>(g_zoomConfig.zoomOutDurationAtFov1Ms);
+        zoom.transitionDurationMs = regularMs;
+        if (target == zoom.displayedValue) zoom.transitionDurationMs = 0.0;
+        else if (transition != ZoomTransition::ZoomIn)
+            zoom.transitionDurationMs = InterpolateZoomSetting(zoom.displayedValue, regularMs, deepMs);
         zoom.transitionStartedAt = startedAt;
         zoom.transitionActive = true;
-        zoom.restoring = restoring;
-    }
-
-    double ZoomTransitionReferenceDistance(float normalFov, float zoomFov)
-    {
-        // A tiny difference between normal and configured FOV must not turn
-        // later wheel steps into arbitrarily long transitions.
-        return (std::max)(std::log(2.0), std::abs(LogFovProjection(normalFov) - LogFovProjection(zoomFov)));
+        zoom.restoring = transition == ZoomTransition::Restore;
     }
 
     float InterpolateZoomFov(const FovZoomState& zoom, double elapsedMs)
@@ -235,7 +198,7 @@ namespace
         if (elapsedMs <= 0) return zoom.transitionStartValue;
 
         const double progress = elapsedMs / zoom.transitionDurationMs;
-        const double eased = progress * progress * (3.0 - 2.0 * progress);
+        const double eased = progress * (2.0 - progress);
         const double projection = zoom.transitionStartProjection +
             (zoom.transitionTargetProjection - zoom.transitionStartProjection) * eased;
         return static_cast<float>(std::atan(std::exp(projection)) / kFovHalfAngleRadians);
@@ -248,23 +211,9 @@ namespace
         if (std::fabs(nextValue - zoom.transitionTargetValue) < kFovMatchTolerance) return false;
 
         zoom.currentZoomValue = nextValue;
-        StartZoomTransition(zoom, nextValue, startedAt);
+        StartZoomTransition(zoom, nextValue, startedAt, steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::ZoomIn);
         return true;
     }
-
-    struct ZoomSensitivityState
-    {
-        fov::Target target;
-        uintptr_t owner = 0;
-        uintptr_t valueAddress = 0;
-        float originalValue = 0.0f;
-        float zoomValue = 0.0f;
-        bool active = false;
-        uintptr_t optionsSlotAddress = 0;
-        bool bindingLost = false;
-        bool targetInvalidated = false;
-        uintptr_t wrapper = 0;
-    };
 
     struct FovPointerConfig
     {
@@ -311,6 +260,7 @@ namespace
         }
     };
     ZoomPress g_pendingZoomPress;
+    std::optional<double> g_pendingZoomReleaseAt;
     struct GameInputHook
     {
         DWORD threadId = 0;
@@ -481,9 +431,20 @@ namespace
     std::array<bool, 256> g_menuKeysCaptured{};
     std::wstring g_menuFeedback;
     volatile LONG g_workerStarted = 0;
-    volatile LONG g_pendingZoomWheel = 0;
+    struct ZoomWheelInput
+    {
+        LONG delta = 0;
+        double receivedAt = 0;
+    };
+    ZoomWheelInput g_pendingZoomWheel;
+    std::mutex g_zoomWheelMutex;
+
+    ZoomWheelInput TakeZoomWheelInput()
+    {
+        std::lock_guard lock(g_zoomWheelMutex);
+        return std::exchange(g_pendingZoomWheel, {});
+    }
     volatile LONG g_rawWheelInputActive = 0;
-    volatile LONG g_wheelDedupeLock = 0;
     LONG g_zoomWheelRemainder = 0;
     volatile LONG g_lastLegacyWheelDelta = 0;
     volatile LONG64 g_lastLegacyWheelAt = 0;
@@ -570,9 +531,15 @@ namespace
     unsigned int g_inputImportPatchCount = 0;
     bool g_zoomRestorePending = false;
     FovZoomState g_zoom;
-    ZoomSensitivityState g_zoomSensitivity;
-    ZoomSensitivityState g_preparedZoomSensitivity;
-    ULONGLONG g_nextZoomSensitivityRetryAt = 0;
+    std::atomic<float> g_cameraTurnScale{1.0f};
+    std::atomic<DWORD> g_zoomWorkerThread{0};
+
+    void WakeZoomWorker()
+    {
+        const DWORD thread = g_zoomWorkerThread.load();
+        if (thread) PostThreadMessageW(thread, WM_NULL, 0, 0);
+    }
+
     FovPointerConfig g_fovPointerConfig;
     FovScanState g_fovScan;
     screens::Discovery g_screenDiscovery;
@@ -784,176 +751,6 @@ namespace
         return true;
     }
 
-    bool ReadMouseSensitivityEntry(uintptr_t wrapper, uintptr_t& address, float& value)
-    {
-        // The named option stores one float per input mode in a circular list.
-        constexpr uintptr_t kListOffset = 0x20;
-        constexpr uintptr_t kValueOffset = 0x14;
-        constexpr uint32_t kMouseMode = 1;
-        struct Entry
-        {
-            uintptr_t next;
-            uintptr_t previous;
-            uint32_t mode;
-            float value;
-        };
-        static_assert(offsetof(Entry, value) == kValueOffset);
-        uintptr_t list[2]{};
-        if (wrapper > (std::numeric_limits<uintptr_t>::max)() - kListOffset ||
-            !ReadPrivateMemory(wrapper + kListOffset, list, sizeof(list)) ||
-            list[0] == 0 || list[0] % alignof(Entry) != 0 || list[1] == 0 || list[1] > 16)
-            return false;
-
-        uintptr_t links[2]{};
-        if (!ReadPrivateMemory(list[0], links, sizeof(links))) return false;
-        uintptr_t previous = list[0];
-        uintptr_t node = links[0];
-        uintptr_t match = 0;
-        float matchedValue = 0.0f;
-        for (uintptr_t i = 0; i < list[1]; ++i)
-        {
-            Entry entry{};
-            if (node == 0 || node == list[0] || node % alignof(Entry) != 0 ||
-                !ReadPrivateMemory(node, &entry, sizeof(entry)) || entry.previous != previous)
-                return false;
-            if (entry.mode == kMouseMode)
-            {
-                if (match != 0 || !std::isfinite(entry.value) ||
-                    entry.value < kMouseSensitivityRuntimeMinimum || entry.value > kMouseSensitivityRuntimeMaximum)
-                    return false;
-                match = node + kValueOffset;
-                matchedValue = entry.value;
-            }
-            previous = node;
-            node = entry.next;
-        }
-        if (node != list[0] || previous != links[1] || match == 0) return false;
-        address = match;
-        value = matchedValue;
-        return true;
-    }
-
-    bool ReadVerifiedMouseSensitivity(uintptr_t options, uintptr_t& owner, uintptr_t& valueAddress,
-        uintptr_t& optionsSlotAddress, float& value, uintptr_t* wrapperAddress = nullptr)
-    {
-        if (!g_supportedBuild || options == 0 || (options & 7) != 0 ||
-            options > (std::numeric_limits<uintptr_t>::max)() - fov::kOptionsSearchBytes)
-            return false;
-
-        uintptr_t optionsVtable = 0;
-        if (!ReadPrivateMemory(options, &optionsVtable, sizeof(optionsVtable)) ||
-            optionsVtable != g_gameModuleBase + fov::kOptionsVtableRva)
-            return false;
-
-        // Resolve the named mouse sensitivity slider from the verified Options
-        // object independently of the current FOV target.
-        unsigned int matches = 0;
-        uintptr_t foundOwner = 0;
-        uintptr_t foundWrapper = 0;
-        uintptr_t foundAddress = 0;
-        uintptr_t foundSlotAddress = 0;
-        float foundValue = 0.0f;
-        constexpr size_t kSlotBatchSize = 64;
-        uintptr_t slots[kSlotBatchSize]{};
-        for (size_t offset = 0; offset + sizeof(uintptr_t) <= fov::kOptionsSearchBytes;
-            offset += sizeof(uintptr_t))
-        {
-            const size_t index = offset / sizeof(uintptr_t);
-            if (index % kSlotBatchSize == 0)
-            {
-                const size_t remaining = (fov::kOptionsSearchBytes - offset) / sizeof(uintptr_t);
-                const size_t count = (std::min)(remaining, kSlotBatchSize);
-                if (!ReadPrivateMemory(options + offset, slots, count * sizeof(uintptr_t)))
-                {
-                    // A batch may cross memory regions even when each slot is readable.
-                    for (size_t i = 0; i < count; ++i)
-                        if (!ReadPrivateMemory(options + offset + i * sizeof(uintptr_t), &slots[i], sizeof(uintptr_t)))
-                            return false;
-                }
-            }
-            const uintptr_t wrapper = slots[index % kSlotBatchSize];
-            if (wrapper == 0 || (wrapper & 7) != 0 ||
-                wrapper > (std::numeric_limits<uintptr_t>::max)() - fov::kPatternOffset) continue;
-
-            uintptr_t header[2]{};
-            if (!ReadPrivateMemory(wrapper, header, sizeof(header)) ||
-                header[0] != g_gameModuleBase + fov::kMouseSensitivityVtableRva || header[1] == 0 ||
-                (header[1] & 7) != 0 || header[1] > (std::numeric_limits<uintptr_t>::max)() - 0x200 ||
-                !MatchOptionString(header[1] + fov::kKeyOffset, "ctrl_sensitivity2", sizeof("ctrl_sensitivity2") - 1) ||
-                !MatchOptionString(header[1] + fov::kDisplayNameOffset, "sensitivity", sizeof("sensitivity") - 1) ||
-                !MatchOptionString(header[1] + fov::kCaptionOffset, "options.sensitivity", sizeof("options.sensitivity") - 1))
-                continue;
-
-            uintptr_t address = 0;
-            float optionValue = 0.0f;
-            if (!ReadMouseSensitivityEntry(wrapper, address, optionValue)) return false;
-
-            ++matches;
-            foundOwner = header[1];
-            foundWrapper = wrapper;
-            foundAddress = address;
-            foundSlotAddress = options + offset;
-            foundValue = optionValue;
-        }
-
-        if (matches != 1) return false;
-        owner = foundOwner;
-        valueAddress = foundAddress;
-        optionsSlotAddress = foundSlotAddress;
-        value = foundValue;
-        if (wrapperAddress) *wrapperAddress = foundWrapper;
-        return true;
-    }
-
-    bool SameFloatBits(float left, float right);
-    enum class TrackedSensitivityValidation
-    {
-        Valid,
-        Invalidated,
-        RetryableFailure
-    };
-    TrackedSensitivityValidation ReadTrackedZoomMouseSensitivity(float& value);
-    bool CompareExchangeFloat(uintptr_t address, float expected, float replacement);
-    void LogZoomStatus(const char* event);
-
-    void UpdateZoomMouseSensitivityForFov(float currentFov)
-    {
-        if (!g_zoomSensitivity.active || g_zoomSensitivity.bindingLost) return;
-
-        float currentValue = 0.0f;
-        const TrackedSensitivityValidation validation = ReadTrackedZoomMouseSensitivity(currentValue);
-        if (validation != TrackedSensitivityValidation::Valid)
-        {
-            if (g_zoomSensitivity.bindingLost)
-                LogZoomStatus("mouse-sensitivity-options-binding-changed");
-            else if (validation == TrackedSensitivityValidation::Invalidated)
-            {
-                g_zoomSensitivity.bindingLost = true;
-                g_zoomSensitivity.targetInvalidated = true;
-                LogZoomStatus("mouse-sensitivity-target-invalidated");
-            }
-            else
-                LogZoomStatus("mouse-sensitivity-update-validation-failed");
-            return;
-        }
-        if (!SameFloatBits(currentValue, g_zoomSensitivity.zoomValue))
-        {
-            g_zoomSensitivity.active = false;
-            LogZoomStatus("mouse-sensitivity-changed-externally");
-            return;
-        }
-
-        const float desiredValue = GetZoomMouseSensitivityValue(g_zoomSensitivity.originalValue,
-            g_zoomConfig.mouseSensitivity, g_zoomConfig.sensitivityScalingStrength, g_zoom.originalValue, currentFov);
-        if (SameFloatBits(currentValue, desiredValue)) return;
-        if (CompareExchangeFloat(g_zoomSensitivity.valueAddress, currentValue, desiredValue))
-        {
-            g_zoomSensitivity.zoomValue = desiredValue;
-            return;
-        }
-        LogZoomStatus("mouse-sensitivity-update-conflict");
-    }
-
     // Input callbacks must never wait for disk or a diagnostic lock. Events
     // have static lifetime; the worker formats snapshots for the file writer.
     diagnostics::Writer g_diagnosticWriter;
@@ -1043,14 +840,6 @@ namespace
         }
     }
 
-    enum class SensitivityRestoreResult
-    {
-        NotActive,
-        Restored,
-        ValueChanged,
-        Failed
-    };
-
     bool SameFloatBits(float left, float right)
     {
         uint32_t leftBits = 0, rightBits = 0;
@@ -1059,173 +848,13 @@ namespace
         return leftBits == rightBits;
     }
 
-    TrackedSensitivityValidation ReadTrackedZoomMouseSensitivityWrapper(float& value)
-    {
-        if (!g_zoomSensitivity.active || g_zoomSensitivity.wrapper == 0)
-            return TrackedSensitivityValidation::Invalidated;
-        const uintptr_t wrapper = g_zoomSensitivity.wrapper;
-
-        MEMORY_BASIC_INFORMATION memory{};
-        if (VirtualQuery(reinterpret_cast<const void*>(wrapper), &memory, sizeof(memory)) == 0 ||
-            memory.State != MEM_COMMIT || memory.Type != MEM_PRIVATE)
-            return TrackedSensitivityValidation::Invalidated;
-        if ((memory.Protect & 0xFF) != PAGE_READWRITE ||
-            (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-            return TrackedSensitivityValidation::RetryableFailure;
-
-        uintptr_t header[2]{};
-        if (!ReadPrivateMemory(wrapper, header, sizeof(header)))
-            return TrackedSensitivityValidation::RetryableFailure;
-        if (header[0] != g_gameModuleBase + fov::kMouseSensitivityVtableRva ||
-            header[1] != g_zoomSensitivity.owner || header[1] == 0 || (header[1] & 7) != 0 ||
-            header[1] > (std::numeric_limits<uintptr_t>::max)() - 0x200)
-            return TrackedSensitivityValidation::Invalidated;
-        if (!MatchOptionString(header[1] + fov::kKeyOffset, "ctrl_sensitivity2", sizeof("ctrl_sensitivity2") - 1) ||
-            !MatchOptionString(header[1] + fov::kDisplayNameOffset, "sensitivity", sizeof("sensitivity") - 1) ||
-            !MatchOptionString(header[1] + fov::kCaptionOffset, "options.sensitivity", sizeof("options.sensitivity") - 1))
-            return TrackedSensitivityValidation::RetryableFailure;
-
-        uintptr_t address = 0;
-        if (!ReadMouseSensitivityEntry(wrapper, address, value))
-            return TrackedSensitivityValidation::RetryableFailure;
-        if (address != g_zoomSensitivity.valueAddress)
-            return TrackedSensitivityValidation::Invalidated;
-        return TrackedSensitivityValidation::Valid;
-    }
-
-    TrackedSensitivityValidation ReadTrackedZoomMouseSensitivity(float& value)
-    {
-        if (!g_zoomSensitivity.active || g_zoomSensitivity.bindingLost ||
-            g_zoomSensitivity.target.options == 0 || g_zoomSensitivity.optionsSlotAddress <
-                g_zoomSensitivity.target.options ||
-            g_zoomSensitivity.target.options > (std::numeric_limits<uintptr_t>::max)() -
-                fov::kOptionsSearchBytes ||
-            g_zoomSensitivity.optionsSlotAddress >= g_zoomSensitivity.target.options + fov::kOptionsSearchBytes ||
-            g_zoomSensitivity.optionsSlotAddress % alignof(uintptr_t) != 0 ||
-            g_zoomSensitivity.wrapper == 0)
-            return TrackedSensitivityValidation::Invalidated;
-
-        uintptr_t optionsVtable = 0;
-        uintptr_t wrapper = 0;
-        if (!ReadPrivateMemory(g_zoomSensitivity.target.options, &optionsVtable, sizeof(optionsVtable)) ||
-            optionsVtable != g_gameModuleBase + fov::kOptionsVtableRva ||
-            !ReadPrivateMemory(g_zoomSensitivity.optionsSlotAddress, &wrapper, sizeof(wrapper)))
-            return TrackedSensitivityValidation::RetryableFailure;
-
-        if (wrapper != g_zoomSensitivity.wrapper)
-        {
-            g_zoomSensitivity.bindingLost = true;
-            return TrackedSensitivityValidation::Invalidated;
-        }
-        return ReadTrackedZoomMouseSensitivityWrapper(value);
-    }
-
-    SensitivityRestoreResult RestoreZoomSensitivityValue(uintptr_t address, float originalValue, float zoomValue)
-    {
-        float currentValue = 0.0f;
-        if (!ReadPrivateMemory(address, &currentValue, sizeof(currentValue)))
-            return SensitivityRestoreResult::Failed;
-        if (!std::isfinite(currentValue)) return SensitivityRestoreResult::ValueChanged;
-        if (SameFloatBits(currentValue, originalValue))
-            return SensitivityRestoreResult::Restored;
-        if (SameFloatBits(currentValue, zoomValue))
-            return CompareExchangeFloat(address, zoomValue, originalValue) ?
-                SensitivityRestoreResult::Restored : SensitivityRestoreResult::Failed;
-        return SensitivityRestoreResult::ValueChanged;
-    }
-
-    SensitivityRestoreResult RestoreZoomSensitivity()
-    {
-        if (!g_zoomSensitivity.active) return SensitivityRestoreResult::NotActive;
-        uintptr_t currentOwner = 0;
-        uintptr_t currentAddress = 0;
-        uintptr_t currentSlotAddress = 0;
-        float currentValue = 0.0f;
-        auto validation = ReadTrackedZoomMouseSensitivity(currentValue);
-        if (validation != TrackedSensitivityValidation::Valid && !g_zoomSensitivity.bindingLost &&
-            ReadVerifiedMouseSensitivity(g_zoomSensitivity.target.options, currentOwner, currentAddress,
-                currentSlotAddress, currentValue))
-        {
-            if (currentSlotAddress != g_zoomSensitivity.optionsSlotAddress ||
-                currentAddress != g_zoomSensitivity.valueAddress)
-                g_zoomSensitivity.bindingLost = true;
-            else if (currentOwner != g_zoomSensitivity.owner)
-            {
-                g_zoomSensitivity.active = false;
-                LogZoomStatus("mouse-sensitivity-target-changed");
-                return SensitivityRestoreResult::ValueChanged;
-            }
-            else
-            {
-                validation = ReadTrackedZoomMouseSensitivity(currentValue);
-            }
-        }
-
-        if (g_zoomSensitivity.targetInvalidated)
-        {
-            g_zoomSensitivity.active = false;
-            LogZoomStatus("mouse-sensitivity-target-invalidated-after-rebind");
-            return SensitivityRestoreResult::ValueChanged;
-        }
-
-        if (!g_zoomSensitivity.bindingLost)
-        {
-            if (validation != TrackedSensitivityValidation::Valid)
-            {
-                if (validation == TrackedSensitivityValidation::Invalidated)
-                {
-                    g_zoomSensitivity.active = false;
-                    LogZoomStatus("mouse-sensitivity-target-invalidated");
-                    return SensitivityRestoreResult::ValueChanged;
-                }
-                return SensitivityRestoreResult::Failed;
-            }
-            else
-            {
-                const SensitivityRestoreResult result = RestoreZoomSensitivityValue(g_zoomSensitivity.valueAddress,
-                    g_zoomSensitivity.originalValue, g_zoomSensitivity.zoomValue);
-                if (result != SensitivityRestoreResult::Failed) g_zoomSensitivity.active = false;
-                LogZoomStatus(result == SensitivityRestoreResult::Restored ? "mouse-sensitivity-restored" :
-                    result == SensitivityRestoreResult::ValueChanged ? "mouse-sensitivity-changed-externally" :
-                    "mouse-sensitivity-restore-pending");
-                return result;
-            }
-        }
-
-        const TrackedSensitivityValidation detachedValidation =
-            ReadTrackedZoomMouseSensitivityWrapper(currentValue);
-        if (detachedValidation == TrackedSensitivityValidation::Invalidated)
-        {
-            g_zoomSensitivity.active = false;
-            LogZoomStatus("mouse-sensitivity-target-invalidated-after-rebind");
-            return SensitivityRestoreResult::ValueChanged;
-        }
-        if (detachedValidation == TrackedSensitivityValidation::RetryableFailure)
-            return SensitivityRestoreResult::Failed;
-        const SensitivityRestoreResult result = RestoreZoomSensitivityValue(g_zoomSensitivity.valueAddress,
-            g_zoomSensitivity.originalValue, g_zoomSensitivity.zoomValue);
-        if (result != SensitivityRestoreResult::Failed) g_zoomSensitivity.active = false;
-        LogZoomStatus(result == SensitivityRestoreResult::Restored ? "mouse-sensitivity-restored-after-rebind" :
-            result == SensitivityRestoreResult::ValueChanged ? "mouse-sensitivity-changed-externally" :
-            "mouse-sensitivity-restore-pending");
-        return result;
-    }
-
     FovRestoreResult CompleteZoomRestore(FovRestoreResult fovResult)
     {
-        const SensitivityRestoreResult sensitivityResult = RestoreZoomSensitivity();
-        if (sensitivityResult == SensitivityRestoreResult::Failed)
-        {
-            g_zoomRestorePending = true;
-            return FovRestoreResult::Failed;
-        }
-
         g_zoom.active = false;
         g_zoomRestorePending = false;
         g_zoom.transitionActive = false;
         g_zoom.restoring = false;
-        if (fovResult == FovRestoreResult::ValueChanged ||
-            sensitivityResult == SensitivityRestoreResult::ValueChanged)
+        if (fovResult == FovRestoreResult::ValueChanged)
             return FovRestoreResult::ValueChanged;
 
         LogZoomStatus("restored");
@@ -1234,9 +863,6 @@ namespace
 
     FovRestoreResult FailZoomRestore()
     {
-        // FOV and mouse sensitivity are separate targets. A failed FOV read or
-        // write must not leave the temporary sensitivity in place.
-        RestoreZoomSensitivity();
         g_zoomRestorePending = true;
         return FovRestoreResult::Failed;
     }
@@ -1387,19 +1013,24 @@ namespace
         };
         if (!readZoomFloat(L"FirstPersonFov", kZoomMinimumFov, kZoomMaximumFov, loaded.firstPersonFov) ||
             !readZoomFloat(L"ThirdPersonFov", kZoomMinimumFov, kZoomMaximumFov, loaded.thirdPersonFov) ||
-            !readZoomFloat(L"MouseSensitivity", kMouseSensitivityMinimum, kMouseSensitivityMaximum, loaded.mouseSensitivity) ||
-            !readZoomFloat(L"SensitivityScalingStrength", 1.0f, 2.0f, loaded.sensitivityScalingStrength) ||
+            !readZoomFloat(L"SensitivityAtFov25", 0.0f, 100.0f, loaded.sensitivityAtFov25) ||
+            !readZoomFloat(L"SensitivityAtFov1", 0.0f, 100.0f, loaded.sensitivityAtFov1) ||
+            loaded.sensitivityAtFov1 > loaded.sensitivityAtFov25 ||
             !readZoomFloat(L"CameraSmoothingStrength", 1.0f, 10.0f, loaded.cameraSmoothingStrength)) return false;
-        if (readValue(L"Zoom", L"TransitionDurationMs", value))
+        const auto readDuration = [&](const wchar_t* key, ULONGLONG& target)
         {
+            if (!readValue(L"Zoom", key, value)) return true;
             value = TrimWhitespace(value);
             wchar_t* end = nullptr;
             errno = 0;
             const unsigned long parsed = std::wcstoul(value.c_str(), &end, 10);
             if (errno == ERANGE || end == value.c_str() || *end != L'\0' || parsed < 1 || parsed > 10'000)
                 return false;
-            loaded.transitionDurationMs = parsed;
-        }
+            target = parsed;
+            return true;
+        };
+        if (!readDuration(L"TransitionDurationMs", loaded.transitionDurationMs) ||
+            !readDuration(L"ZoomOutDurationAtFov1Ms", loaded.zoomOutDurationAtFov1Ms)) return false;
         const auto readKey = [&readValue](const wchar_t* name, int& target)
         {
             std::wstring keyName;
@@ -1852,26 +1483,9 @@ namespace
             g_zoomRestorePending, InterlockedCompareExchange(&g_stopRequested, 0, 0) != 0, true);
     }
 
-    bool BindPreparedZoomSensitivity(const fov::Target& target)
-    {
-        g_zoomSensitivity = g_preparedZoomSensitivity;
-        float value = 0.0f;
-        if (fov::SameTarget(g_zoomSensitivity.target, target) &&
-            ReadTrackedZoomMouseSensitivity(value) == TrackedSensitivityValidation::Valid)
-        {
-            g_zoomSensitivity.originalValue = value;
-            g_zoomSensitivity.zoomValue = value;
-            return true;
-        }
-
-        if (g_preparedZoomSensitivity.active) g_preparedZoomSensitivity = {};
-        g_zoomSensitivity = {};
-        return false;
-    }
-
     void FinishReleasedZoomPress(std::optional<double> releasedAfterMs);
 
-    void ApplyZoomAtTarget(HWND gameWindow, const fov::Target& target, std::optional<double> releasedAfterMs)
+    void ApplyZoomAtTarget(HWND gameWindow, const fov::Target& target, double pressedAt, std::optional<double> releasedAfterMs)
     {
         if (g_zoomKeyboardHook == nullptr || g_nativeMouseWheelTarget == nullptr ||
             g_nativeMouseEventTarget == nullptr || !g_nativeMouseHookStates[0].replacementVerified ||
@@ -1908,7 +1522,7 @@ namespace
                 SameFloatBits(values[0], kZoomMinimumFov) && SameFloatBits(values[2], g_zoom.displayedValue))
             {
                 g_zoom.currentZoomValue = zoomFov;
-                StartZoomTransition(g_zoom, zoomFov, ZoomTimeMs());
+                StartZoomTransition(g_zoom, zoomFov, pressedAt);
                 LogZoomStatus("zoom-restarted-during-restore");
                 FinishReleasedZoomPress(releasedAfterMs);
             }
@@ -1935,14 +1549,10 @@ namespace
         g_zoom.originalValue = values[2];
         g_zoom.currentZoomValue = zoomFov;
         g_zoom.displayedValue = values[2];
-        g_zoom.transitionReferenceDistance = ZoomTransitionReferenceDistance(values[2], zoomFov);
         g_zoom.transitionActive = true;
         g_zoom.restoring = false;
         g_zoom.active = true;
         g_zoomRestorePending = true;
-
-        LogZoomStatus(BindPreparedZoomSensitivity(target) ? "mouse-sensitivity-scaling-applied" :
-            "mouse-sensitivity-target-unavailable-zoom-without-change");
 
         if (!CompareExchangeFloat(target.pattern, values[0], kZoomMinimumFov))
         {
@@ -1959,16 +1569,11 @@ namespace
             std::fabs(verify[2] - values[2]) < kFovMatchTolerance)
         {
             g_zoomRestorePending = false;
-            InterlockedExchange(&g_pendingZoomWheel, 0);
+            TakeZoomWheelInput();
             g_zoomWheelRemainder = 0;
-            // Start the configured animation only after the guarded setup writes
-            // have succeeded. Time spent validating the target must not consume
-            // the transition before the worker can advance it.
-            StartZoomTransition(g_zoom, zoomFov, ZoomTimeMs());
+            StartZoomTransition(g_zoom, zoomFov, pressedAt);
             LogZoomStatus("zoom-started");
-            SetOverlayMessage(g_zoomSensitivity.active ?
-                L"Zooming; mouse sensitivity adjusted, release Zoom key to restore" :
-                L"Zooming; mouse sensitivity unchanged, release Zoom key to restore", RGB(135, 255, 170));
+            SetOverlayMessage(L"Zooming; release Zoom key to restore", RGB(135, 255, 170));
             FinishReleasedZoomPress(releasedAfterMs);
             return;
         }
@@ -1989,7 +1594,7 @@ namespace
         }
     }
 
-    void ApplyZoom(HWND gameWindow, std::optional<double> releasedAfterMs = std::nullopt)
+    void ApplyZoom(HWND gameWindow, double pressedAt = ZoomTimeMs(), std::optional<double> releasedAfterMs = std::nullopt)
     {
         if (!g_supportedBuild)
         {
@@ -1997,7 +1602,7 @@ namespace
         }
         else if (g_fovScan.result == FovScanResult::Unique)
         {
-            ApplyZoomAtTarget(gameWindow, g_fovScan.foundTarget, releasedAfterMs);
+            ApplyZoomAtTarget(gameWindow, g_fovScan.foundTarget, pressedAt, releasedAfterMs);
         }
         else
         {
@@ -2007,13 +1612,13 @@ namespace
 
     void ClearZoomWheelInput()
     {
-        InterlockedExchange(&g_pendingZoomWheel, 0);
+        TakeZoomWheelInput();
         g_zoomWheelRemainder = 0;
     }
 
     void ApplyZoomWheel(HWND gameWindow, bool f6Down)
     {
-        const LONG pending = InterlockedExchange(&g_pendingZoomWheel, 0);
+        const auto pending = TakeZoomWheelInput();
         if (!g_zoom.active || g_zoom.restoring || g_zoomRestorePending || !f6Down ||
             !ModuleShortcutsAllowed(gameWindow) || ShortcutNeedsRelease(g_zoomConfig.zoomKey))
         {
@@ -2021,7 +1626,7 @@ namespace
             return;
         }
 
-        const LONG accumulated = g_zoomWheelRemainder + pending;
+        const LONG accumulated = g_zoomWheelRemainder + pending.delta;
         const LONG steps = accumulated / WHEEL_DELTA;
         g_zoomWheelRemainder = accumulated - steps * WHEEL_DELTA;
         if (steps == 0) return;
@@ -2053,7 +1658,7 @@ namespace
             return;
         }
 
-        if (!ScheduleZoomWheelTransition(g_zoom, steps, ZoomTimeMs())) return;
+        if (!ScheduleZoomWheelTransition(g_zoom, steps, pending.receivedAt)) return;
         float verify[5]{};
         if (!ReadVerifiedTarget(g_zoom.target.options, current, verify) ||
             !fov::SameTarget(current, g_zoom.target) ||
@@ -2076,6 +1681,11 @@ namespace
             IsZoomKeyDown() &&
             (GetAsyncKeyState(VK_ESCAPE) & 0x8000) == 0 && ModuleShortcutsAllowed(g_trackedGameWindow) &&
             !ShortcutNeedsRelease(g_zoomConfig.zoomKey);
+    }
+
+    zoom::TurnDelta ScaleZoomTurn(zoom::TurnDelta delta, float scale)
+    {
+        return {delta.yaw * scale, delta.pitch * scale};
     }
 
     class CameraTurnFilter
@@ -2105,7 +1715,7 @@ namespace
         double lastTimeMs = 0;
     };
 
-    void __fastcall SmoothCameraTurn(void* player, const float* delta, unsigned int inputMode)
+    void __fastcall ApplyZoomCameraTurn(void* player, const float* delta, unsigned int inputMode)
     {
         const LONG callbacks = InterlockedIncrement(&g_cameraCallbacks);
         const auto original = reinterpret_cast<void(__fastcall*)(void*, const float*)>(
@@ -2124,8 +1734,10 @@ namespace
             }
             else
             {
-                const auto output = filter.Update(player, session, {delta[1], delta[0]},
-                    ZoomTimeMs(), g_zoomConfig.cameraSmoothingStrength);
+                const float scale = g_cameraTurnScale.load();
+                auto output = ScaleZoomTurn({delta[1], delta[0]}, scale);
+                if (g_zoomConfig.cameraSmoothingEnabled)
+                    output = filter.Update(player, session, output, ZoomTimeMs(), g_zoomConfig.cameraSmoothingStrength);
                 filtered[0] = static_cast<float>(output.pitch);
                 filtered[1] = static_cast<float>(output.yaw);
                 delta = filtered;
@@ -2141,7 +1753,7 @@ namespace
         const uintptr_t site = g_gameModuleBase + zoom::camera::kCallRva;
         g_cameraRelay = nametag::AllocateNear(site);
         if (!g_cameraRelay) return false;
-        const auto relay = zoom::camera::Relay(reinterpret_cast<uintptr_t>(&SmoothCameraTurn));
+        const auto relay = zoom::camera::Relay(reinterpret_cast<uintptr_t>(&ApplyZoomCameraTurn));
         std::memcpy(g_cameraRelay, relay.data(), relay.size());
         DWORD previous = 0;
         if (!VirtualProtect(g_cameraRelay, nametag::kDataOffset, PAGE_EXECUTE_READ, &previous) ||
@@ -2187,28 +1799,36 @@ namespace
         return true;
     }
 
+    // Called under g_zoomWheelMutex. A partial notch starts the clock when the
+    // input completing the notch arrives, even if the worker handles it later.
+    void QueueZoomWheel(SHORT delta)
+    {
+        const bool wake = g_pendingZoomWheel.delta == 0;
+        g_pendingZoomWheel.delta += delta;
+        g_pendingZoomWheel.receivedAt = ZoomTimeMs();
+        if (wake) WakeZoomWorker();
+    }
+
     void CaptureLegacyWheel(SHORT delta)
     {
-        while (InterlockedCompareExchange(&g_wheelDedupeLock, 1, 0) != 0) YieldProcessor();
+        std::lock_guard lock(g_zoomWheelMutex);
         if (InterlockedCompareExchange(&g_rawWheelInputActive, 0, 0) == 0)
         {
             InterlockedExchange(&g_lastLegacyWheelDelta, delta);
             InterlockedExchange64(&g_lastLegacyWheelAt, static_cast<LONG64>(GetTickCount64()));
-            InterlockedAdd(&g_pendingZoomWheel, delta);
+            QueueZoomWheel(delta);
         }
-        InterlockedExchange(&g_wheelDedupeLock, 0);
     }
 
     void CaptureRawWheel(SHORT delta)
     {
-        while (InterlockedCompareExchange(&g_wheelDedupeLock, 1, 0) != 0) YieldProcessor();
+        std::lock_guard lock(g_zoomWheelMutex);
         const ULONGLONG now = GetTickCount64();
         const bool pairedLegacyEvent = InterlockedCompareExchange(&g_rawWheelInputActive, 0, 0) == 0 &&
             delta == InterlockedCompareExchange(&g_lastLegacyWheelDelta, 0, 0) &&
             now - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_lastLegacyWheelAt, 0, 0)) <= 50;
         InterlockedExchange(&g_rawWheelInputActive, 1);
-        if (!pairedLegacyEvent) InterlockedAdd(&g_pendingZoomWheel, delta);
-        InterlockedExchange(&g_wheelDedupeLock, 0);
+        if (!pairedLegacyEvent) QueueZoomWheel(delta);
     }
 
     void FilterRawInputWheel(RAWINPUT& input)
@@ -3371,7 +2991,10 @@ namespace
                 {
                     const bool allowed = shortcutsAllowed && !neededRelease &&
                         (GetAsyncKeyState(VK_ESCAPE) & 0x8000) == 0;
-                    g_pendingZoomPress.Observe(g_trackedGameWindow, keyDown, allowed, ZoomTimeMs());
+                    const double now = ZoomTimeMs();
+                    g_pendingZoomPress.Observe(g_trackedGameWindow, keyDown, allowed, now);
+                    if (keyUp) g_pendingZoomReleaseAt = now;
+                    WakeZoomWorker();
                 }
                 if ((keyDown || keyUp) && !(keyUp && neededRelease) && ShouldHideZoomKeyFromGame(shortcutsAllowed))
                 {
@@ -3385,10 +3008,10 @@ namespace
         return CallNextHookEx(g_zoomKeyboardHook, code, message, data);
     }
 
-    void BeginZoomRestoreTransition()
+    void BeginZoomRestoreTransition(double releasedAt = ZoomTimeMs())
     {
         if (!g_zoom.active || g_zoom.restoring || g_zoomRestorePending) return;
-        StartZoomTransition(g_zoom, g_zoom.originalValue, ZoomTimeMs(), true);
+        StartZoomTransition(g_zoom, g_zoom.originalValue, releasedAt, ZoomTransition::Restore);
     }
 
     void AdvanceZoomTransition(double now = ZoomTimeMs())
@@ -3406,12 +3029,10 @@ namespace
                 g_zoomRestorePending = true;
                 return;
             }
-            if (!g_zoom.restoring && g_zoom.displayedValue == g_zoom.transitionStartValue)
-                LogZoomStatus("zoom-transition-first-fov-write");
+            if (g_zoom.displayedValue == g_zoom.transitionStartValue)
+                LogZoomStatus(g_zoom.restoring ? "zoom-restore-first-fov-write" : "zoom-transition-first-fov-write");
             g_zoom.displayedValue = nextValue;
         }
-
-        UpdateZoomMouseSensitivityForFov(g_zoom.displayedValue);
 
         if (complete)
         {
@@ -3439,32 +3060,10 @@ namespace
     {
         if (!releasedAfterMs) return;
 
-        // Replay only the part of the easing curve covered by the held key,
-        // then start restoring immediately at the current wall-clock time.
-        AdvanceZoomTransition(g_zoom.transitionStartedAt + *releasedAfterMs);
-        BeginZoomRestoreTransition();
-    }
-
-    void PrepareZoomSensitivity(const fov::Target& target, ULONGLONG now = GetTickCount64())
-    {
-        // Resolve uniqueness ahead of activation. Recheck the live binding
-        // and read the current value before starting a Zoom session.
-        auto& sensitivity = g_preparedZoomSensitivity;
-        sensitivity = {};
-        sensitivity.target = target;
-        LogZoomStatus("mouse-sensitivity-discovery-started");
-        sensitivity.active = ReadVerifiedMouseSensitivity(target.options, sensitivity.owner,
-            sensitivity.valueAddress, sensitivity.optionsSlotAddress, sensitivity.originalValue, &sensitivity.wrapper);
-        g_nextZoomSensitivityRetryAt = now + kFovRetryDelayMs;
-        LogZoomStatus(sensitivity.active ? "mouse-sensitivity-ready" : "mouse-sensitivity-unavailable");
-    }
-
-    void RetryZoomSensitivityWhileIdle(const fov::Target& target, ULONGLONG now)
-    {
-        if (g_zoom.active || IsZoomKeyDown() || g_pendingZoomPress.window != nullptr) return;
-        if (!fov::SameTarget(g_preparedZoomSensitivity.target, target) ||
-            (!g_preparedZoomSensitivity.active && now >= g_nextZoomSensitivityRetryAt))
-            PrepareZoomSensitivity(target, now);
+        // A tap between worker updates still turns around at the recorded release time.
+        const double releasedAt = g_zoom.transitionStartedAt + *releasedAfterMs;
+        AdvanceZoomTransition(releasedAt);
+        BeginZoomRestoreTransition(releasedAt);
     }
 
     void FinishFovScan(FovScanResult result)
@@ -3476,7 +3075,6 @@ namespace
         switch (result)
         {
         case FovScanResult::Unique:
-            PrepareZoomSensitivity(g_fovScan.foundTarget);
             event = "ready";
             SetOverlayMessage(L"Zoom ready", RGB(135, 255, 170));
             break;
@@ -3651,7 +3249,6 @@ namespace
             if (ReadVerifiedTarget(g_fovScan.foundTarget.options, current, values) &&
                 fov::SameTarget(current, g_fovScan.foundTarget))
             {
-                RetryZoomSensitivityWhileIdle(current, GetTickCount64());
                 return;
             }
             if (g_zoom.active)
@@ -3717,8 +3314,9 @@ namespace
         case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, 1, 120, 1, true};
         case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, 1, 120, 1, true};
         case MenuTransition: return {L"Zoom", L"TransitionDurationMs", double(config.transitionDurationMs), 1, 10000, 25, true};
-        case MenuSensitivity: return {L"Zoom", L"MouseSensitivity", config.mouseSensitivity, 0, 100, 5, true};
-        case MenuScaling: return {L"Zoom", L"SensitivityScalingStrength", config.sensitivityScalingStrength, 1, 2, 0.1, true};
+        case MenuZoomOutDuration: return {L"Zoom", L"ZoomOutDurationAtFov1Ms", double(config.zoomOutDurationAtFov1Ms), 1, 10000, 25, true};
+        case MenuSensitivity25: return {L"Zoom", L"SensitivityAtFov25", config.sensitivityAtFov25, config.sensitivityAtFov1, 100, 1, true};
+        case MenuSensitivity1: return {L"Zoom", L"SensitivityAtFov1", config.sensitivityAtFov1, 0, config.sensitivityAtFov25, 0.1, true};
         case MenuSmoothing: return {L"Zoom", L"CameraSmoothingEnabled", double(config.cameraSmoothingEnabled), 0, 1, 0, true};
         case MenuSmoothingStrength: return {L"Zoom", L"CameraSmoothingStrength", config.cameraSmoothingStrength, 1, 10, 1, true};
         case MenuNametagHud: return {L"nametag", L"show_when_hud_hidden", double(config.showNametagWhenHudHidden), 0, 1, 0, false};
@@ -3732,14 +3330,14 @@ namespace
     {
         const MenuSetting setting = SettingForRow(row);
         if (!setting.key || !std::isfinite(next) || next < setting.minimum || next > setting.maximum ||
-            ((row == MenuTransition || row == MenuFpsSize || row == BlurStrength) && next != std::trunc(next)))
+            ((row == MenuTransition || row == MenuZoomOutDuration || row == MenuFpsSize || row == BlurStrength) && next != std::trunc(next)))
         {
             g_menuFeedback = L"Enter a value within the supported range.";
             return;
         }
 
         wchar_t numeric[32]{};
-        swprintf_s(numeric, L"%.6g", next);
+        swprintf_s(numeric, L"%.*g", std::numeric_limits<float>::max_digits10, static_cast<float>(next));
         const wchar_t* value = setting.step == 0 ? (next != 0 ? L"true" : L"false") : numeric;
         if (!toolkitini::SaveValue(g_toolkitConfigPath, setting.section, setting.key, value))
         {
@@ -3753,8 +3351,9 @@ namespace
         case MenuFirstFov: g_menuConfig.firstPersonFov = static_cast<float>(next); break;
         case MenuThirdFov: g_menuConfig.thirdPersonFov = static_cast<float>(next); break;
         case MenuTransition: g_menuConfig.transitionDurationMs = static_cast<ULONGLONG>(next); break;
-        case MenuSensitivity: g_menuConfig.mouseSensitivity = static_cast<float>(next); break;
-        case MenuScaling: g_menuConfig.sensitivityScalingStrength = static_cast<float>(next); break;
+        case MenuZoomOutDuration: g_menuConfig.zoomOutDurationAtFov1Ms = static_cast<ULONGLONG>(next); break;
+        case MenuSensitivity25: g_menuConfig.sensitivityAtFov25 = static_cast<float>(next); break;
+        case MenuSensitivity1: g_menuConfig.sensitivityAtFov1 = static_cast<float>(next); break;
         case MenuSmoothing: g_menuConfig.cameraSmoothingEnabled = next != 0; break;
         case MenuSmoothingStrength: g_menuConfig.cameraSmoothingStrength = static_cast<float>(next); break;
         case MenuNametagHud:
@@ -3805,7 +3404,8 @@ namespace
         if (key == VK_RETURN)
         {
             wchar_t* end = nullptr;
-            double value = std::wcstod(g_menuEditValue.c_str(), &end);
+            const double value = row == MenuSensitivity25 || row == MenuSensitivity1 ?
+                std::wcstof(g_menuEditValue.c_str(), &end) : std::wcstod(g_menuEditValue.c_str(), &end);
             if (end == g_menuEditValue.c_str() || *end)
                 g_menuFeedback = L"Enter a number.";
             else SaveMenuNumber(row, value);
@@ -4185,6 +3785,7 @@ namespace
             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
         if (workerTimer == nullptr)
             workerTimer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_MODIFY_STATE | SYNCHRONIZE);
+        g_zoomWorkerThread.store(GetCurrentThreadId());
         bool stopWhenRestored = false;
         bool shortcutsWereAllowed = false;
         screens::Discovery::State lastScreenDiscoveryState = screens::Discovery::State::Idle;
@@ -4221,17 +3822,14 @@ namespace
         ULONGLONG nextMenuRollbackAt = 0;
         if (menuRollbackPending) LogZoomStatus("client-menu-input-or-render-profile-unavailable");
         ULONGLONG menuOpenedAt = 0;
-        const bool cameraRotationReady = g_zoomConfig.cameraSmoothingEnabled && InstallCameraRotationHook();
+        const bool cameraRotationReady = InstallCameraRotationHook();
         constexpr ULONGLONG cameraRollbackRetryMs = 100;
         ULONGLONG nextCameraRollbackAt = 0;
-        if (g_zoomConfig.cameraSmoothingEnabled)
+        LogZoomStatus(cameraRotationReady ? "camera-rotation-hook-ready" : "camera-rotation-profile-unavailable");
+        if (!cameraRotationReady && g_cameraRelay && !RestoreCameraRotationHook())
         {
-            LogZoomStatus(cameraRotationReady ? "camera-rotation-hook-ready" : "camera-rotation-profile-unavailable");
-            if (!cameraRotationReady && g_cameraRelay && !RestoreCameraRotationHook())
-            {
-                LogZoomStatus("camera-rotation-rollback-pending");
-                nextCameraRollbackAt = GetTickCount64() + cameraRollbackRetryMs;
-            }
+            LogZoomStatus("camera-rotation-rollback-pending");
+            nextCameraRollbackAt = GetTickCount64() + cameraRollbackRetryMs;
         }
         if (g_supportedBuild)
         {
@@ -4338,6 +3936,7 @@ namespace
             else menuOpenedAt = 0;
             const bool active = gameplay && !g_menuOpen.load();
             const ZoomPress press = std::exchange(g_pendingZoomPress, {});
+            const auto releasedAt = std::exchange(g_pendingZoomReleaseAt, std::nullopt);
             if (active != shortcutsWereAllowed)
             {
                 LogZoomStatus(active ? "gameplay-shortcuts-allowed" : "screen-shortcuts-blocked");
@@ -4383,13 +3982,13 @@ namespace
                     }
                     else
                     {
-                        ApplyZoom(gameWindow, recordedPress ? press.releasedAfterMs : std::nullopt);
+                        ApplyZoom(gameWindow, recordedPress ? press.pressedAt : ZoomTimeMs(), press.releasedAfterMs);
                     }
                 }
 
                 if (fov::ShouldRestoreZoom(f6Down, g_zoom.active, g_zoom.restoring))
                 {
-                    BeginZoomRestoreTransition();
+                    BeginZoomRestoreTransition(releasedAt.value_or(ZoomTimeMs()));
                     SetOverlayMessage(L"Restoring original FOV", RGB(135, 255, 170));
                 }
                 f6WasDown = f6Down;
@@ -4612,6 +4211,8 @@ namespace
             {
                 const HWND eligible = active && !stopWhenRestored && g_zoom.active &&
                     !g_zoom.restoring && !g_zoomRestorePending ? gameWindow : nullptr;
+                g_cameraTurnScale.store(eligible ? static_cast<float>(InterpolateZoomSetting(
+                    g_zoom.displayedValue, g_zoomConfig.sensitivityAtFov25, g_zoomConfig.sensitivityAtFov1) / 100.0) : 1.0f);
                 if (InterlockedCompareExchangePointer(&g_cameraZoomWindow, nullptr, nullptr) != eligible)
                 {
                     InterlockedIncrement(&g_cameraSession);
@@ -4623,6 +4224,7 @@ namespace
                 (g_zoom.transitionActive && !g_zoomRestorePending) ? 1 : 16);
         }
 
+        g_zoomWorkerThread.store(0);
         CloseMenu();
         g_menuInputReady.store(false);
         if (g_zoomKeyboardHook != nullptr)
@@ -4738,7 +4340,6 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
     InterlockedExchange(&g_nativeMouseCallbacks, 0);
     std::fill(std::begin(g_nativeMouseHookStates), std::end(g_nativeMouseHookStates), NativeMouseHookState{});
     g_zoom = {};
-    g_zoomSensitivity = {};
     g_zoomConfig = {};
     g_zoomRestorePending = false;
     g_fovPointerConfig = {};

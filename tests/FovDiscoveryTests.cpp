@@ -198,6 +198,30 @@ namespace
         Check(ReadToolkitConfigValue(L"Shortcuts", L"Zoom", saved, config.Path()) && saved == L"C", "binding persists");
         Check(ReadToolkitConfigValue(L"Zoom", L"TransitionDurationMs", saved, config.Path()) && saved == L"120",
             "duration persists");
+        SaveMenuNumber(MenuZoomOutDuration, 612);
+        SaveMenuNumber(MenuSensitivity25, 30);
+        SaveMenuNumber(MenuSensitivity1, 2.5);
+        SaveMenuNumber(MenuSensitivity1, 31);
+        Check(ReadToolkitConfigValue(L"Zoom", L"ZoomOutDurationAtFov1Ms", saved, config.Path()) && saved == L"612" &&
+            ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov25", saved, config.Path()) && saved == L"30" &&
+            ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov1", saved, config.Path()) && saved == L"2.5",
+            "menu persists both endpoints and rejects an inverted sensitivity range");
+
+        const auto previousZoomConfig = g_zoomConfig;
+        config.Set(L"Zoom", L"SensitivityAtFov25", L"12.345678");
+        Check(LoadZoomConfigFromPath(config.Path()), "load the fractional upper endpoint");
+        g_menuConfig = g_zoomConfig;
+        for (const auto row : {MenuSensitivity1, MenuSensitivity25})
+        {
+            g_menuEditing = true;
+            g_menuEditValue = L"12.345678";
+            EditMenuValue(row, VK_RETURN);
+            Check(!g_menuEditing && LoadZoomConfigFromPath(config.Path()) &&
+                g_zoomConfig.sensitivityAtFov25 == 12.345678f && g_zoomConfig.sensitivityAtFov1 == 12.345678f &&
+                g_zoomConfig.zoomKey == 'C' && g_zoomConfig.transitionDurationMs == 120 &&
+                g_zoomConfig.zoomOutDurationAtFov1Ms == 612, "equal fractional endpoints survive a menu save and reload");
+        }
+        g_zoomConfig = previousZoomConfig;
         g_menuConfig = previousConfig;
         g_toolkitConfigPath = previousPath;
         g_menuFeedback.clear();
@@ -328,8 +352,8 @@ namespace
         TemporaryToolkitConfig config;
         Check(LoadZoomConfigFromPath(config.Path()), "load defaults without a config");
         Check(g_zoomConfig.firstPersonFov == 25.0f && g_zoomConfig.thirdPersonFov == 29.0f &&
-            g_zoomConfig.transitionDurationMs == 75 && g_zoomConfig.mouseSensitivity == 45.0f &&
-            g_zoomConfig.sensitivityScalingStrength == 1.5f && g_zoomConfig.zoomKey == 'T', "requested Zoom defaults");
+            g_zoomConfig.transitionDurationMs == 75 && g_zoomConfig.sensitivityAtFov25 == 25.0f &&
+            g_zoomConfig.sensitivityAtFov1 == 0.5f && g_zoomConfig.zoomOutDurationAtFov1Ms == 500 && g_zoomConfig.zoomKey == 'T', "requested Zoom defaults");
         Check(!g_zoomConfig.allowUnsupportedGameVersion, "unsupported game version is refused by default");
         Check(!g_zoomConfig.cameraSmoothingEnabled && g_zoomConfig.cameraSmoothingStrength == 5,
             "existing configurations keep camera rotation smoothing disabled");
@@ -337,11 +361,11 @@ namespace
             TemporaryToolkitConfig utf8Config;
             std::ofstream file(utf8Config.Path(), std::ios::binary);
             file << "\xEF\xBB\xBF" "[Zoom]\r\nFirstPersonFov=15.5\r\nThirdPersonFov=28.5\r\n"
-                "MouseSensitivity=12\r\nSensitivityScalingStrength=2\r\n[Shortcuts]\r\nZoom=C\r\n";
+                "SensitivityAtFov25=12\r\nSensitivityAtFov1=2\r\n[Shortcuts]\r\nZoom=C\r\n";
             file.close();
             Check(file.good() && LoadZoomConfigFromPath(utf8Config.Path()) &&
                 g_zoomConfig.firstPersonFov == 15.5f && g_zoomConfig.thirdPersonFov == 28.5f &&
-                g_zoomConfig.mouseSensitivity == 12.0f && g_zoomConfig.sensitivityScalingStrength == 2.0f &&
+                g_zoomConfig.sensitivityAtFov25 == 12.0f && g_zoomConfig.sensitivityAtFov1 == 2.0f &&
                 g_zoomConfig.zoomKey == 'C', "load Zoom settings when the first section follows a UTF-8 BOM");
         }
         config.Set(L"Zoom", L"CameraSmoothingEnabled", L" TrUe ");
@@ -384,20 +408,26 @@ namespace
             "nametag setting ignores case and surrounding whitespace");
         config.Set(L"Zoom", L"Fov", L"33.5");
         config.Set(L"Zoom", L"TransitionDurationMs", L"275");
-        config.Set(L"Zoom", L"MouseSensitivity", L"27.5");
-        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityScalingStrength == 1.5f,
-            "existing INI files use the stronger default curve");
-        for (const auto invalid : {L"0.99", L"2.01", L"nan", L"inf", L"1.5x"})
+        for (const auto invalid : {L"0", L"10001", L"1.5"})
         {
-            config.Set(L"Zoom", L"SensitivityScalingStrength", invalid);
-            Check(!LoadZoomConfigFromPath(config.Path()), "invalid sensitivity scaling strength rejected");
+            config.Set(L"Zoom", L"ZoomOutDurationAtFov1Ms", invalid);
+            Check(!LoadZoomConfigFromPath(config.Path()), "invalid deep zoom-out duration rejected");
         }
-        for (const auto endpoint : {L"1", L"2"})
+        config.Set(L"Zoom", L"ZoomOutDurationAtFov1Ms", L"830");
+        config.Set(L"Zoom", L"SensitivityAtFov25", L"27.5");
+        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov1 == 0.5f,
+            "existing INI files use the default deep turn percentage");
+        for (const auto invalid : {L"-0.1", L"101", L"28", L"nan", L"inf", L"1.5x"})
         {
-            config.Set(L"Zoom", L"SensitivityScalingStrength", endpoint);
-            Check(LoadZoomConfigFromPath(config.Path()), "sensitivity scaling strength endpoint accepted");
+            config.Set(L"Zoom", L"SensitivityAtFov1", invalid);
+            Check(!LoadZoomConfigFromPath(config.Path()), "invalid deep sensitivity rejected");
         }
-        config.Set(L"Zoom", L"SensitivityScalingStrength", L"1.75");
+        for (const auto endpoint : {L"0", L"27.5"})
+        {
+            config.Set(L"Zoom", L"SensitivityAtFov1", endpoint);
+            Check(LoadZoomConfigFromPath(config.Path()), "deep sensitivity endpoint accepted");
+        }
+        config.Set(L"Zoom", L"SensitivityAtFov1", L"1.75");
         config.Set(L"Shortcuts", L"Zoom", L"Z");
         config.Set(L"Shortcuts", L"Nametag", L"F1");
         config.Set(L"Shortcuts", L"AlwaysDay", L"F2");
@@ -406,8 +436,8 @@ namespace
         config.Set(L"Shortcuts", L"SafeDetach", L"F5");
         Check(LoadZoomConfigFromPath(config.Path()), "load [Zoom] and [Shortcuts]");
         Check(g_zoomConfig.firstPersonFov == 33.5f && g_zoomConfig.thirdPersonFov == 33.5f &&
-            g_zoomConfig.transitionDurationMs == 275 &&
-            g_zoomConfig.mouseSensitivity == 27.5f && g_zoomConfig.sensitivityScalingStrength == 1.75f, "Zoom settings parsed");
+            g_zoomConfig.transitionDurationMs == 275 && g_zoomConfig.zoomOutDurationAtFov1Ms == 830 &&
+            g_zoomConfig.sensitivityAtFov25 == 27.5f && g_zoomConfig.sensitivityAtFov1 == 1.75f, "Zoom settings parsed");
         config.Set(L"Zoom", L"FirstPersonFov", L"15.5");
         Check(LoadZoomConfigFromPath(config.Path()) &&
             g_zoomConfig.firstPersonFov == 15.5f && g_zoomConfig.thirdPersonFov == 33.5f,
@@ -441,17 +471,17 @@ namespace
         Check(!LoadZoomConfigFromPath(config.Path()), "duplicate shortcuts rejected");
     }
 
-    void TestDuplicateZoomSensitivityScalingStrength()
+    void TestDuplicateZoomSensitivityAtFov1()
     {
         TemporaryToolkitConfig config;
         {
             std::ofstream ini{std::filesystem::path(config.Path())};
-            ini << "[Zoom]\nSensitivityScalingStrength=1.5\nSensitivityScalingStrength=2\n";
+            ini << "[Zoom]\nSensitivityAtFov1=1.5\nSensitivityAtFov1=2\n";
             ini.close();
-            Check(ini.good(), "write duplicate sensitivity scaling strength entries");
+            Check(ini.good(), "write duplicate deep sensitivity entries");
         }
-        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityScalingStrength == 1.5f,
-            "the first sensitivity scaling strength entry takes precedence");
+        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov1 == 1.5f,
+            "the first deep sensitivity entry takes precedence");
     }
 
     void TestMenuBlur()
@@ -785,19 +815,18 @@ namespace
         const auto originalDuration = g_zoomConfig.transitionDurationMs;
         FovZoomState zoom;
         zoom.displayedValue = 70.0f;
-        zoom.transitionReferenceDistance = ZoomTransitionReferenceDistance(70.0f, 25.0f);
         g_zoomConfig.transitionDurationMs = 75;
         StartZoomTransition(zoom, 25.0f, 0);
         Check(zoom.transitionDurationMs == 75 && InterpolateZoomFov(zoom, 0) == 70.0f &&
             InterpolateZoomFov(zoom, 75) == 25.0f, "regular Zoom takes the configured time");
 
-        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.15625}, {0.5, 0.5}, {0.75, 0.84375}})
+        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.4375}, {0.5, 0.75}, {0.75, 0.9375}})
         {
             const double start = LogFovProjection(70.0f);
             const double target = LogFovProjection(25.0f);
             const double sample = LogFovProjection(InterpolateZoomFov(zoom, timeFraction * 75.0));
             Check(std::abs((sample - start) / (target - start) - eased) < 0.000001,
-                "smoothstep eases the relative change in magnification");
+                "magnification starts changing immediately and eases into the target");
         }
 
         const float quarter = InterpolateZoomFov(zoom, 18.75);
@@ -807,7 +836,6 @@ namespace
             "Zoom follows the same path at the longer configured duration");
 
         zoom.displayedValue = 25.0f;
-        zoom.transitionReferenceDistance = ZoomTransitionReferenceDistance(25.0f, 25.0f);
         StartZoomTransition(zoom, 25.0f, 0);
         Check(zoom.transitionDurationMs == 0 && InterpolateZoomFov(zoom, 0) == 25.0f,
             "identical FOV endpoints complete immediately");
@@ -819,76 +847,16 @@ namespace
 
     void TestZoomMouseSensitivityInterpolation()
     {
-        Check(GetZoomMouseSensitivityValue(0.24f, 45.0f, 1.0f, 70.0f, 70.0f) == 0.24f,
-            "normal FOV keeps the Minecraft sensitivity option unchanged");
-
-        constexpr double degreesToRadians = 0.017453292519943295769;
-        const float normalValue = GetZoomMouseSensitivityValue(0.24f, 100.0f, 1.0f, 70.0f, 70.0f);
-        const float intermediateValue = GetZoomMouseSensitivityValue(0.24f, 100.0f, 1.0f, 70.0f, 35.5f);
-        const double normalProjection = std::tan(70.0 * degreesToRadians * 0.5);
-        const double intermediateProjection = std::tan(35.5 * degreesToRadians * 0.5);
-        Check(std::fabs(static_cast<double>(intermediateValue) / intermediateProjection -
-            static_cast<double>(normalValue) / normalProjection) < 0.0001,
-            "intermediate FOV preserves screen-space mouse movement with full zoom sensitivity");
-
-        const float minimumValue = GetZoomMouseSensitivityValue(0.24f, 100.0f, 1.0f, 70.0f, 1.0f);
-        Check(std::fabs(minimumValue - static_cast<float>(0.24 *
-            std::tan(0.5 * degreesToRadians) / normalProjection)) < 0.00001f,
-            "minimum FOV compensates for the camera projection's optical magnification");
-        const float reducedValue = GetZoomMouseSensitivityValue(0.24f, 45.0f, 1.0f, 70.0f, 1.0f);
-        Check(reducedValue < minimumValue && std::fabs(reducedValue - minimumValue * 0.45f) < 0.00001f,
-            "configured zoom sensitivity scales the optical compensation at maximum zoom");
-        const float defaultStrength = ZoomConfig{}.sensitivityScalingStrength;
-        const float deepZoom = GetZoomMouseSensitivityValue(0.24f, 45.0f, defaultStrength, 70.0f, 1.0f);
-        Check(deepZoom > reducedValue * 0.10f && deepZoom < reducedValue * 0.12f,
-            "default strength gives about nine times finer sensitivity at 1 degree from 70 degrees");
-        for (const float strength : {1.0f, defaultStrength, 2.0f})
+        for (int fov = 1; fov <= 25; ++fov)
         {
-            float previousValue = GetZoomMouseSensitivityValue(0.24f, 45.0f, strength, 70.0f, 1.0f);
-            for (int step = 1; step <= 690; ++step)
-            {
-                const float fov = 1.0f + static_cast<float>(step) * 0.1f;
-                const float value = GetZoomMouseSensitivityValue(0.24f, 45.0f, strength, 70.0f, fov);
-                Check(value > previousValue && value - previousValue < 0.0015f,
-                    "sensitivity increases smoothly as the view widens");
-                previousValue = value;
-            }
-            Check(previousValue == 0.24f, "zooming out fully returns the exact native sensitivity");
+            const float scale = static_cast<float>(InterpolateZoomSetting(float(fov), 50, 2) / 100);
+            const auto turn = ScaleZoomTurn({8, -4}, scale);
+            Check(std::abs(turn.yaw - 8 * fov / 50.0) < 1e-6 &&
+                std::abs(turn.pitch + 4 * fov / 50.0) < 1e-6,
+                "both signed mouse axes follow the configured linear endpoints");
         }
-        Check(GetZoomMouseSensitivityValue(0.24f, 0.0f, 1.0f, 70.0f, 1.0f) == 0.0f,
-            "zero configured zoom sensitivity stops camera movement at minimum FOV");
-        Check(GetZoomMouseSensitivityValue(0.24f, 100.0f, 1.0f, 70.0f, 0.0f) == minimumValue &&
-            GetZoomMouseSensitivityValue(0.24f, 12.0f, 1.0f, 70.0f, 120.0f) == 0.24f,
-            "sensitivity calculation clamps FOV to its valid endpoints");
-        Check(GetZoomMouseSensitivityValue(0.0f, 45.0f, 1.0f, 70.0f, 1.0f) == 0.0f,
-            "zero native sensitivity remains zero while zoomed");
-    }
-
-    void TestZoomSensitivityRestoration()
-    {
-        float liveSensitivity = 0.50f;
-        Check(CompareExchangeFloat(reinterpret_cast<uintptr_t>(&liveSensitivity), 0.50f, 0.12f) &&
-            std::fabs(liveSensitivity - 0.12f) < kFovMatchTolerance,
-            "verified sensitivity writes use an atomic compare-and-swap");
-        Check(!CompareExchangeFloat(reinterpret_cast<uintptr_t>(&liveSensitivity), 0.50f, 0.08f) &&
-            std::fabs(liveSensitivity - 0.12f) < kFovMatchTolerance,
-            "sensitivity write refuses a value changed after verification");
-
-        Check(RestoreZoomSensitivityValue(reinterpret_cast<uintptr_t>(&liveSensitivity), 0.50f, 0.12f) ==
-            SensitivityRestoreResult::Restored &&
-            std::fabs(liveSensitivity - 0.50f) < kFovMatchTolerance,
-            "Zoom restores its temporary sensitivity value");
-
-        liveSensitivity = 0.37f;
-        Check(RestoreZoomSensitivityValue(reinterpret_cast<uintptr_t>(&liveSensitivity), 0.50f, 0.12f) ==
-            SensitivityRestoreResult::ValueChanged &&
-            std::fabs(liveSensitivity - 0.37f) < kFovMatchTolerance,
-            "Zoom preserves a sensitivity value changed by another actor");
-
-        liveSensitivity = 0.12005f;
-        Check(RestoreZoomSensitivityValue(reinterpret_cast<uintptr_t>(&liveSensitivity), 0.50f, 0.12f) ==
-            SensitivityRestoreResult::ValueChanged && liveSensitivity == 0.12005f,
-            "Zoom preserves an external sensitivity change smaller than the tolerance");
+        Check(InterpolateZoomSetting(29, 50, 0) == 50 && InterpolateZoomSetting(1, 50, 0) == 0,
+            "third person and zero sensitivity use the configured endpoints");
     }
 
     void TestMenuFrameSubmissions()
@@ -1203,10 +1171,6 @@ namespace
     {
         unsigned char* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, 0x9000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
         fov::Target target;
-        uintptr_t sensitivityOwnerAddress = 0;
-        uintptr_t sensitivityValueAddress = 0;
-        uintptr_t sensitivityOptionsSlotAddress = 0;
-
         void Pointer(size_t offset, uintptr_t value) { std::memcpy(memory + offset, &value, 8); }
         void String(size_t offset, const char* value)
         {
@@ -1241,326 +1205,12 @@ namespace
             const float values[] = {30, 110, 70, 60, .001f};
             std::memcpy(memory + 1040, values, sizeof(values));
         }
-        void SetSensitivityOwner(size_t ownerOffset)
-        {
-            const uintptr_t start = reinterpret_cast<uintptr_t>(memory);
-            constexpr size_t wrapperOffset = 0x2000;
-            sensitivityOwnerAddress = start + ownerOffset;
-            Pointer(wrapperOffset + 8, sensitivityOwnerAddress);
-            String(ownerOffset + fov::kKeyOffset, "ctrl_sensitivity2");
-            String(ownerOffset + fov::kDisplayNameOffset, "sensitivity");
-            String(ownerOffset + fov::kCaptionOffset, "options.sensitivity");
-        }
-        void SetSensitivityEntry(size_t wrapperOffset, float value)
-        {
-            const uintptr_t start = reinterpret_cast<uintptr_t>(memory);
-            const size_t sentinel = wrapperOffset + 0x80;
-            const size_t node = wrapperOffset + 0xa0;
-            Pointer(wrapperOffset + 0x20, start + sentinel);
-            Pointer(wrapperOffset + 0x28, 1);
-            Pointer(sentinel, start + node);
-            Pointer(sentinel + 8, start + node);
-            Pointer(node, start + sentinel);
-            Pointer(node + 8, start + sentinel);
-            const uint32_t mode = 1;
-            std::memcpy(memory + node + 0x10, &mode, sizeof(mode));
-            std::memcpy(memory + node + 0x14, &value, sizeof(value));
-        }
-
-        uintptr_t SensitivityWrapper() const { return reinterpret_cast<uintptr_t>(memory) + 0x2000; }
-
-        void AddSensitivity()
-        {
-            const uintptr_t start = reinterpret_cast<uintptr_t>(memory);
-            constexpr size_t wrapperOffset = 0x2000;
-            Pointer(0x190, SensitivityWrapper());
-            sensitivityOptionsSlotAddress = start + 0x190;
-            Pointer(wrapperOffset, g_gameModuleBase + fov::kMouseSensitivityVtableRva);
-            SetSensitivityOwner(0x2400);
-            SetSensitivityEntry(wrapperOffset, 0.50f);
-            sensitivityValueAddress = start + wrapperOffset + 0xb4;
-        }
-        void ReplaceSensitivityOptionBinding()
-        {
-            const uintptr_t start = reinterpret_cast<uintptr_t>(memory);
-            constexpr size_t replacementWrapperOffset = 0x3000;
-            Pointer(replacementWrapperOffset, g_gameModuleBase + fov::kMouseSensitivityVtableRva);
-            Pointer(replacementWrapperOffset + 8, sensitivityOwnerAddress);
-            SetSensitivityEntry(replacementWrapperOffset, 0.8f);
-            Pointer(0x190, start + replacementWrapperOffset);
-        }
         ~Fixture() { VirtualFree(memory, 0, MEM_RELEASE); }
         Fixture(const Fixture&) = delete;
         Fixture& operator=(const Fixture&) = delete;
         float Value() const { float value; std::memcpy(&value, memory + 1048, 4); return value; }
         void Value(float value) { std::memcpy(memory + 1048, &value, 4); }
     };
-
-    void TestSensitivityScanBatchBoundaries()
-    {
-        Fixture fixture;
-        fixture.AddSensitivity();
-        uintptr_t owner = 0, address = 0, slot = 0;
-        float value = 0.0f;
-        Check(ReadVerifiedMouseSensitivity(fixture.target.options, owner, address, slot, value) &&
-            slot == fixture.sensitivityOptionsSlotAddress && value == 0.50f,
-            "batched sensitivity scan finds a unique named option");
-        fixture.Pointer(0x20a8, fixture.SensitivityWrapper());
-        Check(!ReadVerifiedMouseSensitivity(fixture.target.options, owner, address, slot, value),
-            "sensitivity scan rejects a malformed entry list");
-        fixture.SetSensitivityEntry(0x2000, 0.50f);
-        fixture.Pointer(0x400, fixture.SensitivityWrapper());
-        Check(!ReadVerifiedMouseSensitivity(fixture.target.options, owner, address, slot, value),
-            "batched sensitivity scan rejects duplicate bindings in different batches");
-    }
-
-    void TestPreparedZoomSensitivityBinding()
-    {
-        Fixture fixture;
-        fixture.AddSensitivity();
-        PrepareZoomSensitivity(fixture.target);
-
-        const float changedValue = 0.65f;
-        std::memcpy(reinterpret_cast<void*>(fixture.sensitivityValueAddress), &changedValue, sizeof(changedValue));
-        Check(BindPreparedZoomSensitivity(fixture.target) &&
-            g_zoomSensitivity.originalValue == changedValue && g_zoomSensitivity.zoomValue == changedValue,
-            "Zoom starts from the live sensitivity value after discovery");
-
-        fixture.ReplaceSensitivityOptionBinding();
-        Check(!BindPreparedZoomSensitivity(fixture.target) && !g_zoomSensitivity.active &&
-            g_preparedZoomSensitivity.target.options == 0,
-            "Zoom rejects a rebound prepared sensitivity and requests fresh discovery");
-    }
-
-    void TestPreparedZoomSensitivityRetry()
-    {
-        Fixture fixture;
-        constexpr ULONGLONG startedAt = 1000;
-        PrepareZoomSensitivity(fixture.target, startedAt);
-        Check(!g_preparedZoomSensitivity.active, "initial sensitivity discovery can fail on a valid FOV target");
-
-        fixture.AddSensitivity();
-        RetryZoomSensitivityWhileIdle(fixture.target, startedAt + kFovRetryDelayMs - 1);
-        Check(!g_preparedZoomSensitivity.active, "discovery does not retry before its deadline");
-        g_zoom.active = true;
-        RetryZoomSensitivityWhileIdle(fixture.target, startedAt + kFovRetryDelayMs);
-        Check(!g_preparedZoomSensitivity.active, "discovery does not retry during Zoom");
-        g_zoom.active = false;
-        RetryZoomSensitivityWhileIdle(fixture.target, startedAt + kFovRetryDelayMs);
-        Check(BindPreparedZoomSensitivity(fixture.target) && g_zoomSensitivity.originalValue == 0.50f,
-            "idle retry discovers a sensitivity binding on the same FOV target");
-        g_zoomSensitivity = {};
-        g_preparedZoomSensitivity = {};
-    }
-
-    void TestZoomSensitivityRestorationAfterFovReplacement()
-    {
-        Fixture fixture;
-        fixture.AddSensitivity();
-        g_zoomSensitivity = {fixture.target, fixture.sensitivityOwnerAddress, fixture.sensitivityValueAddress,
-            0.50f, 0.12f, true};
-        g_zoomSensitivity.optionsSlotAddress = fixture.sensitivityOptionsSlotAddress;        g_zoomSensitivity.wrapper = fixture.SensitivityWrapper();
-        float zoomValue = 0.12f;
-        std::memcpy(reinterpret_cast<void*>(fixture.sensitivityValueAddress), &zoomValue, sizeof(zoomValue));
-        fixture.Pointer(1032, 0);
-
-        fov::Target verifiedTarget;
-        float fovValues[5]{};
-        Check(!ReadVerifiedTarget(fixture.target.options, verifiedTarget, fovValues),
-            "replacement FOV target fails its original identity check");
-        Check(RestoreZoomSensitivity() == SensitivityRestoreResult::Restored &&
-            !g_zoomSensitivity.active,
-            "active sensitivity restores independently of a replaced FOV target");
-        float restoredValue = 0.0f;
-        std::memcpy(&restoredValue, reinterpret_cast<void*>(fixture.sensitivityValueAddress), sizeof(restoredValue));
-        Check(restoredValue == 0.50f, "independent restoration returns the original sensitivity");
-        g_zoomSensitivity = {};
-    }
-
-    void TestZoomSensitivityOwnerReplacementPreserved()
-    {
-        Fixture fixture;
-        fixture.AddSensitivity();
-        g_zoomSensitivity = {fixture.target, fixture.sensitivityOwnerAddress, fixture.sensitivityValueAddress,
-            0.50f, 0.12f, true};
-        g_zoomSensitivity.optionsSlotAddress = fixture.sensitivityOptionsSlotAddress;        g_zoomSensitivity.wrapper = fixture.SensitivityWrapper();
-        const float zoomValue = 0.12f;
-        std::memcpy(reinterpret_cast<void*>(fixture.sensitivityValueAddress), &zoomValue, sizeof(zoomValue));
-
-        fixture.SetSensitivityOwner(0x2800);
-        uintptr_t currentOwner = 0;
-        uintptr_t currentAddress = 0;
-        uintptr_t currentSlotAddress = 0;
-        float currentValue = 0.0f;
-        Check(ReadVerifiedMouseSensitivity(fixture.target.options, currentOwner, currentAddress,
-            currentSlotAddress, currentValue) &&
-            currentOwner == fixture.sensitivityOwnerAddress && currentAddress == g_zoomSensitivity.valueAddress &&
-            currentSlotAddress == fixture.sensitivityOptionsSlotAddress &&
-            currentValue == zoomValue,
-            "replacement sensitivity owner remains valid at the same wrapper and value address");
-        Check(RestoreZoomSensitivity() == SensitivityRestoreResult::ValueChanged && !g_zoomSensitivity.active,
-            "owner replacement is treated as a changed target");
-        float preservedValue = 0.0f;
-        std::memcpy(&preservedValue, reinterpret_cast<void*>(fixture.sensitivityValueAddress), sizeof(preservedValue));
-        Check(preservedValue == zoomValue, "owner replacement never restores the previous owner's value");
-        g_zoomSensitivity = {};
-    }
-
-    void TestZoomSensitivityOptionsBindingReplacementStopsUpdates()
-    {
-        Fixture fixture;
-        fixture.AddSensitivity();
-        g_zoomSensitivity = {fixture.target, fixture.sensitivityOwnerAddress, fixture.sensitivityValueAddress,
-            0.50f, 0.12f, true};
-        g_zoomSensitivity.optionsSlotAddress = fixture.sensitivityOptionsSlotAddress;        g_zoomSensitivity.wrapper = fixture.SensitivityWrapper();
-        std::memcpy(reinterpret_cast<void*>(fixture.sensitivityValueAddress), &g_zoomSensitivity.zoomValue,
-            sizeof(g_zoomSensitivity.zoomValue));
-        g_zoom.originalValue = 70.0f;
-        g_zoomConfig.mouseSensitivity = 45.0f;
-
-        fixture.ReplaceSensitivityOptionBinding();
-        UpdateZoomMouseSensitivityForFov(1.0f);
-
-        float detachedValue = 0.0f;
-        std::memcpy(&detachedValue, reinterpret_cast<void*>(fixture.sensitivityValueAddress), sizeof(detachedValue));
-        Check(g_zoomSensitivity.bindingLost && g_zoomSensitivity.active && detachedValue == 0.12f,
-            "replacement Options binding stops writes to the readable detached wrapper");
-
-        Check(RestoreZoomSensitivity() == SensitivityRestoreResult::Restored && !g_zoomSensitivity.active,
-            "detached wrapper is restored after the Options binding changes");
-        float restoredDetachedValue = 0.0f;
-        std::memcpy(&restoredDetachedValue, reinterpret_cast<void*>(fixture.sensitivityValueAddress),
-            sizeof(restoredDetachedValue));
-        Check(restoredDetachedValue == 0.50f, "detached wrapper returns to its original sensitivity");
-
-        uintptr_t owner = 0;
-        uintptr_t address = 0;
-        uintptr_t slotAddress = 0;
-        float replacementValue = 0.0f;
-        Check(ReadVerifiedMouseSensitivity(fixture.target.options, owner, address, slotAddress, replacementValue) &&
-            address != fixture.sensitivityValueAddress && replacementValue == 0.8f,
-            "replacement Options wrapper remains unchanged after detached restoration");
-        g_zoomSensitivity = {};
-    }
-
-    void TestZoomSensitivityInvalidatedDetachedTargetRetiresRestore()
-    {
-        {
-            Fixture fixture;
-            fixture.AddSensitivity();
-            g_zoomSensitivity = {fixture.target, fixture.sensitivityOwnerAddress, fixture.sensitivityValueAddress,
-                0.50f, 0.12f, true};
-            g_zoomSensitivity.optionsSlotAddress = fixture.sensitivityOptionsSlotAddress;            g_zoomSensitivity.wrapper = fixture.SensitivityWrapper();
-            std::memcpy(reinterpret_cast<void*>(fixture.sensitivityValueAddress), &g_zoomSensitivity.zoomValue,
-                sizeof(g_zoomSensitivity.zoomValue));
-            fixture.ReplaceSensitivityOptionBinding();
-            UpdateZoomMouseSensitivityForFov(1.0f);
-            fixture.SetSensitivityOwner(0x2800);
-
-            g_zoom.active = true;
-            g_zoomRestorePending = true;
-            Check(CompleteZoomRestore(FovRestoreResult::Restored) == FovRestoreResult::ValueChanged &&
-                !g_zoom.active && !g_zoomRestorePending && !g_zoomSensitivity.active,
-                "changed owner retires an invalidated detached target and completes Zoom restoration");
-            g_zoom = {};
-            g_zoomRestorePending = false;
-        }
-
-        {
-            Fixture fixture;
-            fixture.AddSensitivity();
-            g_zoomSensitivity = {fixture.target, fixture.sensitivityOwnerAddress, fixture.sensitivityValueAddress,
-                0.50f, 0.12f, true};
-            g_zoomSensitivity.optionsSlotAddress = fixture.sensitivityOptionsSlotAddress;            g_zoomSensitivity.wrapper = fixture.SensitivityWrapper();
-            std::memcpy(reinterpret_cast<void*>(fixture.sensitivityValueAddress), &g_zoomSensitivity.zoomValue,
-                sizeof(g_zoomSensitivity.zoomValue));
-            fixture.ReplaceSensitivityOptionBinding();
-            UpdateZoomMouseSensitivityForFov(1.0f);
-            Check(VirtualFree(fixture.memory + 0x2000, 0x1000, MEM_DECOMMIT) != FALSE,
-                "decommit the detached sensitivity wrapper");
-
-            g_zoom.active = true;
-            g_zoomRestorePending = true;
-            Check(CompleteZoomRestore(FovRestoreResult::Restored) == FovRestoreResult::ValueChanged &&
-                !g_zoom.active && !g_zoomRestorePending && !g_zoomSensitivity.active,
-                "freed detached wrapper retires tracking instead of blocking Zoom restoration");
-            g_zoom = {};
-            g_zoomRestorePending = false;
-        }
-
-        {
-            Fixture fixture;
-            fixture.AddSensitivity();
-            g_zoomSensitivity = {fixture.target, fixture.sensitivityOwnerAddress, fixture.sensitivityValueAddress,
-                0.50f, 0.12f, true};
-            g_zoomSensitivity.optionsSlotAddress = fixture.sensitivityOptionsSlotAddress;            g_zoomSensitivity.wrapper = fixture.SensitivityWrapper();
-            std::memcpy(reinterpret_cast<void*>(fixture.sensitivityValueAddress), &g_zoomSensitivity.zoomValue,
-                sizeof(g_zoomSensitivity.zoomValue));
-            fixture.ReplaceSensitivityOptionBinding();
-            UpdateZoomMouseSensitivityForFov(1.0f);
-
-            DWORD previousProtection = 0;
-            Check(VirtualProtect(fixture.memory + 0x2000, 0x1000, PAGE_NOACCESS, &previousProtection) != FALSE,
-                "temporarily block access to the detached wrapper");
-            g_zoom.active = true;
-            g_zoomRestorePending = true;
-            Check(CompleteZoomRestore(FovRestoreResult::Restored) == FovRestoreResult::Failed &&
-                g_zoom.active && g_zoomRestorePending && g_zoomSensitivity.active,
-                "temporary access failure keeps detached sensitivity restoration retryable");
-
-            DWORD ignoredProtection = 0;
-            Check(VirtualProtect(fixture.memory + 0x2000, 0x1000, previousProtection, &ignoredProtection) != FALSE,
-                "restore access to the detached wrapper");
-            Check(CompleteZoomRestore(FovRestoreResult::Restored) == FovRestoreResult::Restored &&
-                !g_zoom.active && !g_zoomRestorePending && !g_zoomSensitivity.active,
-                "restoration retries successfully after temporary access returns");
-            g_zoom = {};
-            g_zoomRestorePending = false;
-        }
-    }
-
-    void TestZoomSensitivityRestorationWhenFovIsUnreadable()
-    {
-        Fixture fixture;
-        fixture.AddSensitivity();
-
-        const uintptr_t start = reinterpret_cast<uintptr_t>(fixture.memory);
-        const uintptr_t inaccessibleFovPattern = start + 0x8000;
-        DWORD previousProtection = 0;
-        Check(VirtualProtect(reinterpret_cast<void*>(inaccessibleFovPattern), 0x1000,
-            PAGE_NOACCESS, &previousProtection) != FALSE, "make FOV wrapper unreadable");
-
-        g_zoom = {};
-        g_zoom.target = fixture.target;
-        g_zoom.target.pattern = inaccessibleFovPattern;
-        g_zoom.active = true;
-        g_zoom.originalValue = 70.0f;
-        g_zoom.displayedValue = 10.0f;
-        g_zoom.originalMinimumValue = 30.0f;
-        g_zoomRestorePending = false;
-
-        g_zoomSensitivity = {fixture.target, fixture.sensitivityOwnerAddress, fixture.sensitivityValueAddress,
-            0.50f, 0.12f, true};
-        g_zoomSensitivity.optionsSlotAddress = fixture.sensitivityOptionsSlotAddress;        g_zoomSensitivity.wrapper = fixture.SensitivityWrapper();
-        const float zoomSensitivity = 0.12f;
-        std::memcpy(reinterpret_cast<void*>(fixture.sensitivityValueAddress), &zoomSensitivity,
-            sizeof(zoomSensitivity));
-
-        Check(RestoreZoom() == FovRestoreResult::Failed && g_zoom.active && g_zoomRestorePending,
-            "unreadable FOV keeps zoom restoration pending");
-        float restoredSensitivity = 0.0f;
-        std::memcpy(&restoredSensitivity, reinterpret_cast<void*>(fixture.sensitivityValueAddress),
-            sizeof(restoredSensitivity));
-        Check(restoredSensitivity == 0.50f && !g_zoomSensitivity.active,
-            "unreadable FOV still restores temporary mouse sensitivity");
-
-        DWORD ignoredProtection = 0;
-        VirtualProtect(reinterpret_cast<void*>(inaccessibleFovPattern), 0x1000,
-            previousProtection, &ignoredProtection);
-        g_zoom = {};
-        g_zoomSensitivity = {};
-        g_zoomRestorePending = false;
-    }
 
     void TestZoomWheelTransitionRetargeting()
     {
@@ -1574,7 +1224,6 @@ namespace
         g_zoom.originalMinimumValue = kZoomMinimumFov;
         g_zoom.currentZoomValue = 45.0f;
         g_zoom.displayedValue = 50.0f;
-        g_zoom.transitionReferenceDistance = ZoomTransitionReferenceDistance(70.0f, 45.0f);
         g_zoomConfig.transitionDurationMs = 100;
         g_zoomRestorePending = false;
         StartZoomTransition(g_zoom, 45.0f, 1000.0);
@@ -1609,7 +1258,6 @@ namespace
         g_zoom.active = true;
         g_zoom.originalValue = 70.0f;
         g_zoom.originalMinimumValue = 30.0f;
-        g_zoom.transitionReferenceDistance = ZoomTransitionReferenceDistance(70.0f, 25.0f);
         g_zoomRestorePending = false;
         Check(CompareExchangeFloat(fixture.target.pattern, 30.0f, kZoomMinimumFov),
             "model the temporary FOV floor for deep Zoom");
@@ -1623,29 +1271,40 @@ namespace
         fixture.Value(6.0f);
         g_zoom.displayedValue = 6.0f;
         g_zoom.currentZoomValue = 6.0f;
-        Check(ScheduleZoomWheelTransition(g_zoom, 1, 1000.0) && g_zoom.transitionDurationMs > 75,
-            "the same five-degree step at deep Zoom takes more time");
-        const double shortWheelDuration = g_zoom.transitionDurationMs;
         g_zoomConfig.transitionDurationMs = 125;
-        ScheduleZoomWheelTransition(g_zoom, -1, 1000.0);
-        Check(ScheduleZoomWheelTransition(g_zoom, 1, 1000.0) &&
-            std::abs(g_zoom.transitionDurationMs / shortWheelDuration - 125.0 / 75.0) < 1e-12,
-            "deep wheel timing scales with the configured duration");
-        AdvanceZoomTransition(1125.0);
-        Check(g_zoom.transitionActive && fixture.Value() > 1.0f && fixture.Value() < 6.0f,
-            "deep wheel easing continues past the regular Zoom duration");
+        Check(ScheduleZoomWheelTransition(g_zoom, 1, 1000.0) && g_zoom.transitionDurationMs == 125,
+            "scrolling inward uses regular timing even at deep zoom");
         AdvanceZoomTransition(1001.0 + g_zoom.transitionDurationMs);
         Check(fixture.Value() == 1.0f && !g_zoom.transitionActive, "deep wheel easing reaches the requested FOV");
 
+        for (const float fov : {1.0f, 7.0f, 13.0f, 19.0f, 25.0f, 29.0f})
+        {
+            FovZoomState sample;
+            sample.displayedValue = sample.currentZoomValue = fov;
+            const double expected = 125 + 375 * (25 - (std::min)(25.0f, fov)) / 24;
+            Check(ScheduleZoomWheelTransition(sample, -1, 2000) && sample.transitionDurationMs == expected,
+                "outward wheel timing follows the displayed FOV");
+            StartZoomTransition(sample, 70, 2000, ZoomTransition::Restore);
+            Check(sample.transitionDurationMs == expected && InterpolateZoomFov(sample, 1) > fov,
+                "release uses the same timing and starts moving on the first update");
+        }
+        FovZoomState reversing;
+        reversing.displayedValue = 13;
+        reversing.currentZoomValue = 1;
+        StartZoomTransition(reversing, reversing.currentZoomValue, 1900);
+        Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue == 6 &&
+            reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 312.5 && !reversing.restoring,
+            "an outward notch uses deep timing even when its new target is below the displayed FOV");
+        reversing.currentZoomValue = 25;
+        StartZoomTransition(reversing, reversing.currentZoomValue, 2000, ZoomTransition::WheelOut);
+        Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue == 20 &&
+            reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 125 && !reversing.restoring,
+            "an inward notch uses regular timing even when its new target is above the displayed FOV");
         BeginZoomRestoreTransition();
         const double restoreStartedAt = g_zoom.transitionStartedAt;
         const double restoreDuration = g_zoom.transitionDurationMs;
-        const double expectedRestoreDuration = 125.0 * (std::max)(1.0,
-            0.65 * std::abs(LogFovProjection(70.0f) - LogFovProjection(1.0f)) /
-                g_zoom.transitionReferenceDistance);
-        Check(g_zoom.transitionStartValue == 1.0f && restoreDuration > 125.0 &&
-            std::abs(restoreDuration - expectedRestoreDuration) < 1e-12,
-            "releasing deep Zoom starts a shorter scaled restoration from the displayed FOV");
+        Check(g_zoom.transitionStartValue == 1.0f && restoreDuration == 500,
+            "releasing deep Zoom uses the configured FOV 1 duration");
         AdvanceZoomTransition(restoreStartedAt + 1.0);
         const float firstRestoreStep = fixture.Value();
         AdvanceZoomTransition(restoreStartedAt + restoreDuration / 2.0);
@@ -1667,7 +1326,6 @@ namespace
         g_zoom.target = fixture.target;
         g_zoom.active = true;
         g_zoom.displayedValue = 70.0f;
-        g_zoom.transitionReferenceDistance = ZoomTransitionReferenceDistance(70.0f, 15.0f);
         g_zoomRestorePending = false;
         StartZoomTransition(g_zoom, 15.0f, 1000.0);
         AdvanceZoomTransition(1000.5);
@@ -1677,7 +1335,7 @@ namespace
             "sub-millisecond samples advance instead of sharing a coarse clock tick");
         AdvanceZoomTransition(1090.0);
         Check(std::abs(LogFovProjection(fixture.Value()) -
-            (LogFovProjection(70.0f) + LogFovProjection(15.0f)) * 0.5) < 0.000001,
+            (0.25 * LogFovProjection(70.0f) + 0.75 * LogFovProjection(15.0f))) < 0.000001,
             "delayed worker updates preserve elapsed-time easing");
         AdvanceZoomTransition(1180.0);
         Check(fixture.Value() == 15.0f && !g_zoom.transitionActive,
@@ -1686,7 +1344,7 @@ namespace
         fixture.Value(15.0f);
         g_zoom.displayedValue = 15.0f;
         StartZoomTransition(g_zoom, 15.0005f, 2000.0);
-        AdvanceZoomTransition(2180.0);
+        AdvanceZoomTransition(2001.0 + g_zoom.transitionDurationMs);
         Check(fixture.Value() == g_zoom.displayedValue && fixture.Value() == 15.0005f,
             "small final steps still commit the exact target used by future CAS writes");
 
@@ -1725,7 +1383,6 @@ namespace
         g_zoom.originalMinimumValue = 30.0f;
         g_zoom.active = true;
         g_zoom.displayedValue = 70.0f;
-        g_zoom.transitionReferenceDistance = ZoomTransitionReferenceDistance(70.0f, 30.0f);
         g_zoomRestorePending = false;
         StartZoomTransition(g_zoom, 30.0f, 2000.0);
         const float expectedTapFov = InterpolateZoomFov(g_zoom, 20.0);
@@ -1766,7 +1423,7 @@ int main()
         TestCameraRotationSmoothing();
         TestCameraTurnFilterLifecycle();
         TestCameraHookRollback();
-        TestDuplicateZoomSensitivityScalingStrength();
+        TestDuplicateZoomSensitivityAtFov1();
         TestMenuBlur();
         TestFpsCounterConfig();
         TestFpsCounterPresentation();
@@ -1775,15 +1432,6 @@ int main()
         TestScreenInput();
         TestZoomTransitionInterpolation();
         TestZoomMouseSensitivityInterpolation();
-        TestZoomSensitivityRestoration();
-        TestSensitivityScanBatchBoundaries();
-        TestPreparedZoomSensitivityBinding();
-        TestPreparedZoomSensitivityRetry();
-        TestZoomSensitivityRestorationAfterFovReplacement();
-        TestZoomSensitivityOwnerReplacementPreserved();
-        TestZoomSensitivityOptionsBindingReplacementStopsUpdates();
-        TestZoomSensitivityInvalidatedDetachedTargetRetiresRestore();
-        TestZoomSensitivityRestorationWhenFovIsUnreadable();
         TestDeferredZoomDiagnostics();
         TestBlockedDiagnosticWriter();
         TestPendingRestoreDiagnostics();
@@ -1807,35 +1455,35 @@ int main()
                 message.wParam = MAKEWPARAM(7, static_cast<WORD>(-WHEEL_DELTA));
                 message.lParam = MAKELPARAM(100, 200);
                 Check(!FilterZoomWheelMessage(message, false) && message.message == type &&
-                    message.lParam == MAKELPARAM(100, 200) && g_pendingZoomWheel == 0,
+                    message.lParam == MAKELPARAM(100, 200) && g_pendingZoomWheel.delta == 0,
                     "inactive Zoom/focus loss preserves wheel input");
                 Check(FilterZoomWheelMessage(message, true) && message.message == WM_NULL &&
-                    message.wParam == 0 && message.lParam == 0 && g_pendingZoomWheel == -WHEEL_DELTA,
+                    message.wParam == 0 && message.lParam == 0 && g_pendingZoomWheel.delta == -WHEEL_DELTA,
                     "mouse and pointer wheel messages forward signed delta and suppress gameplay message");
 
                 ClearZoomWheelInput();
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 30);
-                Check(FilterZoomWheelMessage(message, true) && g_pendingZoomWheel == 30,
+                Check(FilterZoomWheelMessage(message, true) && g_pendingZoomWheel.delta == 30,
                     "high resolution wheel retains partial ticks");
                 CaptureRawWheel(30);
-                Check(g_pendingZoomWheel == 30, "message then Raw Input counts the first tick once");
+                Check(g_pendingZoomWheel.delta == 30, "message then Raw Input counts the first tick once");
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 30);
-                Check(FilterZoomWheelMessage(message, true) && g_pendingZoomWheel == 30,
+                Check(FilterZoomWheelMessage(message, true) && g_pendingZoomWheel.delta == 30,
                     "Raw Input remains authoritative for subsequent messages");
                 CaptureRawWheel(-30);
-                Check(g_pendingZoomWheel == 0, "subsequent raw delta retains its sign");
+                Check(g_pendingZoomWheel.delta == 0, "subsequent raw delta retains its sign");
 
                 InterlockedExchange(&g_rawWheelInputActive, 0);
                 ClearZoomWheelInput();
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 0);
-                Check(!FilterZoomWheelMessage(message, true) && message.message == type && g_pendingZoomWheel == 0,
+                Check(!FilterZoomWheelMessage(message, true) && message.message == type && g_pendingZoomWheel.delta == 0,
                     "zero wheel delta is left untouched");
                 message.message = WM_MOUSEMOVE;
                 message.wParam = MAKEWPARAM(7, WHEEL_DELTA);
-                Check(!FilterZoomWheelMessage(message, true) && message.message == WM_MOUSEMOVE && g_pendingZoomWheel == 0,
+                Check(!FilterZoomWheelMessage(message, true) && message.message == WM_MOUSEMOVE && g_pendingZoomWheel.delta == 0,
                     "cursor motion is never captured by wheel filter");
             }
         }
@@ -1902,6 +1550,10 @@ int main()
             DWORD previous = 0;
             VirtualProtect(fixture.memory, 4096, PAGE_NOACCESS, &previous);
             Check(!ReadVerifiedTarget(fixture.target.options, verified, values), "inaccessible object refused");
+            g_zoom = {fixture.target, 70, true};
+            g_zoom.displayedValue = 70;
+            Check(RestoreZoom() == FovRestoreResult::Failed && g_zoom.active && g_zoomRestorePending,
+                "an unreadable FOV keeps restoration pending");
             VirtualProtect(fixture.memory, 4096, previous, &previous);
             g_zoom = {};
             g_zoomRestorePending = false;

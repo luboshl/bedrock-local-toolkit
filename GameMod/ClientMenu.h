@@ -12,8 +12,8 @@ namespace clientmenu
     enum class Page { Home, General, Zoom, Nametag, Fps };
     enum Control {
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,
-        ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition, MenuSensitivity,
-        MenuScaling, MenuSmoothing, MenuSmoothingStrength, MenuNametagHud, MenuFpsSize,
+        ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition, MenuZoomOutDuration,
+        MenuSensitivity25, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuNametagHud, MenuFpsSize,
         OpenKey, CloseKeys, BlurStrength
     };
 
@@ -21,7 +21,7 @@ namespace clientmenu
     {
         static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition,
-            MenuSensitivity, MenuScaling, MenuSmoothing, MenuSmoothingStrength};
+            MenuZoomOutDuration, MenuSensitivity25, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength};
         static const std::vector<Control> nametag{Avatar, MenuNametagHud};
         static const std::vector<Control> fps{Avatar, MenuFpsSize};
         static const std::vector<Control> general{Avatar, OpenKey, CloseKeys, BlurStrength};
@@ -86,7 +86,7 @@ namespace clientmenu
         static constexpr const wchar_t* labels[] = {
             L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV", L"Animation time (1-10000ms)",
-            L"Sensitivity (%)", L"Sensitivity scaling strength", L"Camera smoothing", L"Camera smoothing strength",
+            L"Zoom-out at FOV 1 (ms)", L"Sensitivity at FOV 25 (%)", L"Sensitivity at FOV 1 (%)", L"Camera smoothing", L"Camera smoothing strength",
             L"Show when HUD hidden", L"Font size (px)", L"Open key", L"Close keys", L"Background Blur Strength"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);

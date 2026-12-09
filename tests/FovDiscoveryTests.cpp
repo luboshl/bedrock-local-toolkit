@@ -642,11 +642,25 @@ namespace
             Check(GetTickCount64() < deadline, "counter thread reloads enabled without restarting");
             Sleep(1);
         }
-        counter.Publish(gameWindow, true, true);
+        counter.Publish(gameWindow, false, true);
         while (sampleReports.load() == 0)
         {
-            Check(GetTickCount64() < deadline, "verified frame source produces a sample");
+            Check(GetTickCount64() < deadline, "verified source samples even while presentation is hidden");
+            counter.NoteFrame();
             Sleep(16);
+        }
+        Check(!IsWindowVisible(counter.Window()), "sampling does not show a suppressed counter");
+        counter.Publish(nullptr, true, true);
+        while (counter.Window() != nullptr)
+        {
+            Check(GetTickCount64() < deadline, "losing the target releases its overlay");
+            Sleep(1);
+        }
+        counter.Publish(foregroundWindow, true, true);
+        while (counter.Window() == nullptr || !counter.Enabled())
+        {
+            Check(GetTickCount64() < deadline, "replacement game window gets a new overlay without restarting");
+            Sleep(1);
         }
         counter.BeginShutdown();
         while (!counter.FinishShutdown())

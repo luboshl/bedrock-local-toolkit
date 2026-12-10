@@ -17,7 +17,7 @@ namespace fpscounter
     using StatusLogger = void(*)(const char*);
     constexpr wchar_t kWindowClass[] = L"BedrockToolkit.FpsCounter";
     constexpr BYTE kBackgroundAlpha = 166; // 65% opacity, rounded to an 8-bit alpha.
-    constexpr int kDefaultFontSize = 28;
+    constexpr int kDefaultFontSize = 32;
     constexpr int kMinimumFontSize = 12;
     constexpr int kMaximumFontSize = 48;
 
@@ -55,7 +55,7 @@ namespace fpscounter
     inline int LoadProfileFontSize(const std::wstring& path)
     {
         wchar_t value[16]{};
-        const DWORD length = GetPrivateProfileStringW(L"fps_counter", L"font_size", L"28",
+        const DWORD length = GetPrivateProfileStringW(L"fps_counter", L"font_size", L"",
             value, static_cast<DWORD>(std::size(value)), path.c_str());
         if (length == 0 || length >= std::size(value) - 1) return kDefaultFontSize;
         return ParseFontSize(value);
@@ -124,6 +124,10 @@ namespace fpscounter
     class Counter
     {
     public:
+        explicit Counter(decltype(&GetForegroundWindow) foregroundWindow = GetForegroundWindow,
+            decltype(&toolkitfont::Create) createFont = toolkitfont::Create)
+            : foregroundWindow_(foregroundWindow), createFont_(createFont) {}
+
         bool Start(HMODULE module, const std::wstring& configPath, StatusLogger logger = nullptr)
         {
             module_ = module;
@@ -146,10 +150,11 @@ namespace fpscounter
             frames_.fetch_add(1, std::memory_order_relaxed);
         }
 
-        void Publish(HWND gameWindow, bool gameplayActive, bool frameSourceReady)
+        void Publish(HWND gameWindow, bool showCounter, bool frameSourceReady)
         {
             gameWindow_.store(gameWindow);
-            gameplayActive_.store(gameplayActive && frameSourceReady);
+            presentation_.store(!frameSourceReady ? Presentation::Unavailable :
+                showCounter ? Presentation::Visible : Presentation::Hidden);
         }
 
         void BeginShutdown()
@@ -170,6 +175,8 @@ namespace fpscounter
         }
 
     private:
+        enum class Presentation { Unavailable, Hidden, Visible };
+
         void ReportStatus(const char* event)
         {
             if (logger_ != nullptr) logger_(event);
@@ -186,7 +193,8 @@ namespace fpscounter
         bool Draw(HWND window, HDC dc, HFONT font, const RECT& client, int value)
         {
             wchar_t text[16]{};
-            swprintf_s(text, L"FPS: %d", value);
+            if (value < 0) wcscpy_s(text, L"FPS: --");
+            else swprintf_s(text, L"FPS: %d", value);
             HGDIOBJ oldFont = SelectObject(dc, font);
             SIZE extent{};
             if (!GetTextExtentPoint32W(dc, text, lstrlenW(text), &extent))
@@ -244,12 +252,15 @@ namespace fpscounter
 
         void Run()
         {
-            HWND initialGameWindow = nullptr;
-            while ((initialGameWindow = gameWindow_.load()) == nullptr || !IsWindow(initialGameWindow))
+            do
             {
-                if (WaitForSingleObject(stop_, 16) != WAIT_TIMEOUT) return;
-            }
+                const HWND game = gameWindow_.load();
+                if (IsWindow(game)) RunOverlay(game);
+            } while (WaitForSingleObject(stop_, 100) == WAIT_TIMEOUT);
+        }
 
+        void RunOverlay(HWND initialGameWindow)
+        {
             // The counter has its own thread, so it does not inherit the game
             // window's thread DPI context. Use the target window's context
             // before creating the popup and converting client coordinates to
@@ -305,8 +316,9 @@ namespace fpscounter
             bool fontWasAvailable = false;
             bool sampleStatusReported = false;
             bool drawFailureReported = false;
-            while (window != nullptr && dc != nullptr && WaitForSingleObject(stop_, 16) == WAIT_TIMEOUT)
+            while (dc != nullptr && WaitForSingleObject(stop_, 16) == WAIT_TIMEOUT)
             {
+                if (gameWindow_.load() != initialGameWindow || !IsWindow(initialGameWindow)) break;
                 MSG message{};
                 while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
                 {
@@ -325,12 +337,12 @@ namespace fpscounter
                         font = nullptr;
                         fontSize = nextFontSize;
                         fontConfigurationRead = true;
-                        lastValue = -1;
+                        lastClient = {};
                     }
                     if (enabled_.load() && font == nullptr)
                     {
                         if (fontPath_.empty()) toolkitfont::LoadGameFont(fontPath_);
-                        font = toolkitfont::Create(dc, fontSize);
+                        font = createFont_(dc, fontSize);
                     }
                     const bool fontAvailable = font != nullptr;
                     if (!fontStatusKnown || fontAvailable != fontWasAvailable)
@@ -341,13 +353,12 @@ namespace fpscounter
                     }
                     lastConfigRead = now;
                 }
-                const HWND game = gameWindow_.load();
-                const bool gameplayActive = gameplayActive_.load() && enabled_.load();
+                const HWND game = initialGameWindow;
+                const Presentation presentation = presentation_.load();
                 const uint64_t frameCount = frames_.load(std::memory_order_relaxed);
-                if (!gameplayActive)
+                if (presentation == Presentation::Unavailable || !enabled_.load())
                 {
-                    previousFrameCount = frameCount;
-                    lastFrameSample = now;
+                    lastFrameSample = 0;
                     value = -1;
                 }
                 else if (lastFrameSample == 0)
@@ -366,11 +377,11 @@ namespace fpscounter
                     previousFrameCount = frameCount;
                     lastFrameSample = now;
                 }
-                const HWND foreground = GetForegroundWindow();
+                const HWND foreground = foregroundWindow_();
                 RECT client{};
                 POINT origin{};
-                const bool visible = gameplayActive && font != nullptr && value >= 0 &&
-                    game != nullptr && IsWindowVisible(game) && !IsIconic(game) &&
+                const bool visible = presentation == Presentation::Visible && enabled_.load() && font != nullptr &&
+                    IsWindowVisible(game) && !IsIconic(game) &&
                     IsGameForegroundWindow(foreground, game) &&
                     GetClientRect(game, &client) &&
                     ClientToScreen(game, &origin);
@@ -387,7 +398,7 @@ namespace fpscounter
                                 drawFailureReported = true;
                             }
                             ShowWindow(window, SW_HIDE);
-                            lastValue = -1;
+                            lastClient = {};
                             continue;
                         }
                         lastValue = value;
@@ -405,10 +416,13 @@ namespace fpscounter
             if (font != nullptr) DeleteObject(font);
             if (dc != nullptr) DeleteDC(dc);
             if (!fontPath_.empty()) RemoveFontResourceExW(fontPath_.c_str(), FR_PRIVATE, nullptr);
+            fontPath_.clear();
             UnregisterClassW(kWindowClass, module_);
             SetThreadDpiAwarenessContext(previousDpiContext);
         }
 
+        const decltype(&GetForegroundWindow) foregroundWindow_;
+        const decltype(&toolkitfont::Create) createFont_;
         HMODULE module_ = nullptr;
         HANDLE stop_ = nullptr;
         HANDLE thread_ = nullptr;
@@ -416,7 +430,7 @@ namespace fpscounter
         std::wstring fontPath_;
         StatusLogger logger_ = nullptr;
         std::atomic<bool> enabled_{false};
-        std::atomic<bool> gameplayActive_{false};
+        std::atomic<Presentation> presentation_{Presentation::Unavailable};
         std::atomic<HWND> gameWindow_{nullptr};
         std::atomic<HWND> window_{nullptr};
         std::atomic<uint64_t> frames_{0};

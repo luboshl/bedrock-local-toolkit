@@ -7,6 +7,7 @@ try
     var path = Path.Combine(directory.FullName, "bedrock-toolkit.ini");
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
+    Check(Find(defaults.FpsFields, "font_size").Value == "32", "missing FPS font size defaults to 32 pixels");
     Check(Find(defaults.ZoomFields, "TransitionDurationMs").Value == "75" &&
           Find(defaults.ZoomFields, "ZoomOutDurationAtFov1Ms").Value == "500" &&
           Find(defaults.ZoomFields, "SensitivityAtFov25").Value == "25" &&
@@ -39,7 +40,7 @@ try
     Check(Find(settings.ZoomFields, "FirstPersonFov").Value == "22" &&
           Find(settings.ZoomFields, "ThirdPersonFov").Value == "19", "legacy FOV applies only to missing values");
     Check(!settings.AllowUnsupportedVersion && Find(settings.FpsFields, "enabled").Checked == false &&
-          Find(settings.FpsFields, "font_size").Value == "28", "invalid optional values use their effective fallbacks");
+          Find(settings.FpsFields, "font_size").Value == "32", "invalid optional values use their effective fallbacks");
 
     var zoomKey = Find(settings.ShortcutsFields, "Zoom");
     var nametagKey = Find(settings.ShortcutsFields, "Nametag");

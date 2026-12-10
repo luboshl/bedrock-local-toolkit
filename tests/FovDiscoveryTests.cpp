@@ -525,8 +525,8 @@ namespace
     {
         TemporaryToolkitConfig config;
         Check(fpscounter::LoadSettings(config.Path()).enabled, "FPS counter is enabled by default");
-        Check(fpscounter::LoadSettings(config.Path()).fontSize == fpscounter::kDefaultFontSize,
-            "FPS font size has a readable default");
+        Check(fpscounter::LoadSettings(config.Path()).fontSize == 32,
+            "missing FPS font size defaults to 32 pixels");
         config.Set(L"FPS_COUNTER", L"ENABLED", L" false ");
         Check(!fpscounter::LoadSettings(config.Path()).enabled, "FPS counter accepts case and surrounding whitespace");
         config.Set(L"fps_counter", L"enabled", L"true");
@@ -579,14 +579,17 @@ namespace
         Check((pixel >> 24) >= (pixel & 0xFF), "text edge pixels use premultiplied alpha");
     }
 
-    void TestFpsCounterShutdown()
+    void TestFpsCounterOverlayLifecycle()
     {
         TemporaryToolkitConfig config;
-        HWND gameWindow = CreateWindowExW(0, L"STATIC", L"FPS counter test game", WS_OVERLAPPED,
-            0, 0, 640, 480, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        constexpr DWORD style = WS_POPUP | WS_VISIBLE;
+        constexpr DWORD exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        HWND gameWindow = CreateWindowExW(exStyle, L"STATIC", L"FPS counter test game", style,
+            32, 32, 320, 120, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         Check(gameWindow != nullptr, "counter test creates a target window for its DPI context");
-        HWND foregroundWindow = CreateWindowExW(0, L"STATIC", L"FPS counter test foreground",
-            WS_OVERLAPPED, 0, 0, 320, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        static HWND foregroundWindow;
+        foregroundWindow = CreateWindowExW(exStyle, L"STATIC", L"FPS counter test foreground",
+            style, 384, 32, 320, 120, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         Check(foregroundWindow != nullptr, "counter test creates a separate foreground window");
         struct WindowScope
         {
@@ -600,7 +603,11 @@ namespace
             "counter hides when no foreground window exists");
         struct CounterScope
         {
-            fpscounter::Counter counter;
+            // CI can draw a layered window without Minecraft fonts or owning desktop focus.
+            fpscounter::Counter counter{[] { return foregroundWindow; }, [](HDC, int size) {
+                return CreateFontW(-size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, nullptr);
+            }};
             ~CounterScope()
             {
                 counter.BeginShutdown();
@@ -608,6 +615,15 @@ namespace
             }
         } scope;
         auto& counter = scope.counter;
+        const auto waitFor = [](auto condition, const char* message)
+        {
+            const auto deadline = GetTickCount64() + 5'000;
+            while (!condition())
+            {
+                Check(GetTickCount64() < deadline, message);
+                Sleep(1);
+            }
+        };
         static std::atomic<unsigned int> sampleReports{0};
         sampleReports.store(0);
         Check(counter.Start(GetModuleHandleW(nullptr), config.Path(), [](const char* event)
@@ -615,45 +631,39 @@ namespace
             if (std::strcmp(event, "fps-sample-ready") == 0) sampleReports.fetch_add(1);
         }), "counter thread starts");
         counter.Publish(gameWindow, true, false);
-        const ULONGLONG deadline = GetTickCount64() + 10'000;
-        while (counter.Window() == nullptr)
-        {
-            Check(GetTickCount64() < deadline, "counter creates its independent overlay");
-            Sleep(1);
-        }
-        while (!counter.Enabled())
-        {
-            Check(GetTickCount64() < deadline, "counter thread loads its enabled-by-default setting");
-            Sleep(1);
-        }
+        waitFor([&] { return counter.Window() != nullptr; }, "counter creates its independent overlay");
+        waitFor([&] { return counter.Enabled(); }, "counter thread loads its enabled-by-default setting");
         const ULONGLONG noSourceDeadline = GetTickCount64() + 1'100;
         while (GetTickCount64() < noSourceDeadline) Sleep(16);
         Check(!IsWindowVisible(counter.Window()) && counter.Enabled() && sampleReports.load() == 0,
             "active gameplay without a verified frame source stays hidden and never reports an FPS sample");
         config.Set(L"fps_counter", L"enabled", L"false");
-        while (counter.Enabled())
-        {
-            Check(GetTickCount64() < deadline, "counter thread reloads disabled without restarting");
-            Sleep(1);
-        }
+        waitFor([&] { return !counter.Enabled(); }, "counter thread reloads disabled without restarting");
         config.Set(L"fps_counter", L"enabled", L"true");
-        while (!counter.Enabled())
-        {
-            Check(GetTickCount64() < deadline, "counter thread reloads enabled without restarting");
-            Sleep(1);
-        }
+        waitFor([&] { return counter.Enabled(); }, "counter thread reloads enabled without restarting");
         counter.Publish(gameWindow, true, true);
-        while (sampleReports.load() == 0)
-        {
-            Check(GetTickCount64() < deadline, "verified frame source produces a sample");
-            Sleep(16);
-        }
+        waitFor([&] { return IsWindowVisible(counter.Window()); }, "verified source shows the FPS panel");
+        const HWND firstPanel = counter.Window();
+        counter.Publish(gameWindow, false, true);
+        waitFor([&] { return !IsWindowVisible(firstPanel); }, "suppression hides the visible FPS panel");
+        Check(counter.Window() == firstPanel && IsWindow(firstPanel), "suppression keeps the overlay alive");
+        counter.Publish(nullptr, true, true);
+        waitFor([&] { return counter.Window() == nullptr; }, "losing the target releases its overlay");
+        const auto previousReports = sampleReports.load();
+        counter.Publish(foregroundWindow, false, true);
+        waitFor([&] {
+            Check(!IsWindowVisible(counter.Window()), "replacement panel stays hidden while sampling");
+            counter.NoteFrame();
+            return sampleReports.load() > previousReports;
+        }, "suppressed replacement panel completes a new sample");
+        counter.Publish(foregroundWindow, true, true);
+        waitFor([&] { return IsWindowVisible(counter.Window()); }, "replacement target shows the FPS panel");
+        RECT panel{}, target{};
+        Check(GetWindowRect(counter.Window(), &panel) && GetWindowRect(foregroundWindow, &target) &&
+            panel.left == target.left + 8 && panel.bottom == target.bottom - 8,
+            "replacement panel is anchored inside the new target");
         counter.BeginShutdown();
-        while (!counter.FinishShutdown())
-        {
-            Check(GetTickCount64() < deadline, "counter drains before module unload");
-            Sleep(1);
-        }
+        waitFor([&] { return counter.FinishShutdown(); }, "counter drains before module unload");
         Check(counter.Window() == nullptr, "counter destroys its window before shutdown completes");
     }
 
@@ -1427,7 +1437,7 @@ int main()
         TestMenuBlur();
         TestFpsCounterConfig();
         TestFpsCounterPresentation();
-        TestFpsCounterShutdown();
+        TestFpsCounterOverlayLifecycle();
         TestFpsHookSafety();
         TestScreenInput();
         TestZoomTransitionInterpolation();

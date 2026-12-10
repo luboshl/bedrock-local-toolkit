@@ -74,10 +74,10 @@ The FPS counter is enabled by default. In `bedrock-toolkit.ini` **next to the la
 ```ini
 [fps_counter]
 enabled=true
-font_size=28
+font_size=32
 ```
 
-Set `enabled=false` to hide it or adjust `font_size` from 12 to 48. Both settings reload within about half a second without restarting the client or module; missing or invalid font sizes use 28, while invalid enabled values disable the counter. The counter appears during foreground gameplay, including F1-hidden HUD, and hides while Client Menu is open. It counts calls to the supported build's game update function once per second. It uses installed Minecraftia or privately loads Minecraft's own `data\fonts\Mojangles.ttf`; no fonts are bundled or downloaded. If neither font is available, the counter remains hidden.
+Set `enabled=false` to hide it or adjust `font_size` from 12 to 48. Both settings reload within about half a second without restarting the client or module; missing or invalid font sizes use 32, while invalid enabled values disable the counter. The counter appears as soon as the toolkit is ready in the foreground Minecraft window, including on the title screen and with the F1 HUD hidden. It shows `FPS: --` until the first one-second measurement of game updates. Sampling continues while another app has focus or Client Menu is open, so the current reading is available when you return. It uses installed Minecraftia or privately loads Minecraft's own `data\fonts\Mojangles.ttf`; no fonts are bundled or downloaded. If neither font is available, the counter remains hidden.
 
 Version checking is strict by default. To let the launcher attempt to start with a different Minecraft package version, add:
 

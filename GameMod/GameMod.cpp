@@ -3756,13 +3756,14 @@ namespace
         // Diagnostics are optional; failed startup drops logs without falling
         // back to synchronous writes on the keyboard-hook owner.
         g_diagnosticWriter.Start();
+        const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
+            [](const char* event) { LogZoomStatus(event); }) && InstallMinecraftGameUpdateHook();
+        g_fpsCounter.Publish(GetGameWindow(), true, fpsFrameSourceReady);
         toolkitfont::LoadGameFont(g_menuFontPath);
         const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);
         g_menuPainter.Start(configFolder + L"menu-avatar.bmp", g_menuFontPath,
             toolkitfont::GameAssetPath(L"data\\resource_packs\\vanilla\\font\\minecraft-ten.ttf"));
         g_menuConfig = g_zoomConfig;
-        const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
-            [](const char* event) { LogZoomStatus(event); }) && InstallMinecraftGameUpdateHook();
         nametag::Initialize(g_gameModuleBase, g_supportedBuild, g_zoomConfig.showNametagWhenHudHidden);
         LogNametagStatus("initialize");
         alwaysday::Initialize(g_gameModuleBase, g_supportedBuild);
@@ -3934,6 +3935,7 @@ namespace
                 }
             }
             else menuOpenedAt = 0;
+            g_fpsCounter.Publish(gameWindow, !g_menuOpen.load() && !stopWhenRestored, fpsFrameSourceReady);
             const bool active = gameplay && !g_menuOpen.load();
             const ZoomPress press = std::exchange(g_pendingZoomPress, {});
             const auto releasedAt = std::exchange(g_pendingZoomReleaseAt, std::nullopt);
@@ -4206,7 +4208,6 @@ namespace
                 g_nativeMouseHookStates[1].replacementVerified && g_gameInputV2KeyStateTarget != nullptr &&
                 g_zoomKeyboardHook != nullptr && !g_gameInputHooks.empty() &&
                 g_gameInputHooks.front().threadId == GetWindowThreadProcessId(gameWindow, nullptr));
-            g_fpsCounter.Publish(gameWindow, active && !stopWhenRestored, fpsFrameSourceReady);
             if (cameraRotationReady)
             {
                 const HWND eligible = active && !stopWhenRestored && g_zoom.active &&

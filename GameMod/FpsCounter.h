@@ -124,6 +124,10 @@ namespace fpscounter
     class Counter
     {
     public:
+        explicit Counter(decltype(&GetForegroundWindow) foregroundWindow = GetForegroundWindow,
+            decltype(&toolkitfont::Create) createFont = toolkitfont::Create)
+            : foregroundWindow_(foregroundWindow), createFont_(createFont) {}
+
         bool Start(HMODULE module, const std::wstring& configPath, StatusLogger logger = nullptr)
         {
             module_ = module;
@@ -338,7 +342,7 @@ namespace fpscounter
                     if (enabled_.load() && font == nullptr)
                     {
                         if (fontPath_.empty()) toolkitfont::LoadGameFont(fontPath_);
-                        font = toolkitfont::Create(dc, fontSize);
+                        font = createFont_(dc, fontSize);
                     }
                     const bool fontAvailable = font != nullptr;
                     if (!fontStatusKnown || fontAvailable != fontWasAvailable)
@@ -373,7 +377,7 @@ namespace fpscounter
                     previousFrameCount = frameCount;
                     lastFrameSample = now;
                 }
-                const HWND foreground = GetForegroundWindow();
+                const HWND foreground = foregroundWindow_();
                 RECT client{};
                 POINT origin{};
                 const bool visible = presentation == Presentation::Visible && enabled_.load() && font != nullptr &&
@@ -417,6 +421,8 @@ namespace fpscounter
             SetThreadDpiAwarenessContext(previousDpiContext);
         }
 
+        const decltype(&GetForegroundWindow) foregroundWindow_;
+        const decltype(&toolkitfont::Create) createFont_;
         HMODULE module_ = nullptr;
         HANDLE stop_ = nullptr;
         HANDLE thread_ = nullptr;

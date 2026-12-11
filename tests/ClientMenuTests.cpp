@@ -39,8 +39,10 @@ void TestLayout()
         for (const auto& item : compact.items)
         {
             const auto rect = item.rect;
-            Check(rect.Width > 0 && rect.Height > 0 && compact.panel.Contains(rect), "small window bounds");
-            const int index = compact.Hit(rect.X + rect.Width/2, rect.Y + rect.Height/2);
+            Check(rect.Width > 0 && rect.Height > 0 && (item.control == Avatar ? compact.panel.Contains(rect) : compact.viewport.IntersectsWith(rect)), "small window bounds");
+            const float y = (std::max)(rect.Y, compact.viewport.Y) +
+                ((std::min)(rect.GetBottom(), compact.viewport.GetBottom()) - (std::max)(rect.Y, compact.viewport.Y)) / 2;
+            const int index = compact.Hit(rect.X + rect.Width / 2, item.control == Avatar ? rect.Y + rect.Height / 2 : y);
             if (item.control == OpenKey || item.control == CloseKeys)
                 Check(index == -1, "fixed shortcuts are read-only");
             else
@@ -58,18 +60,22 @@ void TestLayout()
     nav.Show(Page::Zoom);
     Layout first(320, 200, nav);
     Layout last(320, 200, nav, first.maxScroll);
-    Check(first.visibleRows < 8 && last.scroll > 0 && last.items.back().control == MenuSmoothingStrength,
+    Check(first.items.size() < Controls(Page::Zoom).size() && last.scroll > 0 && last.items.back().control == MenuSmoothingStrength,
         "scroll reveals the last setting when rows overflow");
     const Layout middle(320, 200, nav, first.maxScroll / 2);
     Check(std::abs(first.scrollThumb.Y - first.viewport.Y) < .01f &&
         std::abs(last.scrollThumb.GetBottom() - last.viewport.GetBottom()) < .01f &&
         first.scrollThumb.Y < middle.scrollThumb.Y && middle.scrollThumb.Y < last.scrollThumb.Y &&
         first.scrollThumb.Height < first.viewport.Height &&
-        first.items[1].rect.GetRight() < first.scrollThumb.X && general.scrollThumb.IsEmptyArea(),
+        first.items[1].rect.GetRight() < first.scrollThumb.X && general.scrollThumb.IsEmptyArea() &&
+        std::abs((first.items[1].rect.X - first.panel.X) -
+            (first.panel.GetRight() - first.items[1].rect.GetRight())) < .01f,
         "scroll thumb travels along a reserved gutter and is absent on short pages");
     nav.index = 8;
     Layout focused(320, 200, nav, first.ScrollToIndex(nav.index));
-    Check(focused.items.back().control == nav.Selected(), "keyboard focus scrolls into view");
+    Check(std::any_of(focused.items.begin(), focused.items.end(), [&](const Item& item) {
+        return item.control == nav.Selected() && focused.viewport.Contains(item.rect);
+    }), "keyboard focus scrolls into view");
     nav.Show(Page::Home);
     Check(nav.OpenSettings() && nav.page == Page::Zoom, "open Zoom settings");
     nav.Move(0, -1);

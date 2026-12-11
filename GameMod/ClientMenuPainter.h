@@ -42,7 +42,7 @@ namespace clientmenu
             const float diameter = (std::min)(h / 4, w / 5);
             items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + gap, diameter, diameter), 0});
             fontSize = (std::max)(9.f, (std::min)(w / 40, h / 24));
-            const float inset = (std::max)(gap * 2, fontSize * 1.5f);
+            const float inset = (std::max)(gap * 2, fontSize * 1.1f);
             const float left = panel.X + inset;
             float top = panel.Y + diameter + gap * 3;
             const float inner = w - inset * 2;
@@ -86,7 +86,7 @@ namespace clientmenu
                 const float thumbWidth = (std::max)(2.f, gap * .4f);
                 const float thumbHeight = viewport.Height * viewport.Height / contentHeight;
                 const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * offset / overflow;
-                scrollThumb = RectF(viewport.GetRight() - thumbWidth, thumbTop, thumbWidth, thumbHeight);
+                scrollThumb = RectF(viewport.GetRight() + (inset - thumbWidth) / 2, thumbTop, thumbWidth, thumbHeight);
             }
             const float cellWidth = (inner - gap * (columns - 1)) / columns;
             for (int i = 0; i < count; ++i)
@@ -280,7 +280,7 @@ namespace clientmenu
                 if (item.control == BlurStrength)
                 {
                     auto label = rect;
-                    label.X += layout.fontSize * .38f;
+                    label.X += layout.fontSize * .85f;
                     label.Width *= .51f;
                     text(Label(BlurStrength), label, layout.fontSize, StringAlignmentNear, cyan);
                     const auto track = Layout::BlurTrack(rect);

@@ -187,10 +187,11 @@ namespace
 
     float ZoomCameraScale(const FovZoomState& zoom, const ZoomConfig& config)
     {
+        const double wideFraction = std::clamp((zoom.displayedValue - 25.0) / 75.0, 0.0, 1.0);
+        const double wideSensitivity = config.sensitivityAtFov100.value_or(config.sensitivityAtFov25);
         const double percent = zoom.displayedValue <= 25
             ? InterpolateZoomSetting(zoom.displayedValue, config.sensitivityAtFov25, config.sensitivityAtFov1)
-            : std::lerp(config.sensitivityAtFov25, config.sensitivityAtFov100.value_or(config.sensitivityAtFov25),
-                std::clamp((zoom.displayedValue - 25.0f) / 75.0f, 0.0f, 1.0f));
+            : config.sensitivityAtFov25 + (wideSensitivity - config.sensitivityAtFov25) * wideFraction;
         const double scale = percent / 100.0;
         if (!zoom.restoring) return static_cast<float>(scale);
         const double projectionRange = zoom.transitionTargetProjection - zoom.transitionStartProjection;
@@ -3960,7 +3961,8 @@ namespace
         {
             const float t = static_cast<float>(std::clamp((now - g_menuScrollStartedAt) / 150.0, 0.0, 1.0));
             const float remaining = 1 - t;
-            g_menuScroll = std::lerp(g_menuScrollFrom, g_menuScrollTarget, 1 - remaining * remaining * remaining);
+            g_menuScroll = g_menuScrollTarget + (g_menuScrollFrom - g_menuScrollTarget) *
+                remaining * remaining * remaining;
             g_menuScrollPaintedAt = now;
             g_menuDirty = true;
         }

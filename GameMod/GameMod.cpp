@@ -3442,7 +3442,12 @@ namespace
         for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
             {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
             {g_zoomConfig.alwaysDayKey, next.alwaysDayKey}, {g_zoomConfig.fullBrightKey, next.fullBrightKey}})
-            if (oldKey != newKey) ObserveShortcut(newKey, (GetAsyncKeyState(newKey) & 0x8000) != 0, false);
+        {
+            if (oldKey == newKey) continue;
+            const bool held = (newKey == next.zoomKey && g_menuKeysDown[newKey]) ||
+                (GetAsyncKeyState(newKey) & 0x8000) != 0;
+            ObserveShortcut(newKey, held, false);
+        }
 
         float target = 0;
         bool retarget = false;
@@ -3461,7 +3466,9 @@ namespace
             g_pendingZoomPress = {};
             g_pendingZoomReleaseAt.reset();
             ClearZoomWheelInput();
-            InterlockedExchange(&g_zoomKeyDown, 0);
+            // Seed the hook's held state from the same observation as the
+            // release latch, so the worker keeps that latch until key-up.
+            InterlockedExchange(&g_zoomKeyDown, ShortcutNeedsRelease(next.zoomKey));
             InterlockedExchange(&g_zoomReleasePassPending, 0);
             g_liveZoomKey.store(next.zoomKey);
             BeginZoomRestoreTransition();

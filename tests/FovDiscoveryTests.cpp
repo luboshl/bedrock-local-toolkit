@@ -283,6 +283,38 @@ namespace
         g_toolkitConfigPath = previousPath;
     }
 
+    void TestLiveZoomRebindWhileHeld()
+    {
+        const auto previousConfig = g_zoomConfig;
+        auto next = previousConfig;
+        next.zoomKey = 'X';
+        KBDLLHOOKSTRUCT keyboard{};
+        keyboard.vkCode = static_cast<DWORD>(next.zoomKey);
+
+        ZoomKeyboardHookProc(HC_ACTION, WM_KEYDOWN, reinterpret_cast<LPARAM>(&keyboard));
+        ApplyLiveZoomConfig(next);
+        ObserveShortcut(next.zoomKey, IsZoomKeyDown(), true);
+        Check(IsZoomKeyDown() && ShortcutNeedsRelease(next.zoomKey),
+            "worker sampling preserves the new held shortcut's release latch");
+        ZoomKeyboardHookProc(HC_ACTION, WM_KEYDOWN, reinterpret_cast<LPARAM>(&keyboard));
+        RAWINPUT raw{};
+        raw.header.dwType = RIM_TYPEKEYBOARD;
+        raw.data.keyboard.VKey = static_cast<USHORT>(next.zoomKey);
+        FilterRawInputZoomKey(raw, true);
+        Check(raw.data.keyboard.VKey == next.zoomKey && !ShouldHideZoomKeyFromGame(true),
+            "the new Zoom shortcut passes auto-repeat through while held");
+
+        ZoomKeyboardHookProc(HC_ACTION, WM_KEYUP, reinterpret_cast<LPARAM>(&keyboard));
+        raw.data.keyboard.Flags = RI_KEY_BREAK;
+        FilterRawInputZoomKey(raw, true);
+        Check(raw.data.keyboard.VKey == next.zoomKey && !IsZoomKeyDown() && !ShortcutNeedsRelease(next.zoomKey),
+            "key-up passes through to the game and clears the release latch");
+        raw.data.keyboard.Flags = 0;
+        FilterRawInputZoomKey(raw, true);
+        Check(raw.data.keyboard.VKey == 0, "the next fresh press is captured for Zoom");
+        ApplyLiveZoomConfig(previousConfig);
+    }
+
     void TestToolkitConfig()
     {
         BuildIdentity supportedIdentity{fov::kPackage, true, true, IMAGE_FILE_MACHINE_AMD64,
@@ -1458,6 +1490,7 @@ int main()
         TestMenuIniEdit();
         TestMenuEditor();
         TestMenuKeyboardInput();
+        TestLiveZoomRebindWhileHeld();
         TestCameraRotationSmoothing();
         TestCameraTurnFilterLifecycle();
         TestCameraHookRollback();

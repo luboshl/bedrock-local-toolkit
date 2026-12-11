@@ -1242,16 +1242,17 @@ namespace
             "wheel step schedules a new transition");
         Check(g_zoom.displayedValue == 50.0f && fixture.Value() == 50.0f,
             "wheel step leaves the displayed FOV unchanged immediately");
-        Check(g_zoom.transitionTargetValue == 40.0f && g_zoom.transitionActive &&
+        const float target = 45.0f - 5.0f / 1.5f;
+        Check(g_zoom.transitionTargetValue == target && g_zoom.transitionActive &&
             g_zoom.transitionStartValue == 50.0f,
             "wheel step retargets the active transition from the displayed FOV");
 
         AdvanceZoomTransition(1075.0);
-        Check(fixture.Value() > 40.0f && fixture.Value() < 50.0f,
+        Check(fixture.Value() > target && fixture.Value() < 50.0f,
             "retargeted transition advances toward its new target");
 
         AdvanceZoomTransition(1125.0);
-        Check(fixture.Value() == 40.0f && g_zoom.currentZoomValue == 40.0f &&
+        Check(fixture.Value() == target && g_zoom.currentZoomValue == target &&
             !g_zoom.transitionActive,
             "retargeted transition reaches and records its new target");
         g_zoom = {};
@@ -1282,7 +1283,7 @@ namespace
         g_zoom.displayedValue = 6.0f;
         g_zoom.currentZoomValue = 6.0f;
         g_zoomConfig.transitionDurationMs = 125;
-        Check(ScheduleZoomWheelTransition(g_zoom, 1, 1000.0) && g_zoom.transitionDurationMs == 125,
+        Check(ScheduleZoomWheelTransition(g_zoom, 2, 1000.0) && g_zoom.transitionDurationMs == 125,
             "scrolling inward uses regular timing even at deep zoom");
         AdvanceZoomTransition(1001.0 + g_zoom.transitionDurationMs);
         Check(fixture.Value() == 1.0f && !g_zoom.transitionActive, "deep wheel easing reaches the requested FOV");
@@ -1302,12 +1303,12 @@ namespace
         reversing.displayedValue = 13;
         reversing.currentZoomValue = 1;
         StartZoomTransition(reversing, reversing.currentZoomValue, 1900);
-        Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue == 6 &&
+        Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue == 1 + kZoomWheelStep &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 312.5 && !reversing.restoring,
             "an outward notch uses deep timing even when its new target is below the displayed FOV");
         reversing.currentZoomValue = 25;
         StartZoomTransition(reversing, reversing.currentZoomValue, 2000, ZoomTransition::WheelOut);
-        Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue == 20 &&
+        Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue == 25 - kZoomWheelStep &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 125 && !reversing.restoring,
             "an inward notch uses regular timing even when its new target is above the displayed FOV");
         BeginZoomRestoreTransition();

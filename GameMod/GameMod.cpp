@@ -53,7 +53,7 @@ namespace
     constexpr float kDefaultThirdPersonZoomFov = 29.0f;
     constexpr float kZoomMinimumFov = 1.0f;
     constexpr float kZoomMaximumFov = 120.0f;
-    constexpr float kZoomWheelStep = 5.0f;
+    constexpr float kZoomWheelStep = 5.0f / 1.5f;
     constexpr ULONGLONG kDefaultZoomTransitionDurationMs = 75;
     constexpr double kFovHalfAngleRadians = 0.0087266462599716478846;
 

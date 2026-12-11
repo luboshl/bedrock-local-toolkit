@@ -1348,7 +1348,7 @@ namespace
         g_zoom.displayedValue = 6.0f;
         g_zoom.currentZoomValue = 6.0f;
         g_zoomConfig.transitionDurationMs = 125;
-        Check(ScheduleZoomWheelTransition(g_zoom, 2, 1000.0) && g_zoom.transitionDurationMs == 125,
+        Check(ScheduleZoomWheelTransition(g_zoom, 100, 1000.0) && g_zoom.transitionDurationMs == 125,
             "scrolling inward uses regular timing even at deep zoom");
         AdvanceZoomTransition(1001.0 + g_zoom.transitionDurationMs);
         Check(fixture.Value() == kZoomMinimumFov && !g_zoom.transitionActive,
@@ -1369,14 +1369,14 @@ namespace
         reversing.displayedValue = 13;
         reversing.currentZoomValue = 1;
         StartZoomTransition(reversing, reversing.currentZoomValue, 1900);
-        Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue == 1 + kZoomWheelStep &&
+        Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue > 13 &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 312.5 && !reversing.restoring,
-            "an outward notch uses deep timing even when its new target is below the displayed FOV");
+            "an outward reversal immediately moves from the displayed FOV");
         reversing.currentZoomValue = 25;
         StartZoomTransition(reversing, reversing.currentZoomValue, 2000, ZoomTransition::WheelOut);
-        Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue == 25 - kZoomWheelStep &&
+        Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue < 13 &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 125 && !reversing.restoring,
-            "an inward notch uses regular timing even when its new target is above the displayed FOV");
+            "an inward reversal immediately moves from the displayed FOV");
         BeginZoomRestoreTransition();
         const double restoreStartedAt = g_zoom.transitionStartedAt;
         const double restoreDuration = g_zoom.transitionDurationMs;
@@ -1397,6 +1397,17 @@ namespace
         wide.displayedValue = wide.currentZoomValue = 120;
         Check(ScheduleZoomWheelTransition(wide, -100, 0) && wide.transitionTargetValue == kZoomMaximumFov,
             "outward wheel movement reaches the expanded upper endpoint");
+        for (const float endpoint : {kZoomMinimumFov, kZoomMaximumFov})
+        {
+            FovZoomState sample;
+            sample.displayedValue = sample.currentZoomValue = endpoint;
+            const LONG blocked = endpoint == kZoomMinimumFov ? 1 : -1;
+            Check(!ScheduleZoomWheelTransition(sample, blocked * 100, 0) && !sample.transitionActive,
+                "wheel input into a reached limit does not schedule an animation");
+            Check(ScheduleZoomWheelTransition(sample, -blocked, 1) &&
+                std::abs(sample.transitionTargetValue - endpoint) <= kZoomWheelStep + .001f,
+                "one notch away from either limit immediately schedules a bounded step");
+        }
         g_zoomConfig.transitionDurationMs = originalDuration;
     }
 

@@ -232,9 +232,24 @@ namespace
 
     bool ScheduleZoomWheelTransition(FovZoomState& zoom, LONG steps, double startedAt)
     {
-        const float requested = zoom.currentZoomValue - static_cast<float>(steps) * kZoomWheelStep;
-        const float nextValue = (std::clamp)(requested, kZoomMinimumFov, kZoomMaximumFov);
-        if (std::fabs(nextValue - zoom.transitionTargetValue) < kFovMatchTolerance) return false;
+        if (steps == 0) return false;
+        const float direction = steps < 0 ? 1.f : -1.f;
+        const float limit = steps < 0 ? kZoomMaximumFov : kZoomMinimumFov;
+        // Continue a same-direction burst from its committed target. A reversal
+        // starts from the visible FOV so it can move immediately the other way.
+        float nextValue = (zoom.currentZoomValue - zoom.displayedValue) * direction < 0
+            ? zoom.displayedValue : zoom.currentZoomValue;
+        const double projectionStep = LogFovProjection(25.f) - LogFovProjection(25.f - kZoomWheelStep);
+        for (LONG remaining = steps; remaining != 0 && nextValue != limit; remaining += steps < 0 ? 1 : -1)
+        {
+            const float projected = static_cast<float>(
+                std::atan(std::exp(LogFovProjection(nextValue) + direction * projectionStep)) / kFovHalfAngleRadians);
+            const float angular = nextValue + direction * kZoomWheelStep;
+            nextValue = steps < 0 ? (std::min)({limit, projected, angular})
+                : (std::max)({limit, projected, angular});
+        }
+        if (nextValue == zoom.currentZoomValue && (!zoom.transitionActive ||
+            (zoom.currentZoomValue - zoom.displayedValue) * direction >= 0)) return false;
 
         zoom.currentZoomValue = nextValue;
         StartZoomTransition(zoom, nextValue, startedAt, steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::ZoomIn);

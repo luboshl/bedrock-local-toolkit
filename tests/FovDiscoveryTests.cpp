@@ -199,6 +199,9 @@ namespace
         Check(ReadToolkitConfigValue(L"Zoom", L"TransitionDurationMs", saved, config.Path()) && saved == L"120",
             "duration persists");
         SaveMenuNumber(MenuZoomOutDuration, 612);
+        SaveMenuNumber(MenuSensitivity100, 72.5);
+        Check(g_zoomConfig.sensitivityAtFov100 == 72.5f,
+            "the menu applies wide sensitivity immediately");
         SaveMenuNumber(MenuSensitivity25, 30);
         SaveMenuNumber(MenuSensitivity1, 2.5);
         SaveMenuNumber(MenuSensitivity1, 31);
@@ -208,7 +211,8 @@ namespace
             "menu persists both endpoints and rejects an inverted sensitivity range");
 
         config.Set(L"Zoom", L"SensitivityAtFov25", L"12.345678");
-        Check(LoadZoomConfigFromPath(config.Path()), "load the fractional upper endpoint");
+        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov100 == 72.5f,
+            "the wide sensitivity survives a configuration reload");
         for (const auto row : {MenuSensitivity1, MenuSensitivity25})
         {
             g_menuEditing = true;
@@ -913,6 +917,16 @@ namespace
         Check(InterpolateZoomSetting(29, 50, 0) == 50 && InterpolateZoomSetting(1, 50, 0) == 0,
             "third person and zero sensitivity use the configured endpoints");
         FovZoomState zoom;
+        zoom.displayedValue = 100;
+        ZoomConfig wide;
+        wide.sensitivityAtFov25 = 40;
+        Check(ZoomCameraScale(zoom, wide) == .4f, "a missing wide setting preserves the old FOV 25 value");
+        wide.sensitivityAtFov100 = 80;
+        Check(ZoomCameraScale(zoom, wide) == .8f, "FOV 100 uses the configured wide endpoint");
+        zoom.displayedValue = 62.5f;
+        Check(ZoomCameraScale(zoom, wide) == .6f, "FOV 62.5 interpolates halfway to the wide endpoint");
+        zoom.displayedValue = 140;
+        Check(ZoomCameraScale(zoom, wide) == .8f, "FOV above 100 holds the wide endpoint");
         zoom.displayedValue = 1;
         const auto initial = ZoomCameraScale(zoom, g_zoomConfig);
         StartZoomTransition(zoom, 70, 0, ZoomTransition::Restore);

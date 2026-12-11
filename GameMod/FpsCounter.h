@@ -15,7 +15,7 @@
 
 namespace fpscounter
 {
-    using StatusLogger = void(*)(const char*);
+    using StatusLogger = void(*)(const char*, bool);
     using SettingsPoll = void(*)(const std::wstring&);
     constexpr wchar_t kWindowClass[] = L"BedrockToolkit.FpsCounter";
     constexpr BYTE kBackgroundAlpha = 166; // 65% opacity, rounded to an 8-bit alpha.
@@ -171,9 +171,14 @@ namespace fpscounter
             logger_ = logger;
             settingsPoll_ = settingsPoll;
             stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (stop_ == nullptr) return false;
+            if (stop_ == nullptr)
+            {
+                ReportStatus("fps-overlay-stop-event-failed", true);
+                return false;
+            }
             thread_ = CreateThread(nullptr, 0, Run, this, 0, nullptr);
             if (thread_ != nullptr) return true;
+            ReportStatus("fps-overlay-thread-failed", true);
             CloseHandle(stop_);
             stop_ = nullptr;
             return false;
@@ -214,9 +219,9 @@ namespace fpscounter
     private:
         enum class Presentation { Unavailable, Hidden, Visible };
 
-        void ReportStatus(const char* event)
+        void ReportStatus(const char* event, bool error = false)
         {
-            if (logger_ != nullptr) logger_(event);
+            if (logger_ != nullptr) logger_(event, error);
         }
 
         static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -306,14 +311,14 @@ namespace fpscounter
             const DPI_AWARENESS_CONTEXT gameDpiContext = GetWindowDpiAwarenessContext(initialGameWindow);
             if (gameDpiContext == nullptr)
             {
-                ReportStatus("fps-overlay-dpi-context-failed");
+                ReportStatus("fps-overlay-dpi-context-failed", true);
                 return;
             }
             const DPI_AWARENESS_CONTEXT previousDpiContext =
                 SetThreadDpiAwarenessContext(gameDpiContext);
             if (previousDpiContext == nullptr)
             {
-                ReportStatus("fps-overlay-dpi-context-failed");
+                ReportStatus("fps-overlay-dpi-context-failed", true);
                 return;
             }
 
@@ -324,7 +329,7 @@ namespace fpscounter
             windowClass.lpszClassName = kWindowClass;
             if (RegisterClassExW(&windowClass) == 0)
             {
-                ReportStatus("fps-overlay-window-class-failed");
+                ReportStatus("fps-overlay-window-class-failed", true);
                 SetThreadDpiAwarenessContext(previousDpiContext);
                 return;
             }
@@ -333,13 +338,14 @@ namespace fpscounter
                 kWindowClass, L"FPS counter", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, module_, nullptr);
             if (window == nullptr)
             {
-                ReportStatus("fps-overlay-window-failed");
+                ReportStatus("fps-overlay-window-failed", true);
                 UnregisterClassW(kWindowClass, module_);
                 SetThreadDpiAwarenessContext(previousDpiContext);
                 return;
             }
             window_.store(window);
             HDC dc = CreateCompatibleDC(nullptr);
+            if (dc == nullptr) ReportStatus("fps-overlay-device-context-failed", true);
             HFONT font = nullptr;
             ULONGLONG lastConfigRead = 0;
             ULONGLONG lastFrameSample = 0;
@@ -383,9 +389,9 @@ namespace fpscounter
                         font = createFont_(dc, fontSize);
                     }
                     const bool fontAvailable = font != nullptr;
-                    if (!fontStatusKnown || fontAvailable != fontWasAvailable)
+                    if (settings.enabled && (!fontStatusKnown || fontAvailable != fontWasAvailable))
                     {
-                        ReportStatus(fontAvailable ? "fps-font-ready" : "fps-font-unavailable");
+                        ReportStatus(fontAvailable ? "fps-font-ready" : "fps-font-unavailable", !fontAvailable);
                         fontWasAvailable = fontAvailable;
                         fontStatusKnown = true;
                     }
@@ -432,7 +438,7 @@ namespace fpscounter
                         {
                             if (!drawFailureReported)
                             {
-                                ReportStatus("fps-overlay-draw-failed");
+                                ReportStatus("fps-overlay-draw-failed", true);
                                 drawFailureReported = true;
                             }
                             ShowWindow(window, SW_HIDE);

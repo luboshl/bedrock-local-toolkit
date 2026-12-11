@@ -657,10 +657,15 @@ namespace
             }
         };
         static std::atomic<unsigned int> sampleReports{0};
+        static std::atomic<bool> drawFailure{false};
         sampleReports.store(0);
-        Check(counter.Start(GetModuleHandleW(nullptr), config.Path(), [](const char* event)
+        drawFailure.store(false);
+        const auto firstEvent = g_zoomLogEventCount;
+        Check(counter.Start(GetModuleHandleW(nullptr), config.Path(), [](const char* event, bool error)
         {
-            if (std::strcmp(event, "fps-sample-ready") == 0) sampleReports.fetch_add(1);
+            LogZoomStatus(event, error);
+            if (std::strcmp(event, "fps-sample-ready") == 0 && !error) sampleReports.fetch_add(1);
+            if (std::strcmp(event, "fps-overlay-draw-failed") == 0) drawFailure.store(true);
         }), "counter thread starts");
         counter.Publish(gameWindow, true, false);
         waitFor([&] { return counter.Window() != nullptr; }, "counter creates its independent overlay");
@@ -694,9 +699,17 @@ namespace
         Check(GetWindowRect(counter.Window(), &panel) && GetWindowRect(foregroundWindow, &target) &&
             panel.left == target.left + 8 && panel.bottom == target.bottom - 8,
             "replacement panel is anchored inside the new target");
+        Check(SetWindowPos(foregroundWindow, nullptr, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),
+            "shrink the client so the panel cannot be drawn");
+        waitFor([&] { return drawFailure.load() && !IsWindowVisible(counter.Window()); },
+            "draw failure hides the panel and reports a status");
         counter.BeginShutdown();
         waitFor([&] { return counter.FinishShutdown(); }, "counter drains before module unload");
         Check(counter.Window() == nullptr, "counter destroys its window before shutdown completes");
+        Check(g_zoomLogEventCount == firstEvent + 1 && g_zoomLogEvents[firstEvent].error &&
+            std::strcmp(g_zoomLogEvents[firstEvent].name, "fps-overlay-draw-failed") == 0,
+            "default logging keeps the FPS drawing error and omits routine status messages");
+        g_zoomLogEventCount = firstEvent;
     }
 
     struct SuspendedTestThread

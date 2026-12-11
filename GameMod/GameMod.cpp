@@ -3954,7 +3954,7 @@ namespace
         // back to synchronous writes on the keyboard-hook owner.
         g_diagnosticWriter.Start();
         const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
-            [](const char* event) { LogZoomStatus(event); }, PollLiveSettings) && InstallMinecraftGameUpdateHook();
+            LogZoomStatus, PollLiveSettings) && InstallMinecraftGameUpdateHook();
         g_fpsCounter.Publish(GetGameWindow(), false, fpsFrameSourceReady);
         toolkitfont::LoadGameFont(g_menuFontPath);
         const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);

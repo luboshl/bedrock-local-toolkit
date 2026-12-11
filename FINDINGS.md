@@ -66,7 +66,8 @@ In 1.26.6501.0, a live Zoom scroll changed the FOV through the verified wheel fi
 - Full Bright should change only temporary parameters of the native light texture, not gamma, player effects, or saved lighting. Depth testing and geometry occlusion should remain unchanged.
 - Nametag uses the game's original rendering path. Depth testing must apply to both text and background; do not change persistent actor state for it.
 - Hidden-HUD Nametag requires both the producer gate and the temporary frame metadata bit. The native names preference and preceding restrictions remain in the producer. Keep the HUD option and actor state untouched.
-- The actor loop at `0x5D2E093` must include only the native local player when overriding HUD suppression. On loop exit, skip the separate hovered-object label path at `0x5D2E9A3` by continuing at native cleanup at `0x5D2ED9D`. Refresh the thread-local HUD context before each actor loop. Keep all five patches owned until coordinated restoration and bridge draining succeed.
+- The actor loop at `0x5D2E093` must include only the native local player when overriding HUD suppression. On loop exit, skip the separate hovered-object label path at `0x5D2E9A3` by continuing at native cleanup at `0x5D2ED9D`. Refresh the thread-local HUD context before each actor loop. Keep the Nametag patches owned until coordinated restoration and bridge draining succeed.
+- In the 1.26.7003.0 producer, the branch at `0x5D2E212` can reuse the rendered name at Actor+0x310 without comparing the current primary name when the optional filtered name is absent. The local player's bridge reads the current frame's primary name and directs changed text through native cleanup and filtering. The native optional filtered-name comparison remains in use when that variant is present.
 
 ## Hooks, Restoration, and Evidence
 

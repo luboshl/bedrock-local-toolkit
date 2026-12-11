@@ -8,6 +8,7 @@ public ClobberTrue, ClobberFalse
 public InvokeHudBridge, InvokeLoopExitBridge, HudContinueTest
 public LoopContinueTest, OtherLabelsTest, HudCleanupTest
 public InvokeNamesMaskBridge, NamesMaskContinueTest
+public InvokeNameRefreshBridge, CompareFilteredTest, KeepNameCacheTest, RefreshNameCacheTest
 
 prepare MACRO
     push rbx
@@ -66,6 +67,31 @@ InvokeNamesMaskBridge PROC
     mov al,dl
     jmp rcx
 InvokeNamesMaskBridge ENDP
+
+InvokeNameRefreshBridge PROC
+    prepare
+    mov qword ptr [rsp+68h],r13
+    mov r13,r8
+    lea rbp,[r9-180h+161]
+    jmp rcx
+InvokeNameRefreshBridge ENDP
+
+CompareFilteredTest PROC
+    mov byte ptr [r9+160],1
+    jmp restoreNameRegisters
+CompareFilteredTest ENDP
+KeepNameCacheTest PROC
+    mov byte ptr [r9+160],0
+    jmp restoreNameRegisters
+KeepNameCacheTest ENDP
+RefreshNameCacheTest PROC
+    mov byte ptr [r9+160],2
+    jmp restoreNameRegisters
+RefreshNameCacheTest ENDP
+
+restoreNameRegisters:
+    mov r13,qword ptr [rsp+68h]
+    jmp capture
 
 NamesMaskContinueTest PROC
     jmp capture

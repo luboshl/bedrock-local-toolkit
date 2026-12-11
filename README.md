@@ -16,7 +16,7 @@ Use this software at your own risk. It is provided "as is", without warranties o
 
 ## Current build status
 
-The launcher supports **Bedrock v26.70 (package 1.26.7003.0 x64)**. The native profiles passed 155 static checks against the installed game image.
+The launcher supports **Bedrock v26.70 (package 1.26.7003.0 x64)**. The native profiles passed 161 static checks against the installed game image.
 
 In a local Overworld, the launcher started in strict mode. Live checks covered Zoom activation and restoration with the default T shortcut, ordinary T input in chat, the FPS display, both third-person Nametags with hidden HUD, the F7 toggle, the F6 sky and cloud change, the F8 lighting change, Client Menu rendering and blur settings, and safe detach. See the [specification](SPECIFICATION.md) for the verification limits.
 

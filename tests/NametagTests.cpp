@@ -16,6 +16,10 @@ extern "C" void InvokeLoopExitBridge(void*, uintptr_t, uintptr_t, void*);
 extern "C" void HudContinueTest();
 extern "C" void InvokeNamesMaskBridge(void*, uintptr_t, uintptr_t, void*);
 extern "C" void NamesMaskContinueTest();
+extern "C" void InvokeNameRefreshBridge(void*, uintptr_t, uintptr_t, void*);
+extern "C" void CompareFilteredTest();
+extern "C" void KeepNameCacheTest();
+extern "C" void RefreshNameCacheTest();
 extern "C" void LoopContinueTest();
 extern "C" void OtherLabelsTest();
 extern "C" void HudCleanupTest();
@@ -41,6 +45,7 @@ namespace
         uintptr_t flags = 0;
         uint32_t xmm[24]{};
         unsigned char selected = 0;
+        unsigned char hasFilteredName = 0;
     };
     HANDLE callbackEntered = nullptr;
     HANDLE releaseCallback = nullptr;
@@ -152,6 +157,10 @@ int main()
         state->ownSkip = reinterpret_cast<uintptr_t>(&OwnSkipTest);
         state->depthContinue = reinterpret_cast<uintptr_t>(&DepthContinueTest);
         state->namesMaskContinue = reinterpret_cast<uintptr_t>(&NamesMaskContinueTest);
+        state->refreshCompare = reinterpret_cast<uintptr_t>(&CompareFilteredTest);
+        state->refreshSkip = reinterpret_cast<uintptr_t>(&KeepNameCacheTest);
+        state->refreshCleanup = reinterpret_cast<uintptr_t>(&RefreshNameCacheTest);
+        state->refreshNameCallback = reinterpret_cast<void*>(&ShouldRefreshLocalName);
         state->hudContinue = reinterpret_cast<uintptr_t>(&HudContinueTest);
         state->loopContinue = reinterpret_cast<uintptr_t>(&LoopContinueTest);
         state->otherLabels = reinterpret_cast<uintptr_t>(&OtherLabelsTest);
@@ -161,6 +170,40 @@ int main()
         BuildBridges(executable.memory, state);
         Check(VirtualProtect(executable.memory, 4096, PAGE_EXECUTE_READ, &old) != FALSE, "RX bridge code");
         FlushInstructionCache(GetCurrentProcess(), executable.memory, 4096);
+        {
+            Allocation player;
+            const auto stub = executable.memory + 2560;
+            char cachedName[16] = "Player";
+            char liveName[16] = "[Mod] Player";
+            std::memcpy(player.memory + 0x310, cachedName, sizeof(cachedName));
+            player.Pointer(0x320, std::strlen(cachedName));
+            player.Pointer(0x328, 15);
+            std::memcpy(player.memory + 0x400, liveName, sizeof(liveName));
+            player.Pointer(0x410, std::strlen(liveName));
+            player.Pointer(0x418, 15);
+            Observation name{};
+            enabled = 1;
+            frameLocalPlayer = player.Address(8);
+            InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
+            Check(name.selected == 0, "another player's cache follows the native path");
+            frameLocalPlayer = player.Address();
+            name.hasFilteredName = 1;
+            InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
+            Check(name.selected == 1 && (name.flags & 0x40), "the alternate filtered-name path is preserved");
+            name.hasFilteredName = 0;
+            InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
+            Check(name.selected == 2 && !(name.flags & 0x40) && state->active == 0,
+                "changed local name selects the native refresh and preserves flags");
+            CheckRegisters(name, stub, player.Address(), player.Address(0x400));
+            InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
+            Check(name.selected == 0, "a stable filtered result does not trigger a rebuild every frame");
+            player.memory[0x401] = 'G';
+            InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
+            Check(name.selected == 2, "another live rank change refreshes immediately");
+            player.Pointer(0x418, 4);
+            InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
+            Check(name.selected == 0, "invalid string metadata retains native behavior");
+        }
         uintptr_t actorValue = 0xABCDEF0123456789;
         const uintptr_t actor = reinterpret_cast<uintptr_t>(&actorValue);
         Observation own{};
@@ -245,11 +288,13 @@ int main()
         std::memcpy(code.memory + 64, hudprofile::kGateOriginal, sizeof(hudprofile::kGateOriginal));
         std::memcpy(code.memory + 96, hudprofile::kLoopExitOriginal, sizeof(hudprofile::kLoopExitOriginal));
         std::memcpy(code.memory + 112, hudprofile::kNamesMaskOriginal, sizeof(hudprofile::kNamesMaskOriginal));
+        std::memcpy(code.memory + 144, kRefreshGate, sizeof(kRefreshGate));
         Check(Jump(patches[0], code.Address(), kOwnOriginal, sizeof(kOwnOriginal), code.Address(128)), "relative own patch");
         Check(Jump(patches[1], code.Address(32), kDepthOriginal, sizeof(kDepthOriginal), code.Address(256)), "relative depth patch");
         Check(Jump(patches[2], code.Address(64), hudprofile::kGateOriginal, sizeof(hudprofile::kGateOriginal), code.Address(384)), "relative HUD gate patch");
         Check(Jump(patches[3], code.Address(96), hudprofile::kLoopExitOriginal, sizeof(hudprofile::kLoopExitOriginal), code.Address(512)), "relative loop exit patch");
         Check(Jump(patches[4], code.Address(112), hudprofile::kNamesMaskOriginal, sizeof(hudprofile::kNamesMaskOriginal), code.Address(640)), "relative metadata mask patch");
+        Check(Jump(patches[5], code.Address(144), kRefreshGate, sizeof(kRefreshGate), code.Address(704)), "relative name cache refresh patch");
         Check(!Jump(patches[0], code.Address(), kOwnOriginal, sizeof(kOwnOriginal), code.Address() + 0x80000006), "out-of-range jump refused");
         VirtualProtect(code.memory, 4096, PAGE_EXECUTE_READ, &old);
         Check(ChangePatches(true) && patches[0].installed && patches[1].installed, "actual coordinated native patch installation");
@@ -257,8 +302,9 @@ int main()
             Matches(code.Address(32), kDepthOriginal, sizeof(kDepthOriginal)) &&
             Matches(code.Address(64), hudprofile::kGateOriginal, sizeof(hudprofile::kGateOriginal)) &&
             Matches(code.Address(96), hudprofile::kLoopExitOriginal, sizeof(hudprofile::kLoopExitOriginal)) &&
-            Matches(code.Address(112), hudprofile::kNamesMaskOriginal, sizeof(hudprofile::kNamesMaskOriginal)),
-            "actual restoration of all five sites");
+            Matches(code.Address(112), hudprofile::kNamesMaskOriginal, sizeof(hudprofile::kNamesMaskOriginal)) &&
+            Matches(code.Address(144), kRefreshGate, sizeof(kRefreshGate)),
+            "actual restoration of all six sites");
         Check(ChangePatches(true), "reinstall for foreign-byte test");
         VirtualProtect(code.memory, 4096, PAGE_READWRITE, &old);
         code.memory[32] = 0xCC;
@@ -282,13 +328,13 @@ int main()
         data = state;
         executable.memory = nullptr; // Transfer ownership to the real shutdown code.
         Check(!Shutdown() && bridge && data->active == 1 && !data->ownCallback && !data->depthCallback &&
-            !data->hudCallback && !data->loopExitCallback && !data->namesMaskCallback,
+            !data->hudCallback && !data->loopExitCallback && !data->namesMaskCallback && !data->refreshNameCallback,
             "shutdown clears entry points and retains executing callback code");
         SetEvent(releaseCallback);
         Check(WaitForSingleObject(callbackThread, 2'000) == WAIT_OBJECT_0 && data->active == 0, "callback returns and drains before unload");
         CloseHandle(callbackThread); CloseHandle(callbackEntered); CloseHandle(releaseCallback);
         Check(Shutdown() && !bridge && !data, "real shutdown safely releases bridge after drain");
-        std::puts("Nametag tests passed: both perspectives, HUD suppression/local-only override, native names preference, first-person/toggle/refusal, depth selection, five executable bridges/registers/flags/ABI, coordinated restoration and foreign changes.");
+        std::puts("Nametag tests passed: both perspectives, HUD suppression/local-only override, native names preference, first-person/toggle/refusal, depth selection, name cache refresh, six executable bridges/registers/flags/ABI, coordinated restoration and foreign changes.");
         return 0;
     }
     catch (const std::exception& error)

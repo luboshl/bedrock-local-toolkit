@@ -149,7 +149,13 @@ def inspect(path, compare_reference=False):
                        ("depth argument context", "kDepthContext"),
                        ("depth actor source", "kDepthActorSource"),
                        ("depth consumer call", "kDepthCallContext"),
-                       ("material selector", "kMaterialSelector")):
+                       ("material selector", "kMaterialSelector"),
+                       ("name cache gate", "kRefreshGate"),
+                       ("live name source", "kRefreshSource"),
+                       ("cached name source", "kRefreshCache"),
+                       ("name cache keep path", "kRefreshSkip"),
+                       ("name cache refresh path", "kRefreshCleanup"),
+                       ("native name filter selection", "kRefreshFilter")):
         check("Nametag " + label, constants[key + "Rva"], arrays[key])
     result["portedProfilesMatch"] = identity_matches and all(item["matches"] for item in checks)
     if identity_matches:

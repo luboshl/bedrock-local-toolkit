@@ -860,7 +860,7 @@ namespace
         if (g_nametagLogPath.empty() || (!error && !g_verboseDiagnostics)) return;
         char line[512]{};
         const int length = sprintf_s(line,
-            "pid=%lu event=%s status=%s ready=%ld enabled=%ld own_checks=%lld rear=%lld front=%lld depth=%lld show_when_hud_hidden=%ld hud_overrides=%lld names_mask_overrides=%lld\r\n",
+            "pid=%lu event=%s status=%s ready=%ld enabled=%ld own_checks=%lld rear=%lld front=%lld depth=%lld show_when_hud_hidden=%ld hud_overrides=%lld names_mask_overrides=%lld name_refreshes=%lld\r\n",
             GetCurrentProcessId(), event, nametag::status,
             InterlockedCompareExchange(&nametag::readiness, 0, 0),
             InterlockedCompareExchange(&nametag::enabled, 0, 0),
@@ -870,7 +870,8 @@ namespace
             InterlockedCompareExchange64(&nametag::depthSelections, 0, 0),
             InterlockedCompareExchange(&nametag::showWhenHudHidden, 0, 0),
             InterlockedCompareExchange64(&nametag::hudOverrides, 0, 0),
-            InterlockedCompareExchange64(&nametag::namesMaskOverrides, 0, 0));
+            InterlockedCompareExchange64(&nametag::namesMaskOverrides, 0, 0),
+            InterlockedCompareExchange64(&nametag::nameRefreshes, 0, 0));
         if (length > 0) g_diagnosticWriter.Submit(g_nametagLogPath.c_str(), line, static_cast<size_t>(length));
     }
 

@@ -2,7 +2,7 @@
 
 ## Purpose and Supported Build
 
-Local add-on for official Minecraft Bedrock on Windows. The C# launcher verifies the game and prepares to load the custom C++ module. The module modifies only local controls and rendering; it is not a replacement client. This repository maintains an auditable implementation of Zoom and local rendering add-ons that can be built from the included source without third-party binary clients or modifications to the server or saved world.
+Local add-on for official Minecraft Bedrock on Windows. Opening the C# launcher starts or reuses Minecraft, verifies the game, starts the custom C++ module, and exits silently on success. The module modifies only local controls and rendering; it is not a replacement client. This repository maintains an auditable implementation of Zoom and local rendering add-ons that can be built from the included source without third-party binary clients or modifications to the server or saved world.
 
 Toolkit features must work in local single-player worlds and on multiplayer servers when playing as a regular player. All toolkit changes must stay within the local client. Server play must require no server changes, server-side packs or plugins, or operator privileges.
 
@@ -32,7 +32,7 @@ The v26.70 port still needs physical-device feel and frame-pacing checks, visual
 | Always day | F6 | Keeps the local sun overhead at noon, the moon below the horizon, and the sky in its daytime phase without sunrise/sunset transitions. Changes only profiled temporary rendering inputs; world time continues normally. The user reported incorrect/moving celestial position in Fancy graphics (issue #22). The current profile covers shared rotation and camera colour paths and passes native day-cycle and restoration tests. The sky and clouds changed when toggling the feature in a local Overworld. |
 | Nametag | F7 | Own name in both third-person views, including hidden HUD; uses the original renderer and depth testing for both text and background. Both cameras with F1 and F7 were verified in a local game. |
 | Client Menu | K | Show toolkit status, module switches, and settings in the Minecraft frame while gameplay continues. |
-| Safe detach | F10 | Restore modified values and hooks, detach the module, and close the launcher while Minecraft keeps running. Restoration must not be forced if code has been modified by another party or a bridge is still running. |
+| Safe detach | F10 | Restore modified values and hooks and detach the module while Minecraft keeps running. Restoration must not be forced if code has been modified by another party or a bridge is still running. |
 | Full Bright | F8 | Changes temporary parameters of the standard local light texture, not gamma, player state, or saved lighting. F8 changed scene brightness in the local Overworld test. |
 | FPS counter | `[fps_counter] enabled`, `font_size` | Bottom-left FPS display based on calls to the supported build's game update function, sampled once per second. Larger white Minecraftia/default Minecraft text on a rectangular black background with 65% opacity. Enabled by default; font size is configurable from 12 to 48. The display was visible during gameplay with a visible and a hidden HUD. |
 

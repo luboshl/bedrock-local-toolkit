@@ -6,28 +6,21 @@ public partial class App : Application
 {
     private SingleInstance? instance;
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         try
         {
             instance = new SingleInstance();
-            if (!instance.IsPrimary)
-            {
-                instance.ActivatePrimary();
-                Shutdown();
-                return;
-            }
-
-            var window = new MainWindow();
-            MainWindow = window;
-            _ = instance.ListenAsync(() => Dispatcher.InvokeAsync(window.BringForward));
-            window.Show();
+            if (instance.IsPrimary)
+                await GameStartup.RunAsync();
+            Shutdown();
         }
         catch (Exception ex)
         {
-            LauncherLog.Write(ex.ToString());
-            MessageBox.Show(ex.Message, "Bedrock Local Toolkit", MessageBoxButton.OK, MessageBoxImage.Error);
+            var logged = LauncherLog.Write($"Startup failed: {ex}");
+            var message = logged ? $"{ex.Message}\n\nLog: {LauncherLog.FilePath}" : ex.Message;
+            MessageBox.Show(message, "Bedrock Local Toolkit", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

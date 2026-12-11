@@ -37,7 +37,7 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Control | Key (default) | Behavior |
 | --- | --- | --- |
 | Client Menu | K | Shows local status, module switches, and settings inside the game frame over blurred, live gameplay. |
-| Safe detach | F10 | Restores modified values and hooks, detaches the module, and closes the launcher. Minecraft keeps running. |
+| Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
 Press **K** during windowed or borderless gameplay to open the menu over the lightly blurred world.
 Use the Windows mouse pointer to interact. Left-click a module to toggle it, right-click
@@ -59,7 +59,7 @@ session. The menu saves settings to `bedrock-toolkit.ini` and applies Zoom and
 Nametag changes immediately. FPS counter changes apply on its next configuration
 refresh. The menu preserves the BOM when saving UTF-8 configuration files.
 
-Open **Settings** in Bedrock Local Toolkit to edit shortcuts, Zoom, Nametag, the FPS counter, and experimental compatibility. The editor updates `bedrock-toolkit.ini` next to the launcher and keeps other entries and comments. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Use **Reload from disk** to pick up external edits while the window is open. Shortcuts and feature settings reload during gameplay. Experimental compatibility applies at the next module startup. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
+Use the in-game Client Menu for module settings, or edit `bedrock-toolkit.ini` next to the launcher. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Shortcuts and feature settings reload during gameplay. Experimental compatibility applies at the next module startup. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
 
 Under `[Zoom]`, `SensitivityAtFov25` and `SensitivityAtFov1` set the percentage of normal mouse rotation while the Zoom key is held. The defaults are 25% and 0.5%. At FOV 13 the default is 12.75%. Values between the endpoints interpolate linearly. Wider views use the FOV 25 value. **Maximum zoom sensitivity** controls FOV 1 and narrower and is saved as `SensitivityAtFov1`. Both settings accept 0–100, including decimals. The maximum-zoom sensitivity must be at or below the FOV 25 sensitivity. Releasing Zoom eases back to normal mouse rotation. Minecraft's sensitivity slider keeps its value.
 
@@ -104,7 +104,7 @@ To use a prebuilt package, download a `win-x64` ZIP from [GitHub Releases](https
 
 1. Download the `win-x64` ZIP and extract it into a permanent, writable folder.
 2. Install the [x64 .NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and Minecraft for Windows if needed.
-3. Double-click `Launcher.exe` in File Explorer. The toolkit opens in its own window and starts Minecraft for Windows or reuses the running session. If startup fails, follow the message in **Startup**, then select **Retry**. Use **Open Log** for launcher diagnostics. Closing the toolkit leaves Minecraft running.
+3. Double-click `Launcher.exe` in File Explorer. The launcher starts Minecraft for Windows or reuses the running session, starts the toolkit module, and exits silently. If startup fails, the launcher displays an error and records details in its log. Press **F10** in gameplay to detach the toolkit, then open the launcher again to start a new toolkit session.
 
 While the game runs, **Minecraft is running** is disabled on the **Startup** tab. When Minecraft closes, the button changes to **Start Minecraft** so you can launch it again from the same window.
 

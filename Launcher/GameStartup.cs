@@ -9,8 +9,7 @@ internal static class GameStartup
     private const string GameAppId = GameModuleLauncher.PackageFamily + "!Game";
     private static readonly TimeSpan GameWait = TimeSpan.FromSeconds(90);
 
-    internal static Task<(Process Process, string Message)> RunAsync(
-        IProgress<string> progress, CancellationToken cancellationToken) =>
+    internal static Task RunAsync(CancellationToken cancellationToken = default) =>
         Task.Run(async () =>
         {
             var settings = ToolkitSettings.Load();
@@ -20,49 +19,27 @@ internal static class GameStartup
                     LauncherLog.Write(message);
             }
 
-            void Report(string message)
-            {
-                Trace(message);
-                progress.Report(message);
-            }
-
-            Report("Reading toolkit settings…");
+            Trace("Reading toolkit settings…");
             if (!settings.Validate())
-                throw new InvalidDataException("Some settings in bedrock-toolkit.ini are invalid. Correct the highlighted fields in Settings, save, and select Retry.");
+                throw new InvalidDataException("Some settings in bedrock-toolkit.ini are invalid. Correct the file and open the toolkit again.");
 
-            Report("Looking for Minecraft for Windows…");
+            Trace("Looking for Minecraft for Windows…");
             var reused = HasRunningGame();
             if (!reused)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Report("Starting Minecraft for Windows…");
+                Trace("Starting Minecraft for Windows…");
                 Trace($"Windows accepted Minecraft activation (initial PID {ActivateGame()}).");
             }
 
-            Report("Waiting for the Minecraft window (up to 90 seconds)…");
+            Trace("Waiting for the Minecraft window (up to 90 seconds)…");
             var processId = await WaitForGameWindowAsync(cancellationToken).ConfigureAwait(false);
-            Report(reused ? "Checking the existing Minecraft session…" : "Checking the new Minecraft session…");
+            Trace(reused ? "Checking the existing Minecraft session…" : "Checking the new Minecraft session…");
             if (settings.AllowUnsupportedVersion)
                 Trace("Experimental compatibility enabled. Feature validation remains mandatory.");
 
-            var game = Process.GetProcessById(processId);
-            try
-            {
-                // Watch this process before initialization so an earlier exit is also observed.
-                game.EnableRaisingEvents = true;
-                Report("Verifying the game and starting the toolkit module…");
-                GameModuleLauncher.Start(processId, settings.AllowUnsupportedVersion,
-                    Trace, cancellationToken);
-
-                return (game, reused
-                    ? "The toolkit module started or was already running in the existing Minecraft session."
-                    : "Minecraft opened and the toolkit module started.");
-            }
-            catch
-            {
-                game.Dispose();
-                throw;
-            }
+            Trace("Verifying the game and starting the toolkit module…");
+            GameModuleLauncher.Start(processId, settings.AllowUnsupportedVersion, Trace, cancellationToken);
         }, cancellationToken);
 
     private static bool HasRunningGame() => FindGameProcesses(needsWindow: false).Length > 0;
@@ -105,10 +82,10 @@ internal static class GameStartup
         var result = GetPackagesByPackageFamily(GameModuleLauncher.PackageFamily, ref packages, IntPtr.Zero,
             ref length, IntPtr.Zero);
         if (result == 0 && packages == 0)
-            throw new InvalidOperationException("Minecraft for Windows is missing. Install or re-register it from Microsoft Store or the Xbox app, then select Retry.");
+            throw new InvalidOperationException("Minecraft for Windows is missing. Install or re-register it from Microsoft Store or the Xbox app, then open the toolkit again.");
 
         if (result is not (0 or errorInsufficientBuffer))
-            throw new System.ComponentModel.Win32Exception(result, "Windows could not check the Minecraft for Windows installation. Try opening Minecraft from Start, then select Retry.");
+            throw new System.ComponentModel.Win32Exception(result, "Windows could not check the Minecraft for Windows installation. Try opening Minecraft from Start, then open the toolkit again.");
 
         var manager = (IApplicationActivationManager)new ApplicationActivationManager();
         try
@@ -119,7 +96,7 @@ internal static class GameStartup
         catch (COMException ex)
         {
             throw new InvalidOperationException(
-                $"Windows could not open Minecraft for Windows (0x{ex.HResult:X8}). Try opening it from Start or repair the installation, then select Retry.", ex);
+                $"Windows could not open Minecraft for Windows (0x{ex.HResult:X8}). Try opening it from Start or repair the installation, then open the toolkit again.", ex);
         }
         finally
         {
@@ -136,13 +113,13 @@ internal static class GameStartup
             // Minecraft may replace its initial activation process before opening its window.
             var candidates = FindGameProcesses(needsWindow: true);
             if (candidates.Length > 1)
-                throw new InvalidOperationException("More than one Minecraft for Windows window is open. Save and close extra sessions, then select Retry.");
+                throw new InvalidOperationException("More than one Minecraft for Windows window is open. Save and close extra sessions, then open the toolkit again.");
             if (candidates.Length == 1)
                 return candidates[0];
             await Task.Delay(250, cancellationToken).ConfigureAwait(false);
         } while (elapsed.Elapsed < GameWait);
 
-        throw new TimeoutException("Minecraft for Windows did not open a window within 90 seconds. Check for a game or sign-in prompt, then select Retry.");
+        throw new TimeoutException("Minecraft for Windows did not open a window within 90 seconds. Check for a game or sign-in prompt, then open the toolkit again.");
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]

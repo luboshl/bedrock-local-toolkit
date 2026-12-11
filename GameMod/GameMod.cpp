@@ -308,6 +308,7 @@ namespace
 
         bool Release(HWND game)
         {
+            if (window != game) window = nullptr;
             RECT clip{};
             if (GetForegroundWindow() != game || !GetClipCursor(&clip)) return false;
             // Bedrock grabs the cursor with a zero-area clip at its current
@@ -379,7 +380,6 @@ namespace
             {
                 arrow_ = LoadCursorW(nullptr, IDC_ARROW);
                 if (!arrow_) return;
-                releasedCapture_ = GetCapture() == wanted_ && ReleaseCapture() ? wanted_ : nullptr;
                 previous_ = SetCursor(arrow_);
                 owner_ = thread;
                 CURSORINFO info{sizeof(info)};
@@ -397,6 +397,8 @@ namespace
                 // Windows selects caption and sizing cursors in the nonclient area.
                 if (!GetCursor() || (inside && GetCursor() != arrow_)) SetCursor(arrow_);
             }
+            // Minecraft can reacquire capture after its focus-in notification.
+            if (GetCapture() == wanted_ && ReleaseCapture()) releasedCapture_ = wanted_;
         }
 
         bool ReadyToUnhook(DWORD thread)
@@ -3691,7 +3693,8 @@ namespace
         menupresent::drawing.store(false);
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuPointer.Request(nullptr);
-        g_menuCursorClip.Restore();
+        // Keep the original in-game clip until this menu is dismissed. Focus
+        // loss can release the OS clip before Minecraft has reestablished it.
         DropPendingMenuInput();
         LogZoomStatus("client-menu-suspended");
     }
@@ -4107,7 +4110,12 @@ namespace
             {
                 if (!menuOpenedAt) menuOpenedAt = loopTime;
                 const auto drawn = menupresent::lastDraw.load();
-                if (!PublishClientMenu(gameWindow) ||
+                if (!g_menuCursorClip.Release(gameWindow))
+                {
+                    if (IsGameActive(gameWindow)) CloseMenu();
+                    else SuspendMenu();
+                }
+                else if (!PublishClientMenu(gameWindow) ||
                     (loopTime > (std::max)(menuOpenedAt, drawn) + 1500))
                 {
                     char event[80]{};

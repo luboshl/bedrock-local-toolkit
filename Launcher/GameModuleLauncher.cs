@@ -432,6 +432,8 @@ internal static class GameModuleLauncher
         return new IntPtr(checked(remoteOwner.BaseAddress.ToInt64() + relativeAddress));
     }
 
+    internal static bool IsModuleLoaded(Process process) => FindModule(process, "GameMod.dll") is not null;
+
     private static ProcessModule? FindModule(Process process, string moduleName)
     {
         process.Refresh();

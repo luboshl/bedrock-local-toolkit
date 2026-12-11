@@ -275,6 +275,7 @@ namespace
     };
     ZoomPress g_pendingZoomPress;
     std::optional<double> g_pendingZoomReleaseAt;
+    bool g_pendingDetach = false; // Written by the keyboard hook on the owning worker.
     struct GameInputHook
     {
         DWORD threadId = 0;
@@ -2985,6 +2986,8 @@ namespace
             const auto* keyboard = reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
             const bool keyDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             const bool keyUp = message == WM_KEYUP || message == WM_SYSKEYUP;
+            const bool exitKey = keyboard->vkCode == static_cast<DWORD>(g_zoomConfig.exitKey);
+            const bool newExitPress = exitKey && keyDown && !g_menuKeysDown[g_zoomConfig.exitKey];
             const bool menuCaptured = CaptureMenuKey(*keyboard, keyDown, keyUp);
             if (keyboard->vkCode == VK_ESCAPE && keyDown) g_pendingZoomPress = {};
             const bool neededRelease = ShortcutNeedsRelease(static_cast<int>(keyboard->vkCode));
@@ -3000,6 +3003,11 @@ namespace
                     ObserveShortcut(key, keyDown, shortcutsAllowed);
                     break;
                 }
+            }
+            if (newExitPress && !neededRelease && shortcutsAllowed)
+            {
+                g_pendingDetach = true;
+                WakeZoomWorker();
             }
             if (keyboard->vkCode == static_cast<DWORD>(g_zoomConfig.zoomKey))
             {
@@ -3375,6 +3383,7 @@ namespace
         // The build compatibility policy is determined once, during startup.
         next.allowUnsupportedGameVersion = g_zoomConfig.allowUnsupportedGameVersion;
         const bool changedKey = next.zoomKey != g_zoomConfig.zoomKey;
+        if (next.exitKey != g_zoomConfig.exitKey) g_pendingDetach = false;
         for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
             {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
             {g_zoomConfig.alwaysDayKey, next.alwaysDayKey}, {g_zoomConfig.fullBrightKey, next.fullBrightKey}})
@@ -4062,6 +4071,7 @@ namespace
             else menuOpenedAt = 0;
             g_fpsCounter.Publish(gameWindow, gameplay && !g_menuOpen.load() && !stopWhenRestored, fpsFrameSourceReady);
             const bool active = gameplay && !g_menuOpen.load();
+            const bool detachPressed = std::exchange(g_pendingDetach, false);
             const ZoomPress press = std::exchange(g_pendingZoomPress, {});
             const auto releasedAt = std::exchange(g_pendingZoomReleaseAt, std::nullopt);
             if (active != shortcutsWereAllowed)
@@ -4161,7 +4171,7 @@ namespace
                 f7WasDown = f7Down;
 
                 const bool detachDown = (GetAsyncKeyState(g_zoomConfig.exitKey) & 0x8000) != 0;
-                if (detachDown && !detachWasDown && !ShortcutNeedsRelease(g_zoomConfig.exitKey) &&
+                if ((detachPressed || (detachDown && !detachWasDown)) && !ShortcutNeedsRelease(g_zoomConfig.exitKey) &&
                     ModuleShortcutsAllowed(gameWindow))
                 {
                     if (!g_zoom.active)

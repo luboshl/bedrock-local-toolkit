@@ -60,7 +60,7 @@ public partial class MainWindow : Window
             StartupHeading.Text = "Minecraft is running";
             StartupDetail.Text = message;
             SetGameAction("Minecraft is running", enabled: false);
-            _ = WatchGameExitAsync(game, windowLifetime.Token);
+            _ = WatchSessionAsync(game, windowLifetime.Token);
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
         {
@@ -85,15 +85,48 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task WatchGameExitAsync(Process game, CancellationToken cancellationToken)
+    private async Task WatchSessionAsync(Process game, CancellationToken cancellationToken)
     {
         using (game)
         {
             try
             {
-                await game.WaitForExitAsync(cancellationToken);
+                var detached = await Task.Run(async () =>
+                {
+                    while (true)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        game.Refresh();
+                        if (game.HasExited)
+                            return false;
+                        try
+                        {
+                            // The module disappears only after its worker has restored
+                            // its hooks and released its overlay and input resources.
+                            if (!GameModuleLauncher.IsModuleLoaded(game))
+                            {
+                                game.Refresh();
+                                return !game.HasExited;
+                            }
+                        }
+                        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+                        {
+                            game.Refresh();
+                            if (game.HasExited)
+                                return false;
+                            if (ex is not Win32Exception { NativeErrorCode: 299 }) // ERROR_PARTIAL_COPY
+                                throw;
+                        }
+                        await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+                    }
+                }, cancellationToken);
                 if (cancellationToken.IsCancellationRequested)
                     return;
+                if (detached)
+                {
+                    Close();
+                    return;
+                }
 
                 LauncherLog.Write($"Minecraft session ended (PID {game.Id}).");
                 StartupHeading.Text = "Minecraft session ended";

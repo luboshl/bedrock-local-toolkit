@@ -98,6 +98,7 @@ namespace
         float thirdPersonFov = kDefaultThirdPersonZoomFov;
         ULONGLONG transitionDurationMs = kDefaultZoomTransitionDurationMs;
         ULONGLONG zoomOutDurationAtFov1Ms = 500;
+        std::optional<float> sensitivityAtFov100;
         float sensitivityAtFov25 = 25.0f;
         float sensitivityAtFov1 = 0.5f;
         bool cameraSmoothingEnabled = false;
@@ -186,8 +187,11 @@ namespace
 
     float ZoomCameraScale(const FovZoomState& zoom, const ZoomConfig& config)
     {
-        const double scale = InterpolateZoomSetting(zoom.displayedValue,
-            config.sensitivityAtFov25, config.sensitivityAtFov1) / 100.0;
+        const double percent = zoom.displayedValue <= 25
+            ? InterpolateZoomSetting(zoom.displayedValue, config.sensitivityAtFov25, config.sensitivityAtFov1)
+            : std::lerp(config.sensitivityAtFov25, config.sensitivityAtFov100.value_or(config.sensitivityAtFov25),
+                std::clamp((zoom.displayedValue - 25.0f) / 75.0f, 0.0f, 1.0f));
+        const double scale = percent / 100.0;
         if (!zoom.restoring) return static_cast<float>(scale);
         const double projectionRange = zoom.transitionTargetProjection - zoom.transitionStartProjection;
         if (projectionRange == 0) return 1.0f;
@@ -1079,6 +1083,12 @@ namespace
             !readZoomFloat(L"SensitivityAtFov1", 0.0f, 100.0f, loaded.sensitivityAtFov1) ||
             loaded.sensitivityAtFov1 > loaded.sensitivityAtFov25 ||
             !readZoomFloat(L"CameraSmoothingStrength", 1.0f, 10.0f, loaded.cameraSmoothingStrength)) return false;
+        if (readValue(L"Zoom", L"SensitivityAtFov100", value))
+        {
+            float sensitivity = 0;
+            if (!parseFloat(value, 0.0f, 100.0f, sensitivity)) return false;
+            loaded.sensitivityAtFov100 = sensitivity;
+        }
         const auto readDuration = [&](const wchar_t* key, ULONGLONG& target)
         {
             if (!readValue(L"Zoom", key, value)) return true;
@@ -3516,6 +3526,8 @@ namespace
         case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
         case MenuTransition: return {L"Zoom", L"TransitionDurationMs", double(config.transitionDurationMs), 1, 10000, 25};
         case MenuZoomOutDuration: return {L"Zoom", L"ZoomOutDurationAtFov1Ms", double(config.zoomOutDurationAtFov1Ms), 1, 10000, 25};
+        case MenuSensitivity100: return {L"Zoom", L"SensitivityAtFov100",
+            config.sensitivityAtFov100.value_or(config.sensitivityAtFov25), 0, 100, 1};
         case MenuSensitivity25: return {L"Zoom", L"SensitivityAtFov25", config.sensitivityAtFov25, config.sensitivityAtFov1, 100, 1};
         case MenuSensitivity1: return {L"Zoom", L"SensitivityAtFov1", config.sensitivityAtFov1, 0, config.sensitivityAtFov25, 0.1};
         case MenuSmoothing: return {L"Zoom", L"CameraSmoothingEnabled", double(config.cameraSmoothingEnabled), 0, 1, 0};
@@ -3554,6 +3566,7 @@ namespace
         case MenuThirdFov: nextConfig.thirdPersonFov = static_cast<float>(next); break;
         case MenuTransition: nextConfig.transitionDurationMs = static_cast<ULONGLONG>(next); break;
         case MenuZoomOutDuration: nextConfig.zoomOutDurationAtFov1Ms = static_cast<ULONGLONG>(next); break;
+        case MenuSensitivity100: nextConfig.sensitivityAtFov100 = static_cast<float>(next); break;
         case MenuSensitivity25: nextConfig.sensitivityAtFov25 = static_cast<float>(next); break;
         case MenuSensitivity1: nextConfig.sensitivityAtFov1 = static_cast<float>(next); break;
         case MenuSmoothing: nextConfig.cameraSmoothingEnabled = next != 0; break;
@@ -3610,7 +3623,7 @@ namespace
         if (key == VK_RETURN)
         {
             wchar_t* end = nullptr;
-            const double value = row == MenuSensitivity25 || row == MenuSensitivity1 ?
+            const double value = row == MenuSensitivity100 || row == MenuSensitivity25 || row == MenuSensitivity1 ?
                 std::wcstof(g_menuEditValue.c_str(), &end) : std::wcstod(g_menuEditValue.c_str(), &end);
             if (end == g_menuEditValue.c_str() || *end)
                 g_menuFeedback = L"Enter a number.";

@@ -13,7 +13,7 @@ namespace clientmenu
     enum Control {
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition, MenuZoomOutDuration,
-        MenuSensitivity25, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuNametagHud, MenuFpsSize,
+        MenuSensitivity100, MenuSensitivity25, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuNametagHud, MenuFpsSize,
         OpenKey, CloseKeys, BlurStrength
     };
 
@@ -21,7 +21,7 @@ namespace clientmenu
     {
         static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition,
-            MenuZoomOutDuration, MenuSensitivity25, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength};
+            MenuZoomOutDuration, MenuSensitivity100, MenuSensitivity25, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength};
         static const std::vector<Control> nametag{Avatar, MenuNametagHud};
         static const std::vector<Control> fps{Avatar, MenuFpsSize};
         static const std::vector<Control> general{Avatar, OpenKey, CloseKeys, BlurStrength};
@@ -86,7 +86,7 @@ namespace clientmenu
         static constexpr const wchar_t* labels[] = {
             L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV", L"In animation time",
-            L"Out animation time", L"25 FOV Sensivity (%)", L"1 FOV Sensivity (%)", L"Camera smoothing", L"Camera smoothing strength",
+            L"Out animation time", L"100 FOV Sensivity (%)", L"25 FOV Sensivity (%)", L"1 FOV Sensivity (%)", L"Camera smoothing", L"Camera smoothing strength",
             L"Show when HUD hidden", L"Font size (px)", L"Open key", L"Close keys", L"Background Blur Strength"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);

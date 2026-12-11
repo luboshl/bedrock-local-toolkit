@@ -39,6 +39,7 @@ internal sealed class ToolkitSettings
         Add(Zoom, "ThirdPersonFov", "Third-person FOV (0.5–140°)", legacyFov ?? "29", fov);
         Add(Zoom, "TransitionDurationMs", "Transition time (1–10,000 ms)", "75", IntegerInRange(1, 10_000));
         Add(Zoom, "ZoomOutDurationAtFov1Ms", "Zoom-out time at FOV 1 (1-10,000 ms)", "500", IntegerInRange(1, 10_000));
+        Add(Zoom, "SensitivityAtFov100", "Mouse turn at FOV 100 (0-100%)", "25", NumberInRange(0, 100));
         Add(Zoom, "SensitivityAtFov25", "Mouse turn at FOV 25 (0-100%)", "25", NumberInRange(0, 100));
         Add(Zoom, "SensitivityAtFov1", "Maximum zoom sensitivity (0–100%)", "0.5", NumberInRange(0, 100));
         Add(Zoom, "CameraSmoothingEnabled", "Smooth mouse rotation during Zoom", "false", NormalizeBoolean, toggle: true);

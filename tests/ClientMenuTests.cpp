@@ -22,8 +22,11 @@ void TestLayout()
         Layout home(dimensions.first, dimensions.second, nav);
         for (const auto& item : home.items)
             if (item.control != Avatar)
-                Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y,
+                Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y + .01f,
                     "Home tiles leave room for feedback");
+        Check(std::abs(home.items[1].rect.X - home.panel.X -
+            (home.panel.GetBottom() - home.items.back().rect.GetBottom())) < .01f,
+            "Home grid has equal left and bottom margins");
     }
     for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps})
     {

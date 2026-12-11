@@ -1543,7 +1543,6 @@ int main()
             // hook or injecting input into the user's applications.
             for (const UINT type : { WM_MOUSEWHEEL, WM_POINTERWHEEL })
             {
-                InterlockedExchange(&g_rawWheelInputActive, 0);
                 ClearZoomWheelInput();
                 MSG message{};
                 message.message = type;
@@ -1561,16 +1560,18 @@ int main()
                 message.wParam = MAKEWPARAM(7, 30);
                 Check(FilterZoomWheelMessage(message, true) && g_pendingZoomWheel.delta == 30,
                     "high resolution wheel retains partial ticks");
-                CaptureRawWheel(30);
+                const auto now = GetTickCount64();
+                CaptureZoomWheel(30, WheelSource::Raw, now);
                 Check(g_pendingZoomWheel.delta == 30, "message then Raw Input counts the first tick once");
-                message.message = type;
-                message.wParam = MAKEWPARAM(7, 30);
-                Check(FilterZoomWheelMessage(message, true) && g_pendingZoomWheel.delta == 30,
-                    "Raw Input remains authoritative for subsequent messages");
-                CaptureRawWheel(-30);
-                Check(g_pendingZoomWheel.delta == 0, "subsequent raw delta retains its sign");
+                CaptureZoomWheel(-30, WheelSource::Raw, now + 1);
+                CaptureZoomWheel(-30, WheelSource::Message, now + 2);
+                Check(g_pendingZoomWheel.delta == 0, "Raw Input then message counts the signed tick once");
+                CaptureZoomWheel(-30, WheelSource::Message, now + 3);
+                Check(g_pendingZoomWheel.delta == -30, "paired input does not suppress later message-only input");
+                CaptureZoomWheel(120, WheelSource::Raw, now + 4);
+                CaptureZoomWheel(120, WheelSource::Message, now + 100);
+                Check(g_pendingZoomWheel.delta == 210, "stale raw input does not suppress a new message");
 
-                InterlockedExchange(&g_rawWheelInputActive, 0);
                 ClearZoomWheelInput();
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 0);

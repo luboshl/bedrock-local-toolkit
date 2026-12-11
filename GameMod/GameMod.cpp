@@ -498,10 +498,17 @@ namespace
         std::lock_guard lock(g_zoomWheelMutex);
         return std::exchange(g_pendingZoomWheel, {});
     }
-    volatile LONG g_rawWheelInputActive = 0;
+    enum class WheelSource { Message, Raw };
+    struct WheelEcho
+    {
+        SHORT delta = 0;
+        WheelSource source = WheelSource::Message;
+        ULONGLONG receivedAt = 0;
+    };
+
+    std::array<WheelEcho, 32> g_wheelEchoes{};
+    size_t g_nextWheelEcho = 0;
     LONG g_zoomWheelRemainder = 0;
-    volatile LONG g_lastLegacyWheelDelta = 0;
-    volatile LONG64 g_lastLegacyWheelAt = 0;
     volatile LONG g_rawWheelEventLogged = 0;
     volatile LONG g_pointerWheelEventLogged = 0;
     volatile LONG g_messageWheelEventLogged = 0;
@@ -1725,7 +1732,10 @@ namespace
 
     void ClearZoomWheelInput()
     {
-        TakeZoomWheelInput();
+        std::lock_guard lock(g_zoomWheelMutex);
+        g_pendingZoomWheel = {};
+        g_wheelEchoes.fill({});
+        g_nextWheelEcho = 0;
         g_zoomWheelRemainder = 0;
     }
 
@@ -1921,26 +1931,23 @@ namespace
         if (wake) WakeZoomWorker();
     }
 
-    void CaptureLegacyWheel(SHORT delta)
+    void CaptureZoomWheel(SHORT delta, WheelSource source, ULONGLONG now)
     {
         std::lock_guard lock(g_zoomWheelMutex);
-        if (InterlockedCompareExchange(&g_rawWheelInputActive, 0, 0) == 0)
+        // Either input path may be the only one delivered after a focus or
+        // device change. Match each recent echo once without latching a source.
+        constexpr ULONGLONG echoWindowMs = 50;
+        for (auto& echo : g_wheelEchoes)
         {
-            InterlockedExchange(&g_lastLegacyWheelDelta, delta);
-            InterlockedExchange64(&g_lastLegacyWheelAt, static_cast<LONG64>(GetTickCount64()));
-            QueueZoomWheel(delta);
+            if (echo.delta == delta && echo.source != source && now - echo.receivedAt <= echoWindowMs)
+            {
+                echo.delta = 0;
+                return;
+            }
         }
-    }
-
-    void CaptureRawWheel(SHORT delta)
-    {
-        std::lock_guard lock(g_zoomWheelMutex);
-        const ULONGLONG now = GetTickCount64();
-        const bool pairedLegacyEvent = InterlockedCompareExchange(&g_rawWheelInputActive, 0, 0) == 0 &&
-            delta == InterlockedCompareExchange(&g_lastLegacyWheelDelta, 0, 0) &&
-            now - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_lastLegacyWheelAt, 0, 0)) <= 50;
-        InterlockedExchange(&g_rawWheelInputActive, 1);
-        if (!pairedLegacyEvent) QueueZoomWheel(delta);
+        g_wheelEchoes[g_nextWheelEcho] = {delta, source, now};
+        g_nextWheelEcho = (g_nextWheelEcho + 1) % g_wheelEchoes.size();
+        QueueZoomWheel(delta);
     }
 
     void FilterRawInputWheel(RAWINPUT& input)
@@ -1951,7 +1958,7 @@ namespace
 
         const SHORT delta = static_cast<SHORT>(mouse.usButtonData);
         if (delta == 0) return;
-        CaptureRawWheel(delta);
+        CaptureZoomWheel(delta, WheelSource::Raw, GetTickCount64());
         if (InterlockedCompareExchange(&g_rawWheelEventLogged, 1, 0) == 0)
         {
             LogZoomStatus("raw-wheel-filtered");
@@ -2945,7 +2952,7 @@ namespace
         // our worker's memory scans, hook installation and sleep intervals.
         const SHORT delta = static_cast<SHORT>(HIWORD(message.wParam));
         if (delta == 0) return false;
-        CaptureLegacyWheel(delta);
+        CaptureZoomWheel(delta, WheelSource::Message, GetTickCount64());
         const bool pointer = message.message == WM_POINTERWHEEL;
         message.message = WM_NULL;
         message.wParam = 0;
@@ -4540,9 +4547,6 @@ namespace
         RestoreGameInputHooks();
         InterlockedExchange(&g_zoomKeyDown, 0);
         g_trackedGameWindow = nullptr;
-        InterlockedExchange(&g_rawWheelInputActive, 0);
-        InterlockedExchange(&g_lastLegacyWheelDelta, 0);
-        InterlockedExchange64(&g_lastLegacyWheelAt, 0);
         ClearZoomWheelInput();
 
         FlushZoomStatusLogs();

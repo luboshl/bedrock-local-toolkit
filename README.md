@@ -55,19 +55,19 @@ K is reserved for the menu. The launcher flags conflicting shortcuts in older
 configurations. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 
 Zoom, Nametag, Always day, and Full Bright switches apply for the current
-session. Menu settings are saved to `bedrock-toolkit.ini`. Zoom settings apply
-after restarting the module. Nametag's HUD setting applies immediately, and
-FPS counter changes apply on its next configuration refresh. The menu preserves the BOM when saving UTF-8 configuration files.
+session. The menu saves settings to `bedrock-toolkit.ini` and applies Zoom and
+Nametag changes immediately. FPS counter changes apply on its next configuration
+refresh. The menu preserves the BOM when saving UTF-8 configuration files.
 
-Open **Settings** in Bedrock Local Toolkit to edit shortcuts, Zoom, Nametag, the FPS counter, and experimental compatibility. The editor updates `bedrock-toolkit.ini` next to the launcher and keeps other entries and comments. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Use **Reload from disk** to pick up external edits while the window is open. FPS counter settings apply live. For the other settings, restart the module by using Safe detach in gameplay, then close and reopen the toolkit. Restarting both Minecraft and the toolkit also applies the changes. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
+Open **Settings** in Bedrock Local Toolkit to edit shortcuts, Zoom, Nametag, the FPS counter, and experimental compatibility. The editor updates `bedrock-toolkit.ini` next to the launcher and keeps other entries and comments. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Use **Reload from disk** to pick up external edits while the window is open. Shortcuts and feature settings reload during gameplay. Experimental compatibility applies at the next module startup. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
 
 Under `[Zoom]`, `SensitivityAtFov25` and `SensitivityAtFov1` set the percentage of normal mouse rotation while the Zoom key is held. The defaults are 25% and 0.5%. At FOV 13 the default is 12.75%. Values between the endpoints interpolate linearly. Wider views use the FOV 25 value. Both settings accept 0–100, including decimals. The FOV 1 value must be at or below the FOV 25 value. Releasing Zoom immediately resumes normal mouse rotation. Minecraft's sensitivity slider keeps its value. These settings replace the old `MouseSensitivity` and `SensitivityScalingStrength` curve. Existing INIs without the new entries use the new defaults. Duplicate keys use the first entry in the section.
 
 `TransitionDurationMs` sets the zoom-in time and the zoom-out time from FOV 25 or wider. `ZoomOutDurationAtFov1Ms` sets the zoom-out time from FOV 1. Both accept 1–10,000 ms. With the shipped values of 125 and 500 ms, releasing at FOV 13 takes 312.5 ms. Scrolling outward uses the same calculation from the currently displayed FOV. Each transition starts on input and eases into its target.
 
-Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. Restart the module after editing the settings. The Zoom log reports whether the supported game's camera input profile validated.
+Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. The Zoom log reports whether the supported game's camera input profile validated.
 
-Under `[nametag]`, `show_when_hud_hidden=true` keeps your own name visible when F1 hides the HUD; it defaults to `true`. Set it to `false` to hide the name with the HUD. F7 still controls Nametag, and the name stays hidden in first person. Other actors' names and hovered-object labels retain their native HUD suppression. Restart the module to apply configuration changes.
+Under `[nametag]`, `show_when_hud_hidden=true` keeps your own name visible when F1 hides the HUD; it defaults to `true`. Set it to `false` to hide the name with the HUD. F7 still controls Nametag, and the name stays hidden in first person. Other actors' names and hovered-object labels retain their native HUD suppression.
 
 The FPS counter is enabled by default. In `bedrock-toolkit.ini` **next to the launcher**, configure it with:
 

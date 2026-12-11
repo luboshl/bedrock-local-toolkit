@@ -180,20 +180,20 @@ namespace
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
             "unavailable frame or input integration leaves the opening shortcut to the game");
         auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
-        auto previousConfig = g_menuConfig;
-        g_menuConfig = ZoomConfig{};
+        auto previousConfig = g_zoomConfig;
+        g_zoomConfig = ZoomConfig{};
         g_menuEditing = true;
-        EditMenuValue(ActivationKey, g_menuConfig.exitKey);
-        Check(g_menuEditing && g_menuConfig.zoomKey == 'T', "conflicting shortcut preserves old binding");
+        EditMenuValue(ActivationKey, g_zoomConfig.exitKey);
+        Check(g_menuEditing && g_zoomConfig.zoomKey == 'T', "conflicting shortcut preserves old binding");
         EditMenuValue(ActivationKey, 'C');
-        Check(!g_menuEditing && g_menuConfig.zoomKey == 'C', "supported shortcut saved");
+        Check(!g_menuEditing && g_zoomConfig.zoomKey == 'C' && g_liveZoomKey.load() == 'C', "supported shortcut applied live");
         g_menuEditing = true;
         g_menuEditValue = L"12.5";
         EditMenuValue(MenuTransition, VK_RETURN);
         Check(g_menuEditing, "animation duration rejects fractional milliseconds");
         g_menuEditValue = L"120";
         EditMenuValue(MenuTransition, VK_RETURN);
-        Check(!g_menuEditing && g_menuConfig.transitionDurationMs == 120, "whole animation duration saved");
+        Check(!g_menuEditing && g_zoomConfig.transitionDurationMs == 120, "whole animation duration saved");
         std::wstring saved;
         Check(ReadToolkitConfigValue(L"Shortcuts", L"Zoom", saved, config.Path()) && saved == L"C", "binding persists");
         Check(ReadToolkitConfigValue(L"Zoom", L"TransitionDurationMs", saved, config.Path()) && saved == L"120",
@@ -207,10 +207,8 @@ namespace
             ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov1", saved, config.Path()) && saved == L"2.5",
             "menu persists both endpoints and rejects an inverted sensitivity range");
 
-        const auto previousZoomConfig = g_zoomConfig;
         config.Set(L"Zoom", L"SensitivityAtFov25", L"12.345678");
         Check(LoadZoomConfigFromPath(config.Path()), "load the fractional upper endpoint");
-        g_menuConfig = g_zoomConfig;
         for (const auto row : {MenuSensitivity1, MenuSensitivity25})
         {
             g_menuEditing = true;
@@ -221,8 +219,7 @@ namespace
                 g_zoomConfig.zoomKey == 'C' && g_zoomConfig.transitionDurationMs == 120 &&
                 g_zoomConfig.zoomOutDurationAtFov1Ms == 612, "equal fractional endpoints survive a menu save and reload");
         }
-        g_zoomConfig = previousZoomConfig;
-        g_menuConfig = previousConfig;
+        ApplyLiveZoomConfig(previousConfig);
         g_toolkitConfigPath = previousPath;
         g_menuFeedback.clear();
         g_menuEditValue.clear();
@@ -232,13 +229,11 @@ namespace
     {
         TemporaryToolkitConfig config;
         auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
-        auto previousConfig = g_menuConfig;
-        auto previousZoomConfig = g_zoomConfig;
+        auto previousConfig = g_zoomConfig;
         const auto previousPress = g_pendingZoomPress;
         const LONG previousSession = g_cameraSession;
         const LONG previousReleasePass = g_zoomReleasePassPending;
         const LONG previousKeyDown = g_zoomKeyDown;
-        g_menuConfig = ZoomConfig{};
         g_zoomConfig = ZoomConfig{};
         g_menuOpen.store(true);
 
@@ -269,10 +264,10 @@ namespace
         CaptureMenuKey(systemKey, false, true);
         ApplyMenuKey(VK_F10, false);
         Check(g_menuEditing && !g_menuFeedback.empty(), "conflicting F10 reports a conflict");
-        g_menuConfig.exitKey = VK_F11;
+        g_zoomConfig.exitKey = VK_F11;
         ApplyMenuKey(VK_F10, false);
         std::wstring saved;
-        Check(!g_menuEditing && g_menuConfig.zoomKey == VK_F10 &&
+        Check(!g_menuEditing && g_zoomConfig.zoomKey == VK_F10 &&
             ReadToolkitConfigValue(L"Shortcuts", L"Zoom", saved, config.Path()) && saved == L"F10",
             "non-Alt F10 system key saves an available shortcut");
 
@@ -284,8 +279,7 @@ namespace
         InterlockedExchange(&g_zoomReleasePassPending, previousReleasePass);
         InterlockedExchange(&g_zoomKeyDown, previousKeyDown);
         InterlockedExchange(&g_shortcutNeedsRelease[zoomKey.vkCode], previousNeedsRelease);
-        g_menuConfig = previousConfig;
-        g_zoomConfig = previousZoomConfig;
+        ApplyLiveZoomConfig(previousConfig);
         g_toolkitConfigPath = previousPath;
     }
 
@@ -536,7 +530,7 @@ namespace
         Check(fpscounter::LoadSettings(config.Path()).enabled && fpscounter::LoadSettings(config.Path()).fontSize == 36 &&
             g_zoomConfig.firstPersonFov == original.firstPersonFov &&
             g_zoomConfig.zoomKey == original.zoomKey,
-            "live FPS settings are independent of restart-only Zoom and shortcut settings");
+            "live FPS settings are independent of invalid Zoom and shortcut settings");
         config.Set(L"fps_counter", L"font_size", L"12");
         Check(fpscounter::LoadSettings(config.Path()).fontSize == 12, "FPS font size accepts its minimum");
         config.Set(L"fps_counter", L"font_size", L"48");

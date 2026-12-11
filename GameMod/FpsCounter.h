@@ -16,6 +16,7 @@
 namespace fpscounter
 {
     using StatusLogger = void(*)(const char*);
+    using SettingsPoll = void(*)(const std::wstring&);
     constexpr wchar_t kWindowClass[] = L"BedrockToolkit.FpsCounter";
     constexpr BYTE kBackgroundAlpha = 166; // 65% opacity, rounded to an 8-bit alpha.
     constexpr int kDefaultFontSize = 32;
@@ -162,11 +163,13 @@ namespace fpscounter
             decltype(&toolkitfont::Create) createFont = toolkitfont::Create)
             : foregroundWindow_(foregroundWindow), createFont_(createFont) {}
 
-        bool Start(HMODULE module, const std::wstring& configPath, StatusLogger logger = nullptr)
+        bool Start(HMODULE module, const std::wstring& configPath, StatusLogger logger = nullptr,
+            SettingsPoll settingsPoll = nullptr)
         {
             module_ = module;
             configPath_ = configPath;
             logger_ = logger;
+            settingsPoll_ = settingsPoll;
             stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (stop_ == nullptr) return false;
             thread_ = CreateThread(nullptr, 0, Run, this, 0, nullptr);
@@ -287,6 +290,7 @@ namespace fpscounter
         {
             do
             {
+                if (settingsPoll_) settingsPoll_(configPath_);
                 const HWND game = gameWindow_.load();
                 if (IsWindow(game)) RunOverlay(game);
             } while (WaitForSingleObject(stop_, 100) == WAIT_TIMEOUT);
@@ -361,6 +365,7 @@ namespace fpscounter
                 const ULONGLONG now = GetTickCount64();
                 if (lastConfigRead == 0 || now - lastConfigRead >= 500)
                 {
+                    if (settingsPoll_) settingsPoll_(configPath_);
                     const auto settings = LoadSettings(configPath_);
                     enabled_.store(settings.enabled);
                     const int nextFontSize = settings.fontSize;
@@ -462,6 +467,7 @@ namespace fpscounter
         std::wstring configPath_;
         std::wstring fontPath_;
         StatusLogger logger_ = nullptr;
+        SettingsPoll settingsPoll_ = nullptr;
         std::atomic<bool> enabled_{false};
         std::atomic<Presentation> presentation_{Presentation::Unavailable};
         std::atomic<HWND> gameWindow_{nullptr};

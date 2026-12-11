@@ -110,6 +110,8 @@ namespace
         bool allowUnsupportedGameVersion = false;
     };
     ZoomConfig g_zoomConfig;
+    std::atomic<int> g_liveZoomKey{'T'};
+    std::atomic<float> g_liveSmoothingStrength{0};
 
     bool ZoomFovForPerspective(const ZoomConfig& config, int perspective, float& target)
     {
@@ -684,7 +686,7 @@ namespace
     bool IsZoomKeyDown()
     {
         return InterlockedCompareExchange(&g_zoomKeyDown, 0, 0) != 0 ||
-            (g_zoomKeyboardHook == nullptr && (GetAsyncKeyState(g_zoomConfig.zoomKey) & 0x8000) != 0);
+            (g_zoomKeyboardHook == nullptr && (GetAsyncKeyState(g_liveZoomKey.load()) & 0x8000) != 0);
     }
 
     bool IsFovPattern(const float values[5])
@@ -993,7 +995,7 @@ namespace
         if (length > 0) g_diagnosticWriter.Submit(g_fullBrightLogPath.c_str(), line, static_cast<size_t>(length));
     }
 
-    bool LoadZoomConfigFromPath(const std::wstring& configPath)
+    bool ReadZoomConfig(const std::wstring& configPath, ZoomConfig& config)
     {
         std::wstring decoded;
         if (!ReadUtf8BomConfig(configPath, decoded)) return false;
@@ -1073,7 +1075,15 @@ namespace
         for (size_t i = 0; i < std::size(keys); ++i)
             for (size_t j = i + 1; j < std::size(keys); ++j)
                 if (keys[i] == keys[j]) return false;
-        g_zoomConfig = loaded;
+        config = loaded;
+        return true;
+    }
+
+    bool LoadZoomConfigFromPath(const std::wstring& configPath)
+    {
+        if (!ReadZoomConfig(configPath, g_zoomConfig)) return false;
+        g_liveZoomKey.store(g_zoomConfig.zoomKey);
+        g_liveSmoothingStrength.store(g_zoomConfig.cameraSmoothingEnabled ? g_zoomConfig.cameraSmoothingStrength : 0);
         return true;
     }
 
@@ -1692,7 +1702,7 @@ namespace
             g_trackedGameWindow != nullptr &&
             IsZoomKeyDown() &&
             (GetAsyncKeyState(VK_ESCAPE) & 0x8000) == 0 && ModuleShortcutsAllowed(g_trackedGameWindow) &&
-            !ShortcutNeedsRelease(g_zoomConfig.zoomKey);
+            !ShortcutNeedsRelease(g_liveZoomKey.load());
     }
 
     zoom::TurnDelta ScaleZoomTurn(zoom::TurnDelta delta, float scale)
@@ -1746,8 +1756,9 @@ namespace
             {
                 const float scale = g_cameraTurnScale.load();
                 auto output = ScaleZoomTurn({delta[1], delta[0]}, scale);
-                if (g_zoomConfig.cameraSmoothingEnabled)
-                    output = filter.Update(player, session, output, ZoomTimeMs(), g_zoomConfig.cameraSmoothingStrength);
+                const float strength = g_liveSmoothingStrength.load();
+                if (strength > 0) output = filter.Update(player, session, output, ZoomTimeMs(), strength);
+                else filter.Reset();
                 filtered[0] = static_cast<float>(output.pitch);
                 filtered[1] = static_cast<float>(output.yaw);
                 delta = filtered;
@@ -1863,11 +1874,12 @@ namespace
         static volatile LONG suppressedLogged = 0;
         if (input.header.dwType != RIM_TYPEKEYBOARD) return;
 
+        const int zoomKey = g_liveZoomKey.load();
         RAWKEYBOARD& keyboard = input.data.keyboard;
-        if (keyboard.VKey != static_cast<USHORT>(g_zoomConfig.zoomKey)) return;
+        if (keyboard.VKey != static_cast<USHORT>(zoomKey)) return;
         if ((keyboard.Flags & RI_KEY_BREAK) != 0 &&
             AcknowledgeZoomKeyReleasePass(kZoomReleasePassRawInput)) return;
-        if (!g_zoomEnabled.load() || !shortcutsAllowed || ShortcutNeedsRelease(g_zoomConfig.zoomKey)) return;
+        if (!g_zoomEnabled.load() || !shortcutsAllowed || ShortcutNeedsRelease(zoomKey)) return;
         keyboard.MakeCode = 0;
         keyboard.Flags = RI_KEY_BREAK;
         keyboard.VKey = 0;
@@ -2264,13 +2276,14 @@ namespace
         bool shortcutsAllowed)
     {
         static volatile LONG suppressedLogged = 0;
+        const int zoomKey = g_liveZoomKey.load();
         if (stateArray == nullptr || !g_zoomEnabled.load() || !shortcutsAllowed ||
-            ShortcutNeedsRelease(g_zoomConfig.zoomKey)) return validCount;
+            ShortcutNeedsRelease(zoomKey)) return validCount;
 
         const uint32_t boundedCount = (std::min)(stateArrayCount, validCount);
         for (uint32_t index = 0; index < boundedCount; ++index)
         {
-            if (stateArray[index].virtualKey != static_cast<uint8_t>(g_zoomConfig.zoomKey)) continue;
+            if (stateArray[index].virtualKey != static_cast<uint8_t>(zoomKey)) continue;
             if (index + 1 < boundedCount)
             {
                 std::memmove(&stateArray[index], &stateArray[index + 1],
@@ -2291,7 +2304,7 @@ namespace
         const uint32_t count = (std::min)(stateArrayCount, validCount);
         for (uint32_t i = 0; i < count; ++i)
         {
-            if (stateArray[i].virtualKey == static_cast<uint8_t>(g_zoomConfig.zoomKey))
+            if (stateArray[i].virtualKey == static_cast<uint8_t>(g_liveZoomKey.load()))
                 return FilterZoomKey(stateArray, stateArrayCount, validCount,
                     ModuleShortcutsAllowed(g_trackedGameWindow));
         }
@@ -2319,22 +2332,22 @@ namespace
         return FilterZoomKey(stateArray, stateArrayCount, validCount);
     }
 
-    bool ShouldHideZoomKeyFromGame(bool shortcutsAllowed)
+    bool ShouldHideZoomKeyFromGame(bool shortcutsAllowed, int zoomKey = g_liveZoomKey.load())
     {
-        return g_zoomEnabled.load() && g_zoomConfig.zoomKey > 0 && g_zoomConfig.zoomKey <= 0xFF &&
-            shortcutsAllowed && !ShortcutNeedsRelease(g_zoomConfig.zoomKey);
+        return g_zoomEnabled.load() && zoomKey > 0 && zoomKey <= 0xFF &&
+            shortcutsAllowed && !ShortcutNeedsRelease(zoomKey);
     }
 
-    bool ShouldHideZoomKeyFromGame()
+    bool ShouldHideZoomKeyFromGame(int zoomKey)
     {
-        return ShouldHideZoomKeyFromGame(ModuleShortcutsAllowed(g_trackedGameWindow));
+        return ShouldHideZoomKeyFromGame(ModuleShortcutsAllowed(g_trackedGameWindow), zoomKey);
     }
 
     SHORT WINAPI FilteredGetAsyncKeyState(int virtualKey)
     {
         if (g_originalGetAsyncKeyState == nullptr) return 0;
         if (MenuCapturesGameCall(reinterpret_cast<uintptr_t>(_ReturnAddress()))) return 0;
-        if (virtualKey == g_zoomConfig.zoomKey && ShouldHideZoomKeyFromGame())
+        if (virtualKey == g_liveZoomKey.load() && ShouldHideZoomKeyFromGame(virtualKey))
         {
             static volatile LONG logged = 0;
             if (InterlockedCompareExchange(&logged, 1, 0) == 0)
@@ -2348,7 +2361,7 @@ namespace
     {
         if (g_originalGetKeyState == nullptr) return 0;
         if (MenuCapturesGameCall(reinterpret_cast<uintptr_t>(_ReturnAddress()))) return 0;
-        if (virtualKey == g_zoomConfig.zoomKey && ShouldHideZoomKeyFromGame())
+        if (virtualKey == g_liveZoomKey.load() && ShouldHideZoomKeyFromGame(virtualKey))
         {
             static volatile LONG logged = 0;
             if (InterlockedCompareExchange(&logged, 1, 0) == 0)
@@ -2367,11 +2380,12 @@ namespace
             std::fill_n(state, 256, BYTE{});
             return result;
         }
-        if (result && state != nullptr && g_zoomConfig.zoomKey > 0 && g_zoomConfig.zoomKey <= 0xFF &&
-            (state[g_zoomConfig.zoomKey] & 0x80) != 0 && ShouldHideZoomKeyFromGame())
+        const int zoomKey = g_liveZoomKey.load();
+        if (result && state != nullptr && zoomKey > 0 && zoomKey <= 0xFF &&
+            (state[zoomKey] & 0x80) != 0 && ShouldHideZoomKeyFromGame(zoomKey))
         {
             static volatile LONG logged = 0;
-            state[g_zoomConfig.zoomKey] = 0;
+            state[zoomKey] = 0;
             if (InterlockedCompareExchange(&logged, 1, 0) == 0)
                 LogZoomStatus("getkeyboardstate-zoom-key-suppressed");
         }
@@ -2907,14 +2921,15 @@ namespace
                 message->lParam = 0;
                 return 0;
             }
+            const int zoomKey = g_liveZoomKey.load();
             const bool zoomKeyUp = (message->message == WM_KEYUP || message->message == WM_SYSKEYUP) &&
-                message->wParam == static_cast<WPARAM>(g_zoomConfig.zoomKey);
+                message->wParam == static_cast<WPARAM>(zoomKey);
             const bool passZoomKeyUp = zoomKeyUp &&
                 AcknowledgeZoomKeyReleasePass(kZoomReleasePassMessage);
             if (!passZoomKeyUp &&
                 (message->message == WM_KEYDOWN || message->message == WM_KEYUP ||
                     message->message == WM_SYSKEYDOWN || message->message == WM_SYSKEYUP) &&
-                message->wParam == static_cast<WPARAM>(g_zoomConfig.zoomKey) && ShouldHideZoomKeyFromGame())
+                message->wParam == static_cast<WPARAM>(zoomKey) && ShouldHideZoomKeyFromGame(zoomKey))
             {
                 static volatile LONG suppressedLogged = 0;
                 message->message = WM_NULL;
@@ -3283,10 +3298,8 @@ namespace
         double minimum;
         double maximum;
         double step;
-        bool restart;
     };
 
-    ZoomConfig g_menuConfig;
     bool g_menuFpsEnabled = true;
     int g_menuFpsSize = fpscounter::kDefaultFontSize;
     bool g_menuFpsReady = false;
@@ -3314,23 +3327,121 @@ namespace
             static_cast<int>(number) : kDefaultBlur;
     }
 
+    struct LiveSettings
+    {
+        std::optional<ZoomConfig> zoom;
+        fpscounter::Settings fps;
+        int blur;
+        unsigned int revision;
+    };
+
+    std::mutex g_liveSettingsMutex;
+    std::optional<LiveSettings> g_pendingSettings;
+    std::atomic<unsigned int> g_settingsRevision{0};
+
+    void PollLiveSettings(const std::wstring& path)
+    {
+        static WIN32_FILE_ATTRIBUTE_DATA previous{};
+        static unsigned int previousRevision = 0;
+        static bool initialized = false;
+        const auto readStamp = [&](WIN32_FILE_ATTRIBUTE_DATA& attributes)
+        {
+            return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes) ||
+                GetLastError() == ERROR_FILE_NOT_FOUND;
+        };
+        const auto sameStamp = [](const WIN32_FILE_ATTRIBUTE_DATA& first, const WIN32_FILE_ATTRIBUTE_DATA& second)
+        {
+            return CompareFileTime(&first.ftLastWriteTime, &second.ftLastWriteTime) == 0 &&
+                first.nFileSizeHigh == second.nFileSizeHigh && first.nFileSizeLow == second.nFileSizeLow;
+        };
+        WIN32_FILE_ATTRIBUTE_DATA current{};
+        if (!readStamp(current)) return;
+        const auto revision = g_settingsRevision.load();
+        if (initialized && revision == previousRevision && sameStamp(current, previous)) return;
+        ZoomConfig config;
+        LiveSettings settings{std::nullopt, fpscounter::LoadSettings(path), LoadMenuBlur(path), revision};
+        if (ReadZoomConfig(path, config)) settings.zoom = config;
+        WIN32_FILE_ATTRIBUTE_DATA latest{};
+        if (!readStamp(latest) || !sameStamp(current, latest) || revision != g_settingsRevision.load()) return;
+        std::lock_guard lock(g_liveSettingsMutex);
+        g_pendingSettings = settings;
+        previous = current;
+        previousRevision = revision;
+        initialized = true;
+    }
+
+    void ApplyLiveZoomConfig(ZoomConfig next)
+    {
+        // The build compatibility policy is determined once, during startup.
+        next.allowUnsupportedGameVersion = g_zoomConfig.allowUnsupportedGameVersion;
+        const bool changedKey = next.zoomKey != g_zoomConfig.zoomKey;
+        for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
+            {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
+            {g_zoomConfig.alwaysDayKey, next.alwaysDayKey}, {g_zoomConfig.fullBrightKey, next.fullBrightKey}})
+            if (oldKey != newKey) ObserveShortcut(newKey, (GetAsyncKeyState(newKey) & 0x8000) != 0, false);
+
+        float target = 0;
+        bool retarget = false;
+        if (g_zoom.active && !g_zoom.restoring && !g_zoomRestorePending)
+        {
+            const int perspective = nametag::Perspective(g_zoom.target.options);
+            float previous = 0;
+            retarget = ZoomFovForPerspective(g_zoomConfig, perspective, previous) &&
+                ZoomFovForPerspective(next, perspective, target) && target != previous;
+        }
+        g_zoomConfig = next;
+        g_liveSmoothingStrength.store(next.cameraSmoothingEnabled ? next.cameraSmoothingStrength : 0);
+        InterlockedExchange(&nametag::showWhenHudHidden, next.showNametagWhenHudHidden);
+        if (changedKey)
+        {
+            g_pendingZoomPress = {};
+            g_pendingZoomReleaseAt.reset();
+            ClearZoomWheelInput();
+            InterlockedExchange(&g_zoomKeyDown, 0);
+            InterlockedExchange(&g_zoomReleasePassPending, 0);
+            g_liveZoomKey.store(next.zoomKey);
+            BeginZoomRestoreTransition();
+        }
+        else if (retarget)
+        {
+            g_zoom.currentZoomValue = target;
+            StartZoomTransition(g_zoom, target, ZoomTimeMs());
+        }
+    }
+
+    void ApplyPendingSettings()
+    {
+        std::optional<LiveSettings> settings;
+        {
+            std::unique_lock lock(g_liveSettingsMutex, std::try_to_lock);
+            if (!lock.owns_lock()) return;
+            settings = std::exchange(g_pendingSettings, std::nullopt);
+        }
+        if (!settings || settings->revision != g_settingsRevision.load()) return;
+        if (settings->zoom) ApplyLiveZoomConfig(*settings->zoom);
+        g_menuFpsEnabled = settings->fps.enabled;
+        g_menuFpsSize = settings->fps.fontSize;
+        if (!g_menuBlurDragging) g_menuBlur = settings->blur;
+        g_menuDirty = true;
+    }
+
     MenuSetting SettingForRow(int row)
     {
-        const auto& config = g_menuConfig;
+        const auto& config = g_zoomConfig;
         switch (row)
         {
-        case BlurStrength: return {L"ClientMenu", L"BackgroundBlurStrength", double(g_menuBlur), 0, kMaxBlur, 1, false};
-        case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, 1, 120, 1, true};
-        case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, 1, 120, 1, true};
-        case MenuTransition: return {L"Zoom", L"TransitionDurationMs", double(config.transitionDurationMs), 1, 10000, 25, true};
-        case MenuZoomOutDuration: return {L"Zoom", L"ZoomOutDurationAtFov1Ms", double(config.zoomOutDurationAtFov1Ms), 1, 10000, 25, true};
-        case MenuSensitivity25: return {L"Zoom", L"SensitivityAtFov25", config.sensitivityAtFov25, config.sensitivityAtFov1, 100, 1, true};
-        case MenuSensitivity1: return {L"Zoom", L"SensitivityAtFov1", config.sensitivityAtFov1, 0, config.sensitivityAtFov25, 0.1, true};
-        case MenuSmoothing: return {L"Zoom", L"CameraSmoothingEnabled", double(config.cameraSmoothingEnabled), 0, 1, 0, true};
-        case MenuSmoothingStrength: return {L"Zoom", L"CameraSmoothingStrength", config.cameraSmoothingStrength, 1, 10, 1, true};
-        case MenuNametagHud: return {L"nametag", L"show_when_hud_hidden", double(config.showNametagWhenHudHidden), 0, 1, 0, false};
-        case MenuFps: return {L"fps_counter", L"enabled", double(g_menuFpsEnabled), 0, 1, 0, false};
-        case MenuFpsSize: return {L"fps_counter", L"font_size", double(g_menuFpsSize), 12, 48, 1, false};
+        case BlurStrength: return {L"ClientMenu", L"BackgroundBlurStrength", double(g_menuBlur), 0, kMaxBlur, 1};
+        case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, 1, 120, 1};
+        case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, 1, 120, 1};
+        case MenuTransition: return {L"Zoom", L"TransitionDurationMs", double(config.transitionDurationMs), 1, 10000, 25};
+        case MenuZoomOutDuration: return {L"Zoom", L"ZoomOutDurationAtFov1Ms", double(config.zoomOutDurationAtFov1Ms), 1, 10000, 25};
+        case MenuSensitivity25: return {L"Zoom", L"SensitivityAtFov25", config.sensitivityAtFov25, config.sensitivityAtFov1, 100, 1};
+        case MenuSensitivity1: return {L"Zoom", L"SensitivityAtFov1", config.sensitivityAtFov1, 0, config.sensitivityAtFov25, 0.1};
+        case MenuSmoothing: return {L"Zoom", L"CameraSmoothingEnabled", double(config.cameraSmoothingEnabled), 0, 1, 0};
+        case MenuSmoothingStrength: return {L"Zoom", L"CameraSmoothingStrength", config.cameraSmoothingStrength, 1, 10, 1};
+        case MenuNametagHud: return {L"nametag", L"show_when_hud_hidden", double(config.showNametagWhenHudHidden), 0, 1, 0};
+        case MenuFps: return {L"fps_counter", L"enabled", double(g_menuFpsEnabled), 0, 1, 0};
+        case MenuFpsSize: return {L"fps_counter", L"font_size", double(g_menuFpsSize), 12, 48, 1};
         default: return {};
         }
     }
@@ -3354,27 +3465,29 @@ namespace
             return;
         }
 
+        auto nextConfig = g_zoomConfig;
         switch (row)
         {
         case BlurStrength: g_menuBlur = static_cast<int>(next); break;
-        case MenuFirstFov: g_menuConfig.firstPersonFov = static_cast<float>(next); break;
-        case MenuThirdFov: g_menuConfig.thirdPersonFov = static_cast<float>(next); break;
-        case MenuTransition: g_menuConfig.transitionDurationMs = static_cast<ULONGLONG>(next); break;
-        case MenuZoomOutDuration: g_menuConfig.zoomOutDurationAtFov1Ms = static_cast<ULONGLONG>(next); break;
-        case MenuSensitivity25: g_menuConfig.sensitivityAtFov25 = static_cast<float>(next); break;
-        case MenuSensitivity1: g_menuConfig.sensitivityAtFov1 = static_cast<float>(next); break;
-        case MenuSmoothing: g_menuConfig.cameraSmoothingEnabled = next != 0; break;
-        case MenuSmoothingStrength: g_menuConfig.cameraSmoothingStrength = static_cast<float>(next); break;
+        case MenuFirstFov: nextConfig.firstPersonFov = static_cast<float>(next); break;
+        case MenuThirdFov: nextConfig.thirdPersonFov = static_cast<float>(next); break;
+        case MenuTransition: nextConfig.transitionDurationMs = static_cast<ULONGLONG>(next); break;
+        case MenuZoomOutDuration: nextConfig.zoomOutDurationAtFov1Ms = static_cast<ULONGLONG>(next); break;
+        case MenuSensitivity25: nextConfig.sensitivityAtFov25 = static_cast<float>(next); break;
+        case MenuSensitivity1: nextConfig.sensitivityAtFov1 = static_cast<float>(next); break;
+        case MenuSmoothing: nextConfig.cameraSmoothingEnabled = next != 0; break;
+        case MenuSmoothingStrength: nextConfig.cameraSmoothingStrength = static_cast<float>(next); break;
         case MenuNametagHud:
-            g_menuConfig.showNametagWhenHudHidden = next != 0;
-            InterlockedExchange(&nametag::showWhenHudHidden, next != 0);
+            nextConfig.showNametagWhenHudHidden = next != 0;
             break;
         case MenuFps: g_menuFpsEnabled = next != 0; break;
         case MenuFpsSize: g_menuFpsSize = static_cast<int>(next); break;
         }
         g_menuEditing = false;
+        ++g_settingsRevision;
+        ApplyLiveZoomConfig(nextConfig);
         LogZoomStatus("client-menu-setting-saved");
-        g_menuFeedback = setting.restart ? L"Saved. Restart the toolkit to apply Zoom settings." : L"Setting saved";
+        g_menuFeedback = L"Setting saved";
     }
 
     std::wstring KeyName(int key)
@@ -3393,9 +3506,10 @@ namespace
     {
         if (row == ActivationKey)
         {
+            auto nextConfig = g_zoomConfig;
             const auto name = KeyName(key);
-            if (name.empty() || key == 'K' || key == g_menuConfig.nametagKey || key == g_menuConfig.alwaysDayKey ||
-                key == g_menuConfig.fullBrightKey || key == g_menuConfig.exitKey)
+            if (name.empty() || key == 'K' || key == nextConfig.nametagKey || key == nextConfig.alwaysDayKey ||
+                key == nextConfig.fullBrightKey || key == nextConfig.exitKey)
             {
                 g_menuFeedback = L"Choose a supported, unused shortcut.";
                 return;
@@ -3405,9 +3519,11 @@ namespace
                 g_menuFeedback = L"Could not save the shortcut.";
                 return;
             }
-            g_menuConfig.zoomKey = key;
+            nextConfig.zoomKey = key;
+            ++g_settingsRevision;
+            ApplyLiveZoomConfig(nextConfig);
             g_menuEditing = false;
-            g_menuFeedback = L"Saved. Restart the toolkit to apply Zoom settings.";
+            g_menuFeedback = L"Setting saved";
             return;
         }
         if (key == VK_RETURN)
@@ -3637,7 +3753,7 @@ namespace
                 view.values[control] = setting.step ? numeric : setting.value ? L"On" : L"Off";
             }
         }
-        view.values[ActivationKey] = KeyName(g_menuConfig.zoomKey);
+        view.values[ActivationKey] = KeyName(g_zoomConfig.zoomKey);
         view.values[OpenKey] = L"K";
         view.values[CloseKeys] = L"Esc / K";
         if (g_menuEditing) view.values[view.navigation.Selected()] = g_menuEditValue + L"_";
@@ -3766,13 +3882,12 @@ namespace
         // back to synchronous writes on the keyboard-hook owner.
         g_diagnosticWriter.Start();
         const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
-            [](const char* event) { LogZoomStatus(event); }) && InstallMinecraftGameUpdateHook();
+            [](const char* event) { LogZoomStatus(event); }, PollLiveSettings) && InstallMinecraftGameUpdateHook();
         g_fpsCounter.Publish(GetGameWindow(), false, fpsFrameSourceReady);
         toolkitfont::LoadGameFont(g_menuFontPath);
         const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);
         g_menuPainter.Start(configFolder + L"menu-avatar.bmp", g_menuFontPath,
             toolkitfont::GameAssetPath(L"data\\resource_packs\\vanilla\\font\\minecraft-ten.ttf"));
-        g_menuConfig = g_zoomConfig;
         nametag::Initialize(g_gameModuleBase, g_supportedBuild, g_zoomConfig.showNametagWhenHudHidden);
         LogNametagStatus("initialize");
         alwaysday::Initialize(g_gameModuleBase, g_supportedBuild);
@@ -3874,6 +3989,7 @@ namespace
                 break;
             }
 
+            ApplyPendingSettings();
             const HWND gameWindow = GetGameWindow();
             g_trackedGameWindow = gameWindow;
             menupresent::window.store(gameWindow);
@@ -4386,6 +4502,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
     if (!LoadZoomConfig())
     {
         g_zoomConfig = {};
+        g_liveZoomKey.store(g_zoomConfig.zoomKey);
+        g_liveSmoothingStrength.store(0);
         LogZoomStatus("zoom-config-invalid-using-defaults");
     }
     else

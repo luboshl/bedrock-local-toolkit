@@ -25,13 +25,13 @@ namespace clientmenu
         Gdiplus::RectF title;
         Gdiplus::RectF viewport;
         Gdiplus::RectF scrollThumb;
-        int scroll = 0; // Wheel units, with WHEEL_DELTA units per row.
+        float scroll = 0; // Wheel units, with WHEEL_DELTA units per row.
         int maxScroll = 0;
         float rowHeight = 0;
         float rowPitch = 0;
         int columns;
 
-        Layout(int width, int height, const Navigation& nav, int requestedScroll = 0)
+        Layout(int width, int height, const Navigation& nav, float requestedScroll = 0)
         {
             using Gdiplus::RectF;
             // Reserve 4% on each side for the glow and 6% below for the longer shadow.
@@ -79,7 +79,7 @@ namespace clientmenu
             const float contentHeight = rows * rowPitch - gap;
             const float overflow = (std::max)(0.f, contentHeight - viewport.Height);
             maxScroll = int(std::ceil(overflow / rowPitch * WHEEL_DELTA - .001f));
-            scroll = std::clamp(requestedScroll, 0, maxScroll);
+            scroll = std::clamp(requestedScroll, 0.f, static_cast<float>(maxScroll));
             const float offset = (std::min)(overflow, scroll * rowPitch / WHEEL_DELTA);
             if (maxScroll > 0)
             {
@@ -102,17 +102,12 @@ namespace clientmenu
 
         int ScrollToIndex(int index) const
         {
-            if (index == 0) return scroll;
+            if (index == 0) return static_cast<int>(std::lround(scroll));
             const int row = (index - 1) / columns;
             const float hidden = row * rowPitch + rowHeight - viewport.Height;
             const int bottom = std::clamp(int(std::ceil(hidden / rowPitch * WHEEL_DELTA)), 0, maxScroll);
             const int top = (std::min)(row * WHEEL_DELTA, maxScroll);
-            return std::clamp(scroll, bottom, top);
-        }
-
-        int ScrollWheel(int delta, float x, float y) const
-        {
-            return viewport.Contains(x, y) ? std::clamp(scroll - delta, 0, maxScroll) : scroll;
+            return std::clamp(static_cast<int>(std::lround(scroll)), bottom, top);
         }
 
         // The General slider shares these endpoints for painting and pointer input.

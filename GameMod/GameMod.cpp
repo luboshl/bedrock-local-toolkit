@@ -296,7 +296,17 @@ namespace
     using namespace clientmenu;
     Navigation g_menuNavigation;
     Painter g_menuPainter;
-    int g_menuScroll = 0;
+    float g_menuScroll = 0;
+    float g_menuScrollFrom = 0;
+    float g_menuScrollTarget = 0;
+    double g_menuScrollStartedAt = 0;
+    double g_menuScrollPaintedAt = 0;
+
+    void SetMenuScroll(float position)
+    {
+        g_menuScroll = position;
+        g_menuScrollTarget = position;
+    }
     bool g_menuDirty = false;
     bool g_menuSuspended = false;
     SIZE g_menuSize{};
@@ -3740,7 +3750,7 @@ namespace
             if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                 GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000)
                 return;
-            g_menuScroll = 0;
+            SetMenuScroll(0);
             g_menuEditing = false;
             g_menuFeedback.clear();
             g_menuNavigation.Show(Page::Home);
@@ -3766,7 +3776,7 @@ namespace
                 if (key == VK_RETURN || key == VK_APPS) return;
                 g_menuHasSelection = true;
                 const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
-                g_menuScroll = layout.ScrollToIndex(g_menuNavigation.index);
+                SetMenuScroll(static_cast<float>(layout.ScrollToIndex(g_menuNavigation.index)));
                 g_menuFeedback.clear();
                 g_menuDirty = true;
                 return;
@@ -3785,11 +3795,11 @@ namespace
                 else if (setting.step) SaveMenuNumber(control, std::clamp(setting.value +
                     (key == VK_RIGHT ? setting.step : -setting.step), setting.minimum, setting.maximum));
             }
-            if (page != g_menuNavigation.page) g_menuScroll = 0;
+            if (page != g_menuNavigation.page) SetMenuScroll(0);
             else
             {
                 const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
-                g_menuScroll = layout.ScrollToIndex(g_menuNavigation.index);
+                SetMenuScroll(static_cast<float>(layout.ScrollToIndex(g_menuNavigation.index)));
             }
         }
         g_menuDirty = true;
@@ -3846,8 +3856,17 @@ namespace
         if (event.kind == MenuMouseEvent::Wheel)
         {
             if (g_menuBlurDragging) return;
-            g_menuScroll = layout.ScrollWheel(event.delta, x, y);
-            g_menuDirty |= g_menuScroll != layout.scroll;
+            if (layout.viewport.Contains(x, y))
+            {
+                const float target = std::clamp(g_menuScrollTarget - event.delta,
+                    0.f, static_cast<float>(layout.maxScroll));
+                if (target != g_menuScrollTarget)
+                {
+                    g_menuScrollFrom = g_menuScroll;
+                    g_menuScrollTarget = target;
+                    g_menuScrollStartedAt = ZoomTimeMs();
+                }
+            }
         }
         else
         {
@@ -3875,7 +3894,7 @@ namespace
             if (page != g_menuNavigation.page)
             {
                 g_menuHasSelection = false;
-                g_menuScroll = 0;
+                SetMenuScroll(0);
                 g_menuFeedback.clear();
             }
             g_menuDirty = true;
@@ -3892,8 +3911,8 @@ namespace
         {
             g_menuSize = {width, height};
             const Layout layout(width, height, g_menuNavigation, g_menuScroll);
-            g_menuScroll = g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection)
-                ? layout.ScrollToIndex(g_menuNavigation.index) : layout.scroll;
+            SetMenuScroll(g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection)
+                ? static_cast<float>(layout.ScrollToIndex(g_menuNavigation.index)) : layout.scroll);
             g_menuDirty = true;
         }
         std::array<MenuMouseEvent, 512> events;
@@ -3903,7 +3922,17 @@ namespace
             count = std::exchange(g_menuMouseCount, 0);
             std::copy_n(g_menuMouseEvents.begin(), count, events.begin());
         }
+        // Hit-test mouse events against the same position as the last published bitmap.
         for (size_t i = 0; i < count; ++i) UseMenuMouseEvent(events[i]);
+        const double now = ZoomTimeMs();
+        if (g_menuScroll != g_menuScrollTarget && now - g_menuScrollPaintedAt >= 12)
+        {
+            const float t = static_cast<float>(std::clamp((now - g_menuScrollStartedAt) / 150.0, 0.0, 1.0));
+            const float remaining = 1 - t;
+            g_menuScroll = std::lerp(g_menuScrollFrom, g_menuScrollTarget, 1 - remaining * remaining * remaining);
+            g_menuScrollPaintedAt = now;
+            g_menuDirty = true;
+        }
         if (g_menuBlurDragging)
         {
             POINT point{};

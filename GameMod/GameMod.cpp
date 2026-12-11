@@ -3933,6 +3933,18 @@ namespace
         }
     }
 
+    bool AdvanceMenuScroll(double now)
+    {
+        if (g_menuScroll == g_menuScrollTarget || now - g_menuScrollPaintedAt < 12)
+            return false;
+        const float t = static_cast<float>(std::clamp((now - g_menuScrollStartedAt) / 150.0, 0.0, 1.0));
+        const float remaining = 1 - t;
+        g_menuScroll = g_menuScrollTarget + (g_menuScrollFrom - g_menuScrollTarget) *
+            remaining * remaining * remaining;
+        g_menuScrollPaintedAt = now;
+        return true;
+    }
+
     bool PublishClientMenu(HWND window)
     {
         RECT rect{};
@@ -3956,16 +3968,7 @@ namespace
         }
         // Hit-test mouse events against the same position as the last published bitmap.
         for (size_t i = 0; i < count; ++i) UseMenuMouseEvent(events[i]);
-        const double now = ZoomTimeMs();
-        if (g_menuScroll != g_menuScrollTarget && now - g_menuScrollPaintedAt >= 12)
-        {
-            const float t = static_cast<float>(std::clamp((now - g_menuScrollStartedAt) / 150.0, 0.0, 1.0));
-            const float remaining = 1 - t;
-            g_menuScroll = g_menuScrollTarget + (g_menuScrollFrom - g_menuScrollTarget) *
-                remaining * remaining * remaining;
-            g_menuScrollPaintedAt = now;
-            g_menuDirty = true;
-        }
+        g_menuDirty |= AdvanceMenuScroll(ZoomTimeMs());
         if (g_menuBlurDragging)
         {
             POINT point{};

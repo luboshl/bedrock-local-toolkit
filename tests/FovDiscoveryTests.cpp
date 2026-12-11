@@ -969,7 +969,7 @@ namespace
     {
         g_menuNavigation.Show(Page::Zoom);
         g_menuSize = {500, 260};
-        g_menuScroll = 0;
+        SetMenuScroll(0);
         const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
         const auto row = layout.items[1].rect;
         UseMenuMouseEvent({MenuMouseEvent::Wheel, 0, 0, -WHEEL_DELTA});
@@ -998,9 +998,13 @@ namespace
         g_menuOpen.store(false);
         menupresent::drawing.store(false);
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
-        Check(g_menuScroll == WHEEL_DELTA / 2, "a partial notch immediately moves half a row");
+        Check(g_menuScroll == 0 && g_menuScrollTarget == WHEEL_DELTA / 2, "partial notch targets half a row");
+        Check(AdvanceMenuScroll(g_menuScrollStartedAt + 50) && g_menuScroll > 0 &&
+            g_menuScroll < WHEEL_DELTA / 2, "scroll advances through an intermediate position");
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
-        Check(g_menuScroll == WHEEL_DELTA, "one notch scrolls one row");
+        Check(g_menuScrollTarget == WHEEL_DELTA, "two half notches target one row");
+        Check(AdvanceMenuScroll(g_menuScrollStartedAt + 200) && g_menuScroll == WHEEL_DELTA,
+            "scroll settles at its target");
         g_menuEditing = true;
         UseMenuMouseEvent({MenuMouseEvent::Left, cursor.x, cursor.y});
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA});
@@ -1008,7 +1012,7 @@ namespace
             "mouse input keeps an unfinished edit on its current setting");
         g_menuEditing = false;
         g_menuNavigation.Show(Page::Home);
-        g_menuScroll = 0;
+        SetMenuScroll(0);
     }
 
     struct DiagnosticWriterScope

@@ -1289,8 +1289,9 @@ namespace
         g_zoom.originalValue = 70.0f;
         g_zoom.originalMinimumValue = 30.0f;
         g_zoomRestorePending = false;
-        Check(CompareExchangeFloat(fixture.target.pattern, 30.0f, kZoomMinimumFov),
-            "model the temporary FOV floor for deep Zoom");
+        Check(CompareExchangeFloat(fixture.target.pattern, 30.0f, kZoomMinimumFov) &&
+            CompareExchangeFloat(fixture.target.pattern + sizeof(float), fov::kNativeMaximumFov, kZoomMaximumFov),
+            "model both temporary FOV bounds");
 
         g_zoom.displayedValue = 25.0f;
         g_zoom.currentZoomValue = 25.0f;
@@ -1305,7 +1306,8 @@ namespace
         Check(ScheduleZoomWheelTransition(g_zoom, 2, 1000.0) && g_zoom.transitionDurationMs == 125,
             "scrolling inward uses regular timing even at deep zoom");
         AdvanceZoomTransition(1001.0 + g_zoom.transitionDurationMs);
-        Check(fixture.Value() == 1.0f && !g_zoom.transitionActive, "deep wheel easing reaches the requested FOV");
+        Check(fixture.Value() == kZoomMinimumFov && !g_zoom.transitionActive,
+            "deep wheel easing reaches the lower endpoint");
 
         for (const float fov : {1.0f, 7.0f, 13.0f, 19.0f, 25.0f, 29.0f})
         {
@@ -1333,17 +1335,23 @@ namespace
         BeginZoomRestoreTransition();
         const double restoreStartedAt = g_zoom.transitionStartedAt;
         const double restoreDuration = g_zoom.transitionDurationMs;
-        Check(g_zoom.transitionStartValue == 1.0f && restoreDuration == 500,
-            "releasing deep Zoom uses the configured FOV 1 duration");
+        Check(g_zoom.transitionStartValue == kZoomMinimumFov && restoreDuration == 500,
+            "releasing at maximum Zoom uses the configured FOV 1 duration");
         AdvanceZoomTransition(restoreStartedAt + 1.0);
         const float firstRestoreStep = fixture.Value();
         AdvanceZoomTransition(restoreStartedAt + restoreDuration / 2.0);
-        Check(g_zoom.restoring && firstRestoreStep > 1.0f && fixture.Value() > firstRestoreStep && fixture.Value() < 70.0f,
+        Check(g_zoom.restoring && firstRestoreStep > kZoomMinimumFov &&
+            fixture.Value() > firstRestoreStep && fixture.Value() < 70.0f,
             "restoration starts moving immediately and advances smoothly");
         AdvanceZoomTransition(restoreStartedAt + restoreDuration + 1.0);
         float restoredValues[5]{};
         Check(ReadFovPattern(fixture.target.pattern, restoredValues) && restoredValues[0] == 30.0f &&
-            restoredValues[2] == 70.0f && !g_zoom.active, "restoration returns the original FOV and slider floor");
+            restoredValues[1] == fov::kNativeMaximumFov && restoredValues[2] == 70.0f && !g_zoom.active,
+            "restoration returns the original FOV and both slider bounds");
+        FovZoomState wide;
+        wide.displayedValue = wide.currentZoomValue = 120;
+        Check(ScheduleZoomWheelTransition(wide, -100, 0) && wide.transitionTargetValue == kZoomMaximumFov,
+            "outward wheel movement reaches the expanded upper endpoint");
         g_zoomConfig.transitionDurationMs = originalDuration;
     }
 

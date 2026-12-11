@@ -52,8 +52,8 @@ namespace
     constexpr wchar_t kExpectedGameModuleName[] = L"Minecraft.Windows.exe";
     constexpr float kDefaultFirstPersonZoomFov = 25.0f;
     constexpr float kDefaultThirdPersonZoomFov = 29.0f;
-    constexpr float kZoomMinimumFov = 1.0f;
-    constexpr float kZoomMaximumFov = 120.0f;
+    constexpr float kZoomMinimumFov = fov::kMinimumZoomFov;
+    constexpr float kZoomMaximumFov = fov::kMaximumZoomFov;
     constexpr float kZoomWheelStep = 5.0f / 1.5f;
     constexpr ULONGLONG kDefaultZoomTransitionDurationMs = 75;
     constexpr double kFovHalfAngleRadians = 0.0087266462599716478846;
@@ -163,6 +163,7 @@ namespace
         float originalValue = 0.0f;
         bool active = false;
         float originalMinimumValue = 30.0f;
+        float originalMaximumValue = fov::kNativeMaximumFov;
         float currentZoomValue = kDefaultFirstPersonZoomFov;
         float displayedValue = 0.0f;
         float transitionStartValue = 0.0f;
@@ -176,6 +177,12 @@ namespace
     };
 
     enum class ZoomTransition { ZoomIn, WheelOut, Restore };
+
+    bool ZoomBoundsActive(const float* values)
+    {
+        return std::fabs(values[0] - kZoomMinimumFov) < kFovMatchTolerance &&
+            std::fabs(values[1] - kZoomMaximumFov) < kFovMatchTolerance;
+    }
 
     float ZoomCameraScale(const FovZoomState& zoom, const ZoomConfig& config)
     {
@@ -1505,7 +1512,8 @@ namespace
         }
 
         const uintptr_t minimumAddress = g_zoom.target.pattern;
-        const uintptr_t valueAddress = minimumAddress + sizeof(float) * 2;
+        const uintptr_t maximumAddress = minimumAddress + sizeof(float);
+        const uintptr_t valueAddress = maximumAddress + sizeof(float);
         const bool valueIsZoomed = std::fabs(values[2] - g_zoom.displayedValue) < kFovMatchTolerance;
         const bool valueIsOriginal = std::fabs(values[2] - g_zoom.originalValue) < kFovMatchTolerance;
         if (valueIsZoomed)
@@ -1515,27 +1523,24 @@ namespace
                 return FailZoomRestore();
             }
         }
-        else if (!valueIsOriginal)
-        {
-            // Preserve a value changed by the game or the user while Zoom was active,
-            // but still put back the temporary slider floor we own.
-            if (std::fabs(values[0] - kZoomMinimumFov) < kFovMatchTolerance &&
-                !CompareExchangeFloat(minimumAddress, kZoomMinimumFov, g_zoom.originalMinimumValue))
-            {
-                return FailZoomRestore();
-            }
-            return CompleteZoomRestore(FovRestoreResult::ValueChanged);
-        }
-
-        if (std::fabs(values[0] - kZoomMinimumFov) < kFovMatchTolerance &&
+        // A foreign FOV value stays intact while the bounds we still own are restored.
+        if (SameFloatBits(values[0], kZoomMinimumFov) &&
             !CompareExchangeFloat(minimumAddress, kZoomMinimumFov, g_zoom.originalMinimumValue))
         {
             return FailZoomRestore();
         }
+        if (SameFloatBits(values[1], kZoomMaximumFov) &&
+            !CompareExchangeFloat(maximumAddress, kZoomMaximumFov, g_zoom.originalMaximumValue))
+        {
+            return FailZoomRestore();
+        }
+        if (!valueIsZoomed && !valueIsOriginal)
+            return CompleteZoomRestore(FovRestoreResult::ValueChanged);
 
         float verify[5]{};
         if (ReadVerifiedTarget(g_zoom.target.options, current, verify) && fov::SameTarget(current, g_zoom.target) &&
             std::fabs(verify[0] - g_zoom.originalMinimumValue) < kFovMatchTolerance &&
+            std::fabs(verify[1] - g_zoom.originalMaximumValue) < kFovMatchTolerance &&
             std::fabs(verify[2] - g_zoom.originalValue) < kFovMatchTolerance)
         {
             return CompleteZoomRestore(FovRestoreResult::Restored);
@@ -1589,7 +1594,7 @@ namespace
         if (g_zoom.active)
         {
             if (g_zoom.restoring && fov::SameTarget(target, g_zoom.target) &&
-                SameFloatBits(values[0], kZoomMinimumFov) && SameFloatBits(values[2], g_zoom.displayedValue))
+                ZoomBoundsActive(values) && SameFloatBits(values[2], g_zoom.displayedValue))
             {
                 g_zoom.currentZoomValue = zoomFov;
                 StartZoomTransition(g_zoom, zoomFov, pressedAt);
@@ -1598,24 +1603,23 @@ namespace
             }
             return;
         }
-        if (std::fabs(values[0] - kZoomMinimumFov) < kFovMatchTolerance &&
+        if (ZoomBoundsActive(values) &&
             std::fabs(values[2] - zoomFov) < kFovMatchTolerance)
         {
             SetOverlayMessage(L"FOV already matches the configured Zoom level", RGB(255, 220, 120));
             return;
         }
 
-        // A direct write below the configured 30-degree floor did not change
-        // the rendered view. Lower both compare-and-swap checked fields while
-        // held so the game can accept the requested value below that floor.
-        if (std::fabs(values[0] - 30.0f) >= kFovMatchTolerance)
+        // Widen the verified native option bounds for the held session.
+        if (!SameFloatBits(values[0], 30.0f) || !SameFloatBits(values[1], fov::kNativeMaximumFov))
         {
-            SetOverlayMessage(L"FOV minimum changed; Zoom refused", RGB(255, 170, 110));
+            SetOverlayMessage(L"FOV bounds changed; Zoom refused", RGB(255, 170, 110));
             return;
         }
 
         g_zoom.target = target;
         g_zoom.originalMinimumValue = values[0];
+        g_zoom.originalMaximumValue = values[1];
         g_zoom.originalValue = values[2];
         g_zoom.currentZoomValue = zoomFov;
         g_zoom.displayedValue = values[2];
@@ -1624,7 +1628,8 @@ namespace
         g_zoom.active = true;
         g_zoomRestorePending = true;
 
-        if (!CompareExchangeFloat(target.pattern, values[0], kZoomMinimumFov))
+        if (!CompareExchangeFloat(target.pattern, values[0], kZoomMinimumFov) ||
+            !CompareExchangeFloat(target.pattern + sizeof(float), values[1], kZoomMaximumFov))
         {
             g_zoom.transitionActive = false;
             const FovRestoreResult restore = RestoreZoom();
@@ -1635,7 +1640,7 @@ namespace
         }
         float verify[5]{};
         if (ReadVerifiedTarget(target.options, current, verify) && fov::SameTarget(current, target) &&
-            std::fabs(verify[0] - kZoomMinimumFov) < kFovMatchTolerance &&
+            ZoomBoundsActive(verify) &&
             std::fabs(verify[2] - values[2]) < kFovMatchTolerance)
         {
             g_zoomRestorePending = false;
@@ -1705,7 +1710,7 @@ namespace
         float values[5]{};
         if (!ReadVerifiedTarget(g_zoom.target.options, current, values) ||
             !fov::SameTarget(current, g_zoom.target) ||
-            std::fabs(values[0] - kZoomMinimumFov) >= kFovMatchTolerance ||
+            !ZoomBoundsActive(values) ||
             std::fabs(values[2] - g_zoom.displayedValue) >= kFovMatchTolerance)
         {
             const FovRestoreResult restore = RestoreZoom();
@@ -1732,7 +1737,7 @@ namespace
         float verify[5]{};
         if (!ReadVerifiedTarget(g_zoom.target.options, current, verify) ||
             !fov::SameTarget(current, g_zoom.target) ||
-            std::fabs(verify[0] - kZoomMinimumFov) >= kFovMatchTolerance ||
+            !ZoomBoundsActive(verify) ||
             std::fabs(verify[2] - g_zoom.displayedValue) >= kFovMatchTolerance)
         {
             g_zoomRestorePending = true;
@@ -3487,8 +3492,8 @@ namespace
         switch (row)
         {
         case BlurStrength: return {L"ClientMenu", L"BackgroundBlurStrength", double(g_menuBlur), 0, kMaxBlur, 1};
-        case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, 1, 120, 1};
-        case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, 1, 120, 1};
+        case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
+        case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
         case MenuTransition: return {L"Zoom", L"TransitionDurationMs", double(config.transitionDurationMs), 1, 10000, 25};
         case MenuZoomOutDuration: return {L"Zoom", L"ZoomOutDurationAtFov1Ms", double(config.zoomOutDurationAtFov1Ms), 1, 10000, 25};
         case MenuSensitivity25: return {L"Zoom", L"SensitivityAtFov25", config.sensitivityAtFov25, config.sensitivityAtFov1, 100, 1};

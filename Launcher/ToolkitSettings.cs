@@ -30,13 +30,13 @@ internal sealed class ToolkitSettings
         AddShortcut("Full Bright", "FullBright", "F8");
         AddShortcut("Safe detach", "SafeDetach", "F10");
 
-        var fov = NumberInRange(1, 120);
+        var fov = NumberInRange(0.5f, 140);
         var legacy = document.Get(Zoom, "Fov");
         var legacyFov = legacy is null ? null : fov(legacy);
         if (legacy is not null && legacyFov is null)
-            Add(Zoom, "Fov", "Legacy FOV fallback (1–120°)", "25", fov);
-        Add(Zoom, "FirstPersonFov", "First-person FOV (1–120°)", legacyFov ?? "25", fov);
-        Add(Zoom, "ThirdPersonFov", "Third-person FOV (1–120°)", legacyFov ?? "29", fov);
+            Add(Zoom, "Fov", "Legacy FOV fallback (0.5–140°)", "25", fov);
+        Add(Zoom, "FirstPersonFov", "First-person FOV (0.5–140°)", legacyFov ?? "25", fov);
+        Add(Zoom, "ThirdPersonFov", "Third-person FOV (0.5–140°)", legacyFov ?? "29", fov);
         Add(Zoom, "TransitionDurationMs", "Transition time (1–10,000 ms)", "75", IntegerInRange(1, 10_000));
         Add(Zoom, "ZoomOutDurationAtFov1Ms", "Zoom-out time at FOV 1 (1-10,000 ms)", "500", IntegerInRange(1, 10_000));
         Add(Zoom, "SensitivityAtFov25", "Mouse turn at FOV 25 (0-100%)", "25", NumberInRange(0, 100));

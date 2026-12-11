@@ -22,6 +22,7 @@ internal sealed class ToolkitSettings
     private ToolkitSettings(string path, IniDocument document)
     {
         this.path = path;
+        DiagnosticsEnabled = bool.TryParse(document.Get("Diagnostics", "Enabled"), out var diagnostics) && diagnostics;
 
         AddShortcut("Zoom (hold)", "Zoom", "T");
         AddShortcut("Nametag", "Nametag", "F7");
@@ -29,17 +30,17 @@ internal sealed class ToolkitSettings
         AddShortcut("Full Bright", "FullBright", "F8");
         AddShortcut("Safe detach", "SafeDetach", "F10");
 
-        var fov = NumberInRange(1, 120);
+        var fov = NumberInRange(0.5f, 140);
         var legacy = document.Get(Zoom, "Fov");
         var legacyFov = legacy is null ? null : fov(legacy);
         if (legacy is not null && legacyFov is null)
-            Add(Zoom, "Fov", "Legacy FOV fallback (1–120°)", "25", fov);
-        Add(Zoom, "FirstPersonFov", "First-person FOV (1–120°)", legacyFov ?? "25", fov);
-        Add(Zoom, "ThirdPersonFov", "Third-person FOV (1–120°)", legacyFov ?? "29", fov);
+            Add(Zoom, "Fov", "Legacy FOV fallback (0.5–140°)", "25", fov);
+        Add(Zoom, "FirstPersonFov", "First-person FOV (0.5–140°)", legacyFov ?? "25", fov);
+        Add(Zoom, "ThirdPersonFov", "Third-person FOV (0.5–140°)", legacyFov ?? "29", fov);
         Add(Zoom, "TransitionDurationMs", "Transition time (1–10,000 ms)", "75", IntegerInRange(1, 10_000));
         Add(Zoom, "ZoomOutDurationAtFov1Ms", "Zoom-out time at FOV 1 (1-10,000 ms)", "500", IntegerInRange(1, 10_000));
         Add(Zoom, "SensitivityAtFov25", "Mouse turn at FOV 25 (0-100%)", "25", NumberInRange(0, 100));
-        Add(Zoom, "SensitivityAtFov1", "Mouse turn at FOV 1 (0-100%)", "0.5", NumberInRange(0, 100));
+        Add(Zoom, "SensitivityAtFov1", "Maximum zoom sensitivity (0–100%)", "0.5", NumberInRange(0, 100));
         Add(Zoom, "CameraSmoothingEnabled", "Smooth mouse rotation during Zoom", "false", NormalizeBoolean, toggle: true);
         Add(Zoom, "CameraSmoothingStrength", "Camera smoothing strength (1–10)", "5", NumberInRange(1, 10));
         Add("nametag", "show_when_hud_hidden", "Show your nametag when the HUD is hidden", "true",
@@ -73,6 +74,7 @@ internal sealed class ToolkitSettings
     internal IEnumerable<SettingField> FpsFields => ForSection(Fps);
     internal IEnumerable<SettingField> CompatibilityFields => ForSection(Compatibility);
     internal bool AllowUnsupportedVersion => CompatibilityFields.Single().Checked == true;
+    internal bool DiagnosticsEnabled { get; }
 
     internal bool Validate()
     {

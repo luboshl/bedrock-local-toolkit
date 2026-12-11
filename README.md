@@ -16,7 +16,7 @@ Use this software at your own risk. It is provided "as is", without warranties o
 
 ## Current build status
 
-The launcher supports **Bedrock v26.70 (package 1.26.7003.0 x64)**. The native profiles passed 155 static checks against the installed game image.
+The launcher supports **Bedrock v26.70 (package 1.26.7003.0 x64)**. The native profiles passed 161 static checks against the installed game image.
 
 In a local Overworld, the launcher started in strict mode. Live checks covered Zoom activation and restoration with the default T shortcut, ordinary T input in chat, the FPS display, both third-person Nametags with hidden HUD, the F7 toggle, the F6 sky and cloud change, the F8 lighting change, Client Menu rendering and blur settings, and safe detach. See the [specification](SPECIFICATION.md) for the verification limits.
 
@@ -37,7 +37,7 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Control | Key (default) | Behavior |
 | --- | --- | --- |
 | Client Menu | K | Shows local status, module switches, and settings inside the game frame over blurred, live gameplay. |
-| Safe detach | F10 | Restores modified values and hooks, then detaches the module when restoration is safe. |
+| Safe detach | F10 | Restores modified values and hooks, detaches the module, and closes the launcher. Minecraft keeps running. |
 
 Press **K** during windowed or borderless gameplay to open the menu over the lightly blurred world.
 Use the Windows mouse pointer to interact. Left-click a module to toggle it, right-click
@@ -55,19 +55,19 @@ K is reserved for the menu. The launcher flags conflicting shortcuts in older
 configurations. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 
 Zoom, Nametag, Always day, and Full Bright switches apply for the current
-session. Menu settings are saved to `bedrock-toolkit.ini`. Zoom settings apply
-after restarting the module. Nametag's HUD setting applies immediately, and
-FPS counter changes apply on its next configuration refresh. The menu preserves the BOM when saving UTF-8 configuration files.
+session. The menu saves settings to `bedrock-toolkit.ini` and applies Zoom and
+Nametag changes immediately. FPS counter changes apply on its next configuration
+refresh. The menu preserves the BOM when saving UTF-8 configuration files.
 
-Open **Settings** in Bedrock Local Toolkit to edit shortcuts, Zoom, Nametag, the FPS counter, and experimental compatibility. The editor updates `bedrock-toolkit.ini` next to the launcher and keeps other entries and comments. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Use **Reload from disk** to pick up external edits while the window is open. FPS counter settings apply live. For the other settings, restart the module by using Safe detach in gameplay, then close and reopen the toolkit. Restarting both Minecraft and the toolkit also applies the changes. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
+Open **Settings** in Bedrock Local Toolkit to edit shortcuts, Zoom, Nametag, the FPS counter, and experimental compatibility. The editor updates `bedrock-toolkit.ini` next to the launcher and keeps other entries and comments. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Use **Reload from disk** to pick up external edits while the window is open. Shortcuts and feature settings reload during gameplay. Experimental compatibility applies at the next module startup. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
 
-Under `[Zoom]`, `SensitivityAtFov25` and `SensitivityAtFov1` set the percentage of normal mouse rotation while the Zoom key is held. The defaults are 25% and 0.5%. At FOV 13 the default is 12.75%. Values between the endpoints interpolate linearly. Wider views use the FOV 25 value. Both settings accept 0–100, including decimals. The FOV 1 value must be at or below the FOV 25 value. Releasing Zoom immediately resumes normal mouse rotation. Minecraft's sensitivity slider keeps its value. These settings replace the old `MouseSensitivity` and `SensitivityScalingStrength` curve. Existing INIs without the new entries use the new defaults. Duplicate keys use the first entry in the section.
+Under `[Zoom]`, `SensitivityAtFov25` and `SensitivityAtFov1` set the percentage of normal mouse rotation while the Zoom key is held. The defaults are 25% and 0.5%. At FOV 13 the default is 12.75%. Values between the endpoints interpolate linearly. Wider views use the FOV 25 value. **Maximum zoom sensitivity** controls FOV 1 and narrower and is saved as `SensitivityAtFov1`. Both settings accept 0–100, including decimals. The maximum-zoom sensitivity must be at or below the FOV 25 sensitivity. Releasing Zoom eases back to normal mouse rotation. Minecraft's sensitivity slider keeps its value.
 
-`TransitionDurationMs` sets the zoom-in time and the zoom-out time from FOV 25 or wider. `ZoomOutDurationAtFov1Ms` sets the zoom-out time from FOV 1. Both accept 1–10,000 ms. With the shipped values of 125 and 500 ms, releasing at FOV 13 takes 312.5 ms. Scrolling outward uses the same calculation from the currently displayed FOV. Each transition starts on input and eases into its target.
+`TransitionDurationMs` sets the zoom-in time and the zoom-out time from FOV 25 or wider. `ZoomOutDurationAtFov1Ms` sets the zoom-out time from FOV 1 and narrower. Both accept 1–10,000 ms. With the shipped values of 125 and 500 ms, releasing at FOV 13 takes 312.5 ms. Perspective settings and mouse-wheel adjustments support FOV 0.5 to 140 degrees. Scrolling outward uses the same calculation from the currently displayed FOV. Each transition starts on input and eases into its target.
 
-Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. Restart the module after editing the settings. The Zoom log reports whether the supported game's camera input profile validated.
+Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. The Zoom log reports whether the supported game's camera input profile validated.
 
-Under `[nametag]`, `show_when_hud_hidden=true` keeps your own name visible when F1 hides the HUD; it defaults to `true`. Set it to `false` to hide the name with the HUD. F7 still controls Nametag, and the name stays hidden in first person. Other actors' names and hovered-object labels retain their native HUD suppression. Restart the module to apply configuration changes.
+Under `[nametag]`, `show_when_hud_hidden=true` keeps your own name visible when F1 hides the HUD; it defaults to `true`. Set it to `false` to hide the name with the HUD. F7 still controls Nametag, and the name stays hidden in first person. Other actors' names and hovered-object labels retain their native HUD suppression.
 
 The FPS counter is enabled by default. In `bedrock-toolkit.ini` **next to the launcher**, configure it with:
 
@@ -77,7 +77,7 @@ enabled=true
 font_size=32
 ```
 
-Set `enabled=false` to hide it or adjust `font_size` from 12 to 48. Both settings reload within about half a second without restarting the client or module; missing or invalid font sizes use 32, while invalid enabled values disable the counter. The counter appears as soon as the toolkit is ready in the foreground Minecraft window, including on the title screen and with the F1 HUD hidden. It shows `FPS: --` until the first one-second measurement of game updates. Sampling continues while another app has focus or Client Menu is open, so the current reading is available when you return. It uses installed Minecraftia or privately loads Minecraft's own `data\fonts\Mojangles.ttf`; no fonts are bundled or downloaded. If neither font is available, the counter remains hidden.
+Set `enabled=false` to hide it or adjust `font_size` from 12 to 48. Both settings reload within about half a second without restarting the client or module; missing or invalid font sizes use 32, while invalid enabled values disable the counter. The counter appears in foreground gameplay, including with the F1 HUD hidden, and hides over Minecraft interfaces and loading screens. It shows `FPS: --` until the first one-second measurement of game updates. Sampling continues while another app has focus or Client Menu is open, so the current reading is available when you return. It uses installed Minecraftia or privately loads Minecraft's own `data\fonts\Mojangles.ttf`; no fonts are bundled or downloaded. If neither font is available, the counter remains hidden.
 
 Version checking is strict by default. To let the launcher attempt to start with a different Minecraft package version, add:
 
@@ -163,7 +163,8 @@ GitHub Actions builds the project and runs the automated tests for pull requests
 ## Troubleshooting
 
 - **The launcher rejects the game:** Check that the installed package is exactly `Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe`. Other builds are unsupported unless the experimental `[Compatibility] AllowUnsupportedGameVersion=true` setting is enabled.
-- **A shortcut does not work:** Return to gameplay, release the key, and check [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini) for distinct shortcuts under `[Shortcuts]`. Shortcuts also remain disabled while screen discovery is incomplete or cannot safely identify the active screen; see `screen_profile` and `screen_client` in `zoom-status-<PID>.log`.
+- **A shortcut does not work:** Return to gameplay, release the key, and check [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini) for distinct shortcuts under `[Shortcuts]`. Shortcuts also remain disabled while screen discovery is incomplete or cannot safely identify the active screen. With diagnostics enabled, see `screen_profile` and `screen_client` in `logs/zoom-status-<PID>.log`.
+- **Logs:** The launcher creates `logs/latest.log` on errors. Native feature failures produce per-feature files in the same folder. Set `Enabled=true` under `[Diagnostics]` before launching the toolkit to collect detailed startup and runtime traces.
 - **A feature behaves differently than expected:** Check its verification status in [Features](#features); some behavior has not yet been tested in-game.
 - **The build fails:** Confirm that the x64 MSVC tools, Windows SDK, and .NET 10 SDK are installed, then review the build output.
 

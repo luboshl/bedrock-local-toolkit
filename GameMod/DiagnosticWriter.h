@@ -130,6 +130,12 @@ namespace diagnostics
 
         static void AppendFile(const Record& record, void*)
         {
+            std::array<wchar_t, MAX_PATH> directory = record.path;
+            if (auto* slash = std::wcsrchr(directory.data(), L'\\'))
+            {
+                *slash = 0;
+                CreateDirectoryW(directory.data(), nullptr);
+            }
             const HANDLE file = CreateFileW(record.path.data(), FILE_APPEND_DATA,
                 FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (file == INVALID_HANDLE_VALUE) return;

@@ -41,6 +41,8 @@ namespace nametag
         uintptr_t hudCleanup = 0;
         void* volatile namesMaskCallback = nullptr;
         uintptr_t namesMaskContinue = 0;
+        void* volatile refreshNameCallback = nullptr;
+        uintptr_t refreshCompare = 0, refreshSkip = 0, refreshCleanup = 0;
     };
 
     struct Patch
@@ -58,7 +60,7 @@ namespace nametag
     inline uintptr_t imageBase = 0;
     inline unsigned char* bridge = nullptr;
     inline BridgeData* data = nullptr;
-    inline std::array<Patch, 5> patches{};
+    inline std::array<Patch, 6> patches{};
     inline volatile LONG enabled = 0;
     inline volatile LONG readiness = 0; // 0 starting, 1 waiting, 2 ready, 3 refused
     inline volatile LONG enableByDefaultPending = 0;
@@ -70,6 +72,7 @@ namespace nametag
     inline volatile LONG showWhenHudHidden = 1;
     inline volatile LONG64 hudOverrides = 0;
     inline volatile LONG64 namesMaskOverrides = 0;
+    inline volatile LONG64 nameRefreshes = 0;
     inline thread_local uintptr_t frameLocalPlayer = 0;
     inline thread_local bool frameHudHidden = false;
     inline const char* status = "starting"; // Written/read only by the worker.
@@ -146,6 +149,12 @@ namespace nametag
             MatchesCode(base + kDepthActorSourceRva, kDepthActorSource) &&
             MatchesCode(base + kDepthCallContextRva, kDepthCallContext) &&
             MatchesCode(base + kMaterialSelectorRva, kMaterialSelector) &&
+            MatchesCode(base + kRefreshGateRva, kRefreshGate) &&
+            MatchesCode(base + kRefreshSourceRva, kRefreshSource) &&
+            MatchesCode(base + kRefreshCacheRva, kRefreshCache) &&
+            MatchesCode(base + kRefreshSkipRva, kRefreshSkip) &&
+            MatchesCode(base + kRefreshCleanupRva, kRefreshCleanup) &&
+            MatchesCode(base + kRefreshFilterRva, kRefreshFilter) &&
             ValidateHudProfile(base);
     }
 
@@ -240,7 +249,60 @@ namespace nametag
         return own;
     }
 
-    // Emit five small, relocatable x64 bridges. Code is RX; callback pointers,
+    struct NameText
+    {
+        std::array<char, 1024> bytes{};
+        size_t length = 0;
+
+        bool operator==(const NameText& other) const
+        {
+            return length == other.length && std::memcmp(bytes.data(), other.bytes.data(), length) == 0;
+        }
+    };
+
+    inline bool ReadName(uintptr_t address, NameText& text)
+    {
+        struct NativeString { char storage[16]; size_t length, capacity; };
+        NativeString value{};
+        if (!Read(address, &value, sizeof(value)) || value.length >= text.bytes.size() ||
+            value.capacity < value.length || value.capacity < 15) return false;
+        text.length = value.length;
+        if (value.capacity == 15)
+            std::memcpy(text.bytes.data(), value.storage, text.length + 1);
+        else
+        {
+            uintptr_t buffer = 0;
+            std::memcpy(&buffer, value.storage, sizeof(buffer));
+            if (!Read(buffer, text.bytes.data(), text.length + 1)) return false;
+        }
+        return text.bytes[text.length] == '\0' && !std::memchr(text.bytes.data(), '\0', text.length);
+    }
+
+    inline bool __fastcall ShouldRefreshLocalName(uintptr_t actor, uintptr_t liveString)
+    {
+        constexpr uintptr_t cacheOffset = 0x310;
+        if (!actor || actor != frameLocalPlayer || !InterlockedCompareExchange(&enabled, 0, 0) ||
+            actor > UINTPTR_MAX - cacheOffset) return false;
+
+        NameText current, cached;
+        if (!ReadName(liveString, current) || !current.length || !ReadName(actor + cacheOffset, cached)) return false;
+
+        struct LastRefresh { uintptr_t actor = 0; NameText source, cached; };
+        static thread_local LastRefresh last;
+        if (current == cached)
+        {
+            last.actor = 0;
+            return false;
+        }
+        // A text filter may deliberately return different text. Request one
+        // rebuild for each new source/cache pair and keep its native result.
+        if (last.actor == actor && last.source == current && last.cached == cached) return false;
+        last = {actor, current, cached};
+        InterlockedIncrement64(&nameRefreshes);
+        return true;
+    }
+
+    // Code is RX; callback pointers,
     // counters and destinations are in a separate RW page. No game instruction
     // with RIP-relative data is copied, and no third-party hook engine is used.
     class Code
@@ -406,7 +468,33 @@ namespace nametag
         mask.Emit({0x88, 0x85, 0xE1, 0x2D, 0, 0}); // write the native temporary visibility flag
         mask.Rip({0xFF, 0x25}, reinterpret_cast<uintptr_t>(&state->namesMaskContinue));
         mask.Finish(memory + 2048);
-        if (own.Size() > 512 || depth.Size() > 512 || hud.Size() > 512 || loop.Size() > 512 || mask.Size() > 512)
+
+        Code refresh(reinterpret_cast<uintptr_t>(memory + 2560));
+        refresh.Emit({0x80, 0xBD, 0x80, 0x01, 0x00, 0x00, 0x01}); // displaced optional filtered-name comparison
+        refresh.Save(false);
+        refresh.Rip({0xF0, 0xFF, 0x05}, activeAddress);
+        refresh.Emit({0xF6, 0x84, 0x24, 0xB8, 0, 0, 0, 0x40}); // original ZF
+        const size_t compareFiltered = refresh.Branch(0x85);
+        refresh.Rip({0x48, 0x8B, 0x05}, reinterpret_cast<uintptr_t>(&state->refreshNameCallback));
+        refresh.Emit({0x48, 0x85, 0xC0});
+        const size_t skipWithoutCallback = refresh.Branch(0x84);
+        refresh.Emit({0x48, 0x89, 0xD9, 0x4C, 0x89, 0xEA, 0xFF, 0xD0, 0x84, 0xC0}); // actor and primary name
+        const size_t skipUnchanged = refresh.Branch(0x84);
+        const auto leaveRefresh = [&](const uintptr_t& destination)
+        {
+            refresh.Rip({0xF0, 0xFF, 0x0D}, activeAddress);
+            refresh.Restore();
+            refresh.Rip({0xFF, 0x25}, reinterpret_cast<uintptr_t>(&destination));
+        };
+        leaveRefresh(state->refreshCleanup);
+        refresh.Bind(compareFiltered);
+        leaveRefresh(state->refreshCompare);
+        refresh.Bind(skipWithoutCallback);
+        refresh.Bind(skipUnchanged);
+        leaveRefresh(state->refreshSkip);
+        refresh.Finish(memory + 2560);
+        if (own.Size() > 512 || depth.Size() > 512 || hud.Size() > 512 || loop.Size() > 512 ||
+            mask.Size() > 512 || refresh.Size() > 512)
             throw std::runtime_error("nametag bridge size");
     }
 
@@ -537,7 +625,7 @@ namespace nametag
         SYSTEM_INFO info{}; GetSystemInfo(&info);
         const uintptr_t granularity = info.dwAllocationGranularity;
         const uintptr_t aligned = target & ~(granularity - 1);
-        // All five code sites lie within 42 MiB; a nearby allocation can
+        // All code sites lie within 46 MiB; a nearby allocation can
         // serve them together. Fixed RVAs never imply a fixed allocation address.
         for (uintptr_t distance = granularity; distance < 0x40000000; distance += granularity)
         {
@@ -600,6 +688,7 @@ namespace nametag
         InterlockedExchangePointer(&data->hudCallback, nullptr);
         InterlockedExchangePointer(&data->loopExitCallback, nullptr);
         InterlockedExchangePointer(&data->namesMaskCallback, nullptr);
+        InterlockedExchangePointer(&data->refreshNameCallback, nullptr);
         if (InterlockedCompareExchange(&data->active, 0, 0))
         { status = "callbacks-draining"; return false; }
         // Counters begin before callback loads. After clearing the pointers and
@@ -634,6 +723,7 @@ namespace nametag
         data->hudCallback = reinterpret_cast<void*>(&HudSuppression);
         data->loopExitCallback = reinterpret_cast<void*>(&SkipOtherHudLabels);
         data->namesMaskCallback = reinterpret_cast<void*>(&NamesHudMask);
+        data->refreshNameCallback = reinterpret_cast<void*>(&ShouldRefreshLocalName);
         data->ownContinue = base + kOwnGateRva + sizeof(kOwnOriginal);
         data->ownSkip = base + kOwnSkipRva;
         data->depthContinue = base + kDepthGateRva + sizeof(kDepthOriginal);
@@ -642,6 +732,9 @@ namespace nametag
         data->otherLabels = base + hudprofile::kOtherLabelsRva;
         data->hudCleanup = base + hudprofile::kCleanupRva;
         data->namesMaskContinue = base + hudprofile::kNamesMaskRva + sizeof(hudprofile::kNamesMaskOriginal);
+        data->refreshCompare = base + kRefreshGateRva + sizeof(kRefreshGate);
+        data->refreshSkip = base + kRefreshSkipRva;
+        data->refreshCleanup = base + kRefreshCleanupRva;
         try { BuildBridges(bridge, data); }
         catch (...)
         {
@@ -654,6 +747,7 @@ namespace nametag
             Jump(patches[2], base + hudprofile::kGateRva, hudprofile::kGateOriginal, sizeof(hudprofile::kGateOriginal), reinterpret_cast<uintptr_t>(bridge + 1024)) &&
             Jump(patches[3], base + hudprofile::kLoopExitRva, hudprofile::kLoopExitOriginal, sizeof(hudprofile::kLoopExitOriginal), reinterpret_cast<uintptr_t>(bridge + 1536)) &&
             Jump(patches[4], base + hudprofile::kNamesMaskRva, hudprofile::kNamesMaskOriginal, sizeof(hudprofile::kNamesMaskOriginal), reinterpret_cast<uintptr_t>(bridge + 2048)) &&
+            Jump(patches[5], base + kRefreshGateRva, kRefreshGate, sizeof(kRefreshGate), reinterpret_cast<uintptr_t>(bridge + 2560)) &&
             VirtualProtect(bridge, kDataOffset, PAGE_EXECUTE_READ, &previous) &&
             FlushInstructionCache(GetCurrentProcess(), bridge, kDataOffset);
         bool installed = false;

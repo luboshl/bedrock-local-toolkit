@@ -24,6 +24,9 @@ namespace fov
     constexpr uintptr_t kDisplayNameOffset = 0x1A8;
     constexpr uintptr_t kCaptionOffset = 0x1D8;
     constexpr float kTolerance = 0.0001f;
+    constexpr float kMinimumZoomFov = 0.5f;
+    constexpr float kMaximumZoomFov = 140.0f;
+    constexpr float kNativeMaximumFov = 110.0f;
 
     struct Target
     {
@@ -54,9 +57,10 @@ namespace fov
             std::isfinite(values[2]) && std::isfinite(values[3]) && std::isfinite(values[4]) &&
             (std::fabs(values[0] - 30.0f) < kTolerance ||
                 std::fabs(values[0] - 10.0f) < kTolerance ||
-                std::fabs(values[0] - 1.0f) < kTolerance) &&
-            std::fabs(values[1] - 110.0f) < kTolerance &&
-            values[2] >= 1.0f && values[2] <= 120.0f &&
+                std::fabs(values[0] - kMinimumZoomFov) < kTolerance) &&
+            (std::fabs(values[1] - kNativeMaximumFov) < kTolerance ||
+                std::fabs(values[1] - kMaximumZoomFov) < kTolerance) &&
+            values[2] >= kMinimumZoomFov && values[2] <= kMaximumZoomFov &&
             std::fabs(values[3] - 60.0f) < kTolerance &&
             std::fabs(values[4] - 0.001f) < 0.000001f;
     }

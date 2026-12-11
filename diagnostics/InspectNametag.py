@@ -119,10 +119,12 @@ def inspect(args):
         hud = site(0x5D2DFB5, bytes.fromhex("34 01 41 20 c6"))
         loop_exit = site(0x5D2E093, bytes.fromhex("0f 84 0a 09 00 00"))
         names_mask = site(0x5D2ADBB, bytes.fromhex("34 01 88 85 e1 2d 00 00"))
+        name_refresh = site(0x5D2E212, bytes.fromhex("80 bd 80 01 00 00 01 75 67"))
         result = {"pid": args.pid, "package": package.value, "moduleBase": hex(base),
                   "timestamp": hex(timestamp), "imageSize": hex(image_size),
                   "sites": {"ownPlayer": own, "depthMaterialArgument": depth,
-                            "hudSuppression": hud, "actorLoopExit": loop_exit, "namesHudMask": names_mask}}
+                            "hudSuppression": hud, "actorLoopExit": loop_exit, "namesHudMask": names_mask,
+                            "nameCacheRefresh": name_refresh}}
         if own["state"] == depth["state"] == "jump":
             bridge = int(own["destination"], 16)
             if int(depth["destination"], 16) == bridge+512:
@@ -149,6 +151,12 @@ def inspect(args):
                         result["bridge"]["namesMaskCallback"] = hex(mask_cb)
                         result["bridge"]["namesMaskDestinationVerified"] = (
                             int(names_mask["destination"], 16) == bridge+2048 and mask_continue == base+0x5D2ADC3)
+                    if name_refresh["state"] == "jump":
+                        cb, compare, skip, cleanup = struct.unpack("<4Q", read(bridge+4096+112, 32))
+                        result["bridge"]["nameRefreshCallback"] = hex(cb)
+                        result["bridge"]["nameRefreshDestinationsVerified"] = (
+                            int(name_refresh["destination"], 16) == bridge+2560 and
+                            compare == base+0x5D2E21B and skip == base+0x5D2E282 and cleanup == base+0x5D2E296)
         if args.options:
             options = args.options
             option = struct.unpack("<Q", read(options+0x38, 8))[0]

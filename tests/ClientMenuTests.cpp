@@ -22,13 +22,20 @@ void TestLayout()
         Layout home(dimensions.first, dimensions.second, nav);
         for (const auto& item : home.items)
             if (item.control != Avatar)
-                Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y,
+                Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y + .01f,
                     "Home tiles leave room for feedback");
+        Check(std::abs(home.items[1].rect.X - home.panel.X -
+            (home.panel.GetBottom() - home.items.back().rect.GetBottom())) < .01f,
+            "Home grid has equal left and bottom margins");
     }
     for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps})
     {
         nav.Show(page);
         Layout compact(480, 320, nav);
+        const Layout end(480, 320, nav, compact.maxScroll);
+        Check(std::abs(end.items[1].rect.X - end.panel.X -
+            (end.panel.GetBottom() - end.items.back().rect.GetBottom())) < .01f,
+            "The final settings row has the same bottom margin as the left edge");
         for (const auto& item : compact.items)
         {
             const auto rect = item.rect;
@@ -53,6 +60,13 @@ void TestLayout()
     Layout last(320, 200, nav, first.maxScroll);
     Check(first.visibleRows < 8 && last.scroll > 0 && last.items.back().control == MenuSmoothingStrength,
         "scroll reveals the last setting when rows overflow");
+    const Layout middle(320, 200, nav, first.maxScroll / 2);
+    Check(std::abs(first.scrollThumb.Y - first.viewport.Y) < .01f &&
+        std::abs(last.scrollThumb.GetBottom() - last.viewport.GetBottom()) < .01f &&
+        first.scrollThumb.Y < middle.scrollThumb.Y && middle.scrollThumb.Y < last.scrollThumb.Y &&
+        first.scrollThumb.Height < first.viewport.Height &&
+        first.items[1].rect.GetRight() < first.scrollThumb.X && general.scrollThumb.IsEmptyArea(),
+        "scroll thumb travels along a reserved gutter and is absent on short pages");
     nav.index = 8;
     Layout focused(320, 200, nav, first.ScrollToIndex(nav.index));
     Check(focused.items.back().control == nav.Selected(), "keyboard focus scrolls into view");
@@ -177,9 +191,9 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
                 fill.GetA() == 32 && fill.GetR() == 255 && fill.GetG() == 255 && fill.GetB() == 255,
                 "the panel is white at 12.5 percent opacity");
             Check(bitmap.GetPixel(static_cast<int>(row.X + 2), static_cast<int>(row.Y + row.Height / 2),
-                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 161) <= 1 &&
+                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 175) <= 1 &&
                 control.GetR() <= 23 && control.GetG() <= 23 && control.GetB() <= 23,
-                "the black control at 58 percent opacity is composited over the panel");
+                "the black control at 64 percent opacity is composited over the panel");
             const auto portrait = layout.items.front().rect;
             int blended = 0;
             for (int x = int(portrait.X); x < portrait.GetRight(); ++x)

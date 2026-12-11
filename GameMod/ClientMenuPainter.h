@@ -24,6 +24,7 @@ namespace clientmenu
         Gdiplus::RectF footer;
         Gdiplus::RectF title;
         Gdiplus::RectF viewport;
+        Gdiplus::RectF scrollThumb;
         int scroll = 0; // Wheel units, with WHEEL_DELTA units per row.
         int maxScroll = 0;
         int visibleRows = 0;
@@ -39,22 +40,22 @@ namespace clientmenu
             const float gap = (std::min)(w / 65, h / 40);
             const float diameter = (std::min)(h / 4, w / 5);
             items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + gap, diameter, diameter), 0});
-            const float left = panel.X + gap * 2;
-            float top = panel.Y + diameter + gap * 3;
-            const float inner = w - gap * 4;
             fontSize = (std::max)(9.f, (std::min)(w / 40, h / 24));
+            const float inset = (std::max)(gap * 2, fontSize * 1.5f);
+            const float left = panel.X + inset;
+            float top = panel.Y + diameter + gap * 3;
+            const float inner = w - inset * 2;
             if (nav.page != Page::Home)
             {
-                title = RectF(left, top - gap, inner, fontSize * 1.5f);
+                title = RectF(left, top - gap, inner, fontSize * 1.8f);
                 top = title.GetBottom() + gap;
             }
-            footer = RectF(left, panel.GetBottom() - fontSize * 1.7f - gap, inner, fontSize * 1.7f);
+            footer = RectF(left, panel.GetBottom() - inset, inner, inset);
             const auto& controls = Controls(nav.page);
             const int count = static_cast<int>(controls.size()) - 1;
             columns = nav.page == Page::Home ? 3 : nav.page == Page::General ? 2 : 1;
             const int rows = (count + columns - 1) / columns;
-            const float bottom = footer.Y - gap;
-            viewport = RectF(left, top, inner, bottom - top);
+            viewport = RectF(left, top, inner, footer.Y - top);
             const float minRowHeight = (std::max)(24.f, fontSize * 2.f);
             visibleRows = std::clamp(int((viewport.Height + gap) / (minRowHeight + gap)), 1, rows);
             if (nav.page == Page::Home) visibleRows = rows;
@@ -63,16 +64,38 @@ namespace clientmenu
             const int firstRow = scroll / WHEEL_DELTA;
             const float offset = float(scroll % WHEEL_DELTA) / WHEEL_DELTA;
             float cellHeight = (viewport.Height - gap * (visibleRows - 1)) / visibleRows;
-            if (nav.page == Page::Home) cellHeight *= .92f;
-            else if (maxScroll == 0) cellHeight = (std::min)(cellHeight, h / 8);
-            const float cellWidth = (inner - gap * (columns - 1)) / columns;
+            if (nav.page != Page::Home && maxScroll == 0)
+            {
+                const float rowHeight = (std::min)(cellHeight, (std::max)(minRowHeight, h / 8));
+                const float unused = (cellHeight - rowHeight) * rows;
+                const float shift = unused / 2;
+                panel.Y += shift;
+                panel.Height -= unused;
+                items.front().rect.Y += shift;
+                title.Y += shift;
+                top += shift;
+                viewport.Y = top;
+                viewport.Height -= unused;
+                footer.Y -= shift;
+                cellHeight = rowHeight;
+            }
+            float contentWidth = inner;
+            if (maxScroll > 0)
+            {
+                const float thumbWidth = (std::max)(2.f, gap * .4f);
+                const float thumbHeight = viewport.Height * visibleRows / rows;
+                const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * scroll / maxScroll;
+                scrollThumb = RectF(viewport.GetRight() - thumbWidth, thumbTop, thumbWidth, thumbHeight);
+                contentWidth -= gap + thumbWidth;
+            }
+            const float cellWidth = (contentWidth - gap * (columns - 1)) / columns;
             const int endRow = firstRow + visibleRows + (offset > 0 ? 1 : 0);
             for (int i = firstRow * columns; i < (std::min)(count, endRow * columns); ++i)
             {
                 const auto control = controls[i + 1];
                 const float x = left + (i % columns) * (cellWidth + gap);
                 const float y = top + (i / columns - firstRow - offset) * (cellHeight + gap);
-                items.push_back({control, RectF(x, y, control == BlurStrength ? inner : cellWidth, cellHeight), i + 1});
+                items.push_back({control, RectF(x, y, control == BlurStrength ? contentWidth : cellWidth, cellHeight), i + 1});
             }
         }
 
@@ -92,8 +115,9 @@ namespace clientmenu
         // The General slider shares these endpoints for painting and pointer input.
         static Gdiplus::RectF BlurTrack(const Gdiplus::RectF& row)
         {
-            return {row.X + row.Width * .55f, row.Y + row.Height * .5f,
-                row.Width * .35f, (std::max)(2.f, row.Height * .08f)};
+            const float height = (std::max)(2.f, row.Height * .08f);
+            return {row.X + row.Width * .55f, row.Y + (row.Height - height) / 2,
+                row.Width * .35f, height};
         }
 
         static int BlurAt(const Gdiplus::RectF& row, float x)
@@ -197,16 +221,22 @@ namespace clientmenu
                 graphics.FillPath(&brush, &path);
             };
             const Color cyan(255,0,204,255), white(255,255,255,255);
-            auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color,
-                const FontFamily* family = nullptr)
+            const auto* headingFont = titleFamily_ ? titleFamily_.get() : family_.get();
+            auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color)
             {
-                Font font(family ? family : family_.get(), size, FontStyleRegular, UnitPixel);
-                StringFormat format;
-                format.SetAlignment(align);
-                format.SetLineAlignment(StringAlignmentCenter);
-                format.SetTrimming(StringTrimmingEllipsisCharacter);
+                if (value.empty() || rect.Width <= 0 || rect.Height <= 0) return;
+                GraphicsPath path;
+                path.AddString(value.c_str(), -1, family_.get(), FontStyleRegular, size, PointF(0, 0), nullptr);
+                RectF ink;
+                if (path.GetBounds(&ink) != Ok || ink.Width <= 0 || ink.Height <= 0) return;
+                const float scale = (std::min)({1.f, rect.Width / ink.Width, rect.Height / ink.Height});
+                const float space = rect.Width - ink.Width * scale;
+                const float x = rect.X + (align == StringAlignmentFar ? space : align == StringAlignmentCenter ? space / 2 : 0);
+                Matrix position(scale, 0, 0, scale, x - ink.X * scale,
+                    rect.Y + (rect.Height - ink.Height * scale) / 2 - ink.Y * scale);
+                path.Transform(&position);
                 SolidBrush brush(color);
-                graphics.DrawString(value.c_str(), -1, &font, rect, &format, &brush);
+                graphics.FillPath(&brush, &path);
             };
             for (const auto& item : layout.items)
             {
@@ -223,14 +253,27 @@ namespace clientmenu
                         const auto page = view.navigation.page;
                         const auto heading = page == Page::Zoom ? MenuZoom : page == Page::Fps ? MenuFps :
                             page == Page::Nametag ? MenuNametag : Settings;
-                        text(Label(heading), layout.title, layout.fontSize, StringAlignmentCenter, white);
+                        GraphicsPath title;
+                        title.AddString(Label(heading), -1, headingFont, FontStyleRegular,
+                            layout.fontSize * 1.6f, PointF(0, 0), nullptr);
+                        RectF ink;
+                        if (title.GetBounds(&ink) == Ok && ink.Width > 0 && ink.Height > 0)
+                        {
+                            const auto& bounds = layout.title;
+                            const float scale = (std::min)({1.f, bounds.Width / ink.Width, bounds.Height / ink.Height});
+                            Matrix position(scale, 0, 0, scale, bounds.X + (bounds.Width - ink.Width * scale) / 2 - ink.X * scale,
+                                bounds.Y + (bounds.Height - ink.Height * scale) / 2 - ink.Y * scale);
+                            title.Transform(&position);
+                            SolidBrush brush(white);
+                            graphics.FillPath(&brush, &title);
+                        }
                         graphics.SetClip(layout.viewport);
                     }
                     continue;
                 }
                 if (view.pressed == item.control)
                     rect.Inflate(-rect.Width * .012f, -rect.Height * .025f);
-                box(rect, radius * .55f, Color(148,0,0,0));
+                box(rect, radius * .55f, Color(163,0,0,0));
                 if (item.control == BlurStrength)
                 {
                     auto label = rect;
@@ -257,9 +300,11 @@ namespace clientmenu
                     StringFormat centered;
                     centered.SetAlignment(StringAlignmentCenter);
                     GraphicsPath title, detail;
-                    const RectF area(0, 0, rect.Width, rect.Height * 3);
-                    title.AddString(Label(item.control), -1, titleFamily_ ? titleFamily_.get() : family_.get(),
-                        FontStyleRegular, layout.fontSize * 1.45f, area, &centered);
+                    centered.SetFormatFlags(StringFormatFlagsNoWrap);
+                    const RectF area(0, 0, rect.Width * 4, rect.Height * 3);
+                    const wchar_t* caption = item.control == MenuBright ? L"Full\nBright" : Label(item.control);
+                    title.AddString(caption, -1, headingFont, FontStyleRegular, layout.fontSize * 1.8f,
+                        area, &centered);
                     RectF ink, detailInk{};
                     title.GetBounds(&ink);
                     float gap = 0;
@@ -271,7 +316,8 @@ namespace clientmenu
                         gap = layout.fontSize * .35f;
                     }
                     const float block = ink.Height + gap + detailInk.Height;
-                    const float scale = (std::min)(1.f, rect.Height * .9f / (std::max)(1.f, block));
+                    const float scale = (std::min)({1.f, rect.Height * .9f / (std::max)(1.f, block),
+                        rect.Width / (std::max)({1.f, ink.Width, detailInk.Width})});
                     const float top = rect.Y + (rect.Height - block * scale) / 2;
                     SolidBrush brush(view.enabled[item.control] ? cyan : white);
                     auto line = [&](GraphicsPath& path, RectF bounds, float y)
@@ -302,7 +348,7 @@ namespace clientmenu
                         RectF measured;
                         graphics.MeasureString(name.c_str(), -1, &labelFont, PointF(0, 0), &measured);
                         auto nameRect = label;
-                        nameRect.Width = measured.Width + 1;
+                        nameRect.Width = (std::min)(measured.Width + 1, label.Width * .8f);
                         auto detailRect = label;
                         detailRect.X += nameRect.Width;
                         detailRect.Width -= nameRect.Width;
@@ -316,6 +362,11 @@ namespace clientmenu
                 }
             }
             graphics.ResetClip();
+            if (layout.maxScroll > 0)
+            {
+                const auto& thumb = layout.scrollThumb;
+                box(thumb, thumb.Width / 2, Color(128, 255, 255, 255));
+            }
             text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, cyan);
             graphics.Flush(FlushIntentionSync);
             return graphics.GetLastStatus() == Ok;

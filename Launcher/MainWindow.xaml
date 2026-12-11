@@ -107,7 +107,7 @@
                         </Grid>
                     </ScrollViewer>
                     <StackPanel Grid.Row="1" Margin="4,12,4,0">
-                        <TextBlock Text="Shortcuts, Zoom, nametag and compatibility changes apply when the module restarts."
+                        <TextBlock Text="Shortcuts and feature settings apply live. Compatibility changes apply when the module restarts."
                                    Style="{StaticResource HelpText}" />
                         <StackPanel Orientation="Horizontal">
                             <Button x:Name="SaveButton" Content="_Save settings" Click="OnSaveSettings" />

@@ -13,14 +13,20 @@ internal static class GameStartup
         IProgress<string> progress, CancellationToken cancellationToken) =>
         Task.Run(async () =>
         {
+            var settings = ToolkitSettings.Load();
+            void Trace(string message)
+            {
+                if (settings.DiagnosticsEnabled)
+                    LauncherLog.Write(message);
+            }
+
             void Report(string message)
             {
-                LauncherLog.Write(message);
+                Trace(message);
                 progress.Report(message);
             }
 
             Report("Reading toolkit settings…");
-            var settings = ToolkitSettings.Load();
             if (!settings.Validate())
                 throw new InvalidDataException("Some settings in bedrock-toolkit.ini are invalid. Correct the highlighted fields in Settings, save, and select Retry.");
 
@@ -30,14 +36,14 @@ internal static class GameStartup
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 Report("Starting Minecraft for Windows…");
-                LauncherLog.Write($"Windows accepted Minecraft activation (initial PID {ActivateGame()}).");
+                Trace($"Windows accepted Minecraft activation (initial PID {ActivateGame()}).");
             }
 
             Report("Waiting for the Minecraft window (up to 90 seconds)…");
             var processId = await WaitForGameWindowAsync(cancellationToken).ConfigureAwait(false);
             Report(reused ? "Checking the existing Minecraft session…" : "Checking the new Minecraft session…");
             if (settings.AllowUnsupportedVersion)
-                LauncherLog.Write("Experimental compatibility enabled. Feature validation remains mandatory.");
+                Trace("Experimental compatibility enabled. Feature validation remains mandatory.");
 
             var game = Process.GetProcessById(processId);
             try
@@ -46,7 +52,7 @@ internal static class GameStartup
                 game.EnableRaisingEvents = true;
                 Report("Verifying the game and starting the toolkit module…");
                 GameModuleLauncher.Start(processId, settings.AllowUnsupportedVersion,
-                    message => LauncherLog.Write(message), cancellationToken);
+                    Trace, cancellationToken);
 
                 return (game, reused
                     ? "The toolkit module started or was already running in the existing Minecraft session."

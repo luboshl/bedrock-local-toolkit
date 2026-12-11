@@ -51,8 +51,7 @@ Switch applications with **Alt+Tab** and return to the same page, selection, and
 In **Settings**, drag **Background Blur Strength** or use the left and right arrows to adjust it
 from 0 to 8 pixels. The default is 3. The background updates immediately and the toolkit saves
 the value in its INI file.
-K is reserved for the menu. The launcher flags conflicting shortcuts in older
-configurations. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
+K is reserved for the menu. The launcher logs invalid feature settings, including conflicting shortcuts. The module uses validated startup defaults when the Zoom or shortcut configuration is invalid. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 
 Zoom, Nametag, Always day, and Full Bright switches apply for the current
 session. The menu saves settings to `bedrock-toolkit.ini` and applies Zoom and

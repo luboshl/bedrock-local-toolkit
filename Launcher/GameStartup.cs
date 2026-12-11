@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
 
 namespace MinecraftClient.Launcher;
@@ -21,7 +20,7 @@ internal static class GameStartup
 
             Trace("Reading toolkit settings…");
             if (!settings.Validate())
-                throw new InvalidDataException("Some settings in bedrock-toolkit.ini are invalid. Correct the file and open the toolkit again.");
+                LauncherLog.Write("Invalid feature settings in bedrock-toolkit.ini. Startup will use the module's validated defaults where required.");
 
             Trace("Looking for Minecraft for Windows…");
             var reused = HasRunningGame();

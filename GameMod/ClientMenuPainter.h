@@ -27,7 +27,8 @@ namespace clientmenu
         Gdiplus::RectF scrollThumb;
         int scroll = 0; // Wheel units, with WHEEL_DELTA units per row.
         int maxScroll = 0;
-        int visibleRows = 0;
+        float rowHeight = 0;
+        float rowPitch = 0;
         int columns;
 
         Layout(int width, int height, const Navigation& nav, int requestedScroll = 0)
@@ -56,18 +57,15 @@ namespace clientmenu
             columns = nav.page == Page::Home ? 3 : nav.page == Page::General ? 2 : 1;
             const int rows = (count + columns - 1) / columns;
             viewport = RectF(left, top, inner, footer.Y - top);
-            const float minRowHeight = (std::max)(24.f, fontSize * 2.f);
-            visibleRows = std::clamp(int((viewport.Height + gap) / (minRowHeight + gap)), 1, rows);
-            if (nav.page == Page::Home) visibleRows = rows;
-            maxScroll = (rows - visibleRows) * WHEEL_DELTA;
-            scroll = std::clamp(requestedScroll, 0, maxScroll);
-            const int firstRow = scroll / WHEEL_DELTA;
-            const float offset = float(scroll % WHEEL_DELTA) / WHEEL_DELTA;
-            float cellHeight = (viewport.Height - gap * (visibleRows - 1)) / visibleRows;
-            if (nav.page != Page::Home && maxScroll == 0)
+            const float fitHeight = (viewport.Height - gap * (rows - 1)) / rows;
+            const float preferredHeight = (std::min)((std::max)(24.f, fontSize * 2.f), viewport.Height);
+            rowHeight = nav.page == Page::Home ? fitHeight : (std::max)(preferredHeight, fitHeight);
+            rowPitch = rowHeight + gap;
+            if (nav.page != Page::Home && fitHeight > preferredHeight)
             {
-                const float rowHeight = (std::min)(cellHeight, (std::max)(minRowHeight, h / 8));
-                const float unused = (cellHeight - rowHeight) * rows;
+                rowHeight = (std::min)(fitHeight, (std::max)(preferredHeight, h / 8));
+                rowPitch = rowHeight + gap;
+                const float unused = (fitHeight - rowHeight) * rows;
                 const float shift = unused / 2;
                 panel.Y += shift;
                 panel.Height -= unused;
@@ -77,34 +75,39 @@ namespace clientmenu
                 viewport.Y = top;
                 viewport.Height -= unused;
                 footer.Y -= shift;
-                cellHeight = rowHeight;
             }
-            float contentWidth = inner;
+            const float contentHeight = rows * rowPitch - gap;
+            const float overflow = (std::max)(0.f, contentHeight - viewport.Height);
+            maxScroll = int(std::ceil(overflow / rowPitch * WHEEL_DELTA - .001f));
+            scroll = std::clamp(requestedScroll, 0, maxScroll);
+            const float offset = (std::min)(overflow, scroll * rowPitch / WHEEL_DELTA);
             if (maxScroll > 0)
             {
                 const float thumbWidth = (std::max)(2.f, gap * .4f);
-                const float thumbHeight = viewport.Height * visibleRows / rows;
-                const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * scroll / maxScroll;
+                const float thumbHeight = viewport.Height * viewport.Height / contentHeight;
+                const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * offset / overflow;
                 scrollThumb = RectF(viewport.GetRight() - thumbWidth, thumbTop, thumbWidth, thumbHeight);
-                contentWidth -= gap + thumbWidth;
             }
-            const float cellWidth = (contentWidth - gap * (columns - 1)) / columns;
-            const int endRow = firstRow + visibleRows + (offset > 0 ? 1 : 0);
-            for (int i = firstRow * columns; i < (std::min)(count, endRow * columns); ++i)
+            const float cellWidth = (inner - gap * (columns - 1)) / columns;
+            for (int i = 0; i < count; ++i)
             {
                 const auto control = controls[i + 1];
                 const float x = left + (i % columns) * (cellWidth + gap);
-                const float y = top + (i / columns - firstRow - offset) * (cellHeight + gap);
-                items.push_back({control, RectF(x, y, control == BlurStrength ? contentWidth : cellWidth, cellHeight), i + 1});
+                const float y = top + (i / columns) * rowPitch - offset;
+                if (y + rowHeight <= viewport.Y + .001f || y >= viewport.GetBottom() - .001f)
+                    continue;
+                items.push_back({control, RectF(x, y, control == BlurStrength ? inner : cellWidth, rowHeight), i + 1});
             }
         }
 
         int ScrollToIndex(int index) const
         {
-            if (index == 0) return scroll; // The avatar is always visible.
+            if (index == 0) return scroll;
             const int row = (index - 1) / columns;
-            return std::clamp(scroll, (std::max)(0, row - visibleRows + 1) * WHEEL_DELTA,
-                (std::min)(row * WHEEL_DELTA, maxScroll));
+            const float hidden = row * rowPitch + rowHeight - viewport.Height;
+            const int bottom = std::clamp(int(std::ceil(hidden / rowPitch * WHEEL_DELTA)), 0, maxScroll);
+            const int top = (std::min)(row * WHEEL_DELTA, maxScroll);
+            return std::clamp(scroll, bottom, top);
         }
 
         int ScrollWheel(int delta, float x, float y) const

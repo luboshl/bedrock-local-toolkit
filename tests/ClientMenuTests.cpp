@@ -32,7 +32,7 @@ void TestLayout()
     {
         nav.Show(page);
         Layout compact(480, 320, nav);
-        const Layout end(480, 320, nav, compact.maxScroll);
+        const Layout end(480, 320, nav, static_cast<float>(compact.maxScroll));
         Check(std::abs(end.items[1].rect.X - end.panel.X -
             (end.panel.GetBottom() - end.items.back().rect.GetBottom())) < .01f,
             "The final settings row has the same bottom margin as the left edge");
@@ -59,10 +59,10 @@ void TestLayout()
         Layout::BlurAt(row, track.X + track.Width / 2) == kMaxBlur / 2, "slider range and midpoint");
     nav.Show(Page::Zoom);
     Layout first(320, 200, nav);
-    Layout last(320, 200, nav, first.maxScroll);
+    Layout last(320, 200, nav, static_cast<float>(first.maxScroll));
     Check(first.items.size() < Controls(Page::Zoom).size() && last.scroll > 0 && last.items.back().control == MenuSmoothingStrength,
         "scroll reveals the last setting when rows overflow");
-    const Layout middle(320, 200, nav, first.maxScroll / 2);
+    const Layout middle(320, 200, nav, first.maxScroll / 2.f);
     Check(std::abs(first.scrollThumb.Y - first.viewport.Y) < .01f &&
         std::abs(last.scrollThumb.GetBottom() - last.viewport.GetBottom()) < .01f &&
         first.scrollThumb.Y < middle.scrollThumb.Y && middle.scrollThumb.Y < last.scrollThumb.Y &&
@@ -72,7 +72,7 @@ void TestLayout()
             (first.panel.GetRight() - first.items[1].rect.GetRight())) < .01f,
         "scroll thumb travels along a reserved gutter and is absent on short pages");
     nav.index = 8;
-    Layout focused(320, 200, nav, first.ScrollToIndex(nav.index));
+    Layout focused(320, 200, nav, static_cast<float>(first.ScrollToIndex(nav.index)));
     Check(std::any_of(focused.items.begin(), focused.items.end(), [&](const Item& item) {
         return item.control == nav.Selected() && focused.viewport.Contains(item.rect);
     }), "keyboard focus scrolls into view");
@@ -174,7 +174,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
                 if (longList)
                 {
                     Check(scrolled.Hit(area.X + 2, area.Y - 1) == -1, "hidden part of a row rejects clicks");
-                    const Layout end(width, height, view.navigation, INT_MAX);
+                    const Layout end(width, height, view.navigation, static_cast<float>(layout.maxScroll));
                     Check(end.items.back().control == MenuSmoothingStrength &&
                         std::abs(end.items.back().rect.GetBottom() - area.GetBottom()) < .01f,
                         "last setting is fully visible at the scroll limit");
@@ -197,9 +197,9 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
                 fill.GetA() == 32 && fill.GetR() == 255 && fill.GetG() == 255 && fill.GetB() == 255,
                 "the panel is white at 12.5 percent opacity");
             Check(bitmap.GetPixel(static_cast<int>(row.X + 2), static_cast<int>(row.Y + row.Height / 2),
-                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 175) <= 1 &&
-                control.GetR() <= 23 && control.GetG() <= 23 && control.GetB() <= 23,
-                "the black control at 64 percent opacity is composited over the panel");
+                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 213) <= 1 &&
+                control.GetR() <= 9 && control.GetG() <= 9 && control.GetB() <= 9,
+                "the black control at 81 percent opacity is composited over the panel");
             const auto portrait = layout.items.front().rect;
             int blended = 0;
             for (int x = int(portrait.X); x < portrait.GetRight(); ++x)

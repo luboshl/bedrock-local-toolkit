@@ -3767,7 +3767,7 @@ namespace
         g_diagnosticWriter.Start();
         const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
             [](const char* event) { LogZoomStatus(event); }) && InstallMinecraftGameUpdateHook();
-        g_fpsCounter.Publish(GetGameWindow(), true, fpsFrameSourceReady);
+        g_fpsCounter.Publish(GetGameWindow(), false, fpsFrameSourceReady);
         toolkitfont::LoadGameFont(g_menuFontPath);
         const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);
         g_menuPainter.Start(configFolder + L"menu-avatar.bmp", g_menuFontPath,
@@ -3944,7 +3944,7 @@ namespace
                 }
             }
             else menuOpenedAt = 0;
-            g_fpsCounter.Publish(gameWindow, !g_menuOpen.load() && !stopWhenRestored, fpsFrameSourceReady);
+            g_fpsCounter.Publish(gameWindow, gameplay && !g_menuOpen.load() && !stopWhenRestored, fpsFrameSourceReady);
             const bool active = gameplay && !g_menuOpen.load();
             const ZoomPress press = std::exchange(g_pendingZoomPress, {});
             const auto releasedAt = std::exchange(g_pendingZoomReleaseAt, std::nullopt);

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
 #include <iterator>
 #include <string>
@@ -121,6 +122,39 @@ namespace fpscounter
         return (alpha << 24) | (uint32_t(coverage) * 0x010101);
     }
 
+    inline bool CenterText(uint32_t* pixels, LONG width, LONG height)
+    {
+        RECT ink{width, height, 0, 0};
+        for (LONG y = 0; y < height; ++y)
+            for (LONG x = 0; x < width; ++x)
+                if (pixels[y * width + x] & 0xFF)
+                {
+                    ink.left = (std::min)(ink.left, x);
+                    ink.top = (std::min)(ink.top, y);
+                    ink.right = (std::max)(ink.right, x + 1);
+                    ink.bottom = (std::max)(ink.bottom, y + 1);
+                }
+        if (IsRectEmpty(&ink)) return false;
+        const LONG inkWidth = ink.right - ink.left;
+        const LONG inkHeight = ink.bottom - ink.top;
+        const LONG left = (width - inkWidth) / 2;
+        const LONG top = (height - inkHeight) / 2;
+        for (LONG row = 0; row < inkHeight; ++row)
+        {
+            const LONG y = top > ink.top ? inkHeight - row - 1 : row;
+            std::memmove(pixels + (top + y) * width + left,
+                pixels + (ink.top + y) * width + ink.left, inkWidth * sizeof(*pixels));
+        }
+        for (LONG y = 0; y < height; ++y)
+            for (LONG x = 0; x < width; ++x)
+            {
+                auto& pixel = pixels[y * width + x];
+                const bool inside = x >= left && x < left + inkWidth && y >= top && y < top + inkHeight;
+                pixel = Pixel(inside ? static_cast<BYTE>(pixel & 0xFF) : 0);
+            }
+        return true;
+    }
+
     class Counter
     {
     public:
@@ -229,13 +263,12 @@ namespace fpscounter
                 const bool textDrawn = TextOutW(dc, 8, 6, text, lstrlenW(text)) != FALSE;
                 GdiFlush();
                 auto* pixels = static_cast<uint32_t*>(bits);
-                for (LONG i = 0; i < width * height; ++i)
-                    pixels[i] = Pixel(static_cast<BYTE>(pixels[i] & 0xFF));
                 POINT destination{panel.left, panel.top};
                 POINT source{};
                 SIZE size{width, height};
                 BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-                drawn = textDrawn && UpdateLayeredWindow(window, nullptr, &destination, &size,
+                drawn = textDrawn && CenterText(pixels, width, height) &&
+                    UpdateLayeredWindow(window, nullptr, &destination, &size,
                     dc, &source, 0, &blend, ULW_ALPHA) != FALSE;
                 SelectObject(dc, oldBitmap);
                 DeleteObject(bitmap);

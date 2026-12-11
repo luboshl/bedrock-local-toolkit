@@ -577,6 +577,12 @@ namespace
             "background has 65 percent opacity without fading the white text");
         const uint32_t pixel = fpscounter::Pixel(128);
         Check((pixel >> 24) >= (pixel & 0xFF), "text edge pixels use premultiplied alpha");
+        uint32_t mask[5 * 5]{};
+        mask[0] = 128;
+        mask[5] = 255;
+        Check(fpscounter::CenterText(mask, 5, 5) && mask[7] == pixel &&
+            mask[12] == fpscounter::Pixel(255) && mask[0] == fpscounter::Pixel(0),
+            "FPS ink is moved to the center of the display area");
     }
 
     void TestFpsCounterOverlayLifecycle()

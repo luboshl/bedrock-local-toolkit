@@ -4575,7 +4575,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
         LogZoomStatus(result == FovResolveResult::Resolved ? "chain-verified-needs-uniqueness" : "chain-rejected");
         // The saved chain is still tried first, but historical allocator paths
         // never bypass the global uniqueness check for the actual Options type.
-        StartFovScan();
+        // The worker starts that scan after hook setup so it gets its own deadline.
+        InterlockedExchange(&g_zoomReadiness, 1);
     }
     const HANDLE worker = CreateThread(nullptr, 0, OverlayWorker, nullptr, 0, nullptr);
     if (worker == nullptr)

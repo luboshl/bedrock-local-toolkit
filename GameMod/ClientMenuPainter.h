@@ -45,7 +45,7 @@ namespace clientmenu
             fontSize = (std::max)(9.f, (std::min)(w / 40, h / 24));
             if (nav.page != Page::Home)
             {
-                title = RectF(left, top - gap, inner, fontSize * 1.5f);
+                title = RectF(left, top - gap, inner, fontSize * 1.8f);
                 top = title.GetBottom() + gap;
             }
             footer = RectF(left, panel.GetBottom() - fontSize * 1.7f - gap, inner, fontSize * 1.7f);
@@ -197,6 +197,7 @@ namespace clientmenu
                 graphics.FillPath(&brush, &path);
             };
             const Color cyan(255,0,204,255), white(255,255,255,255);
+            const auto* headingFont = titleFamily_ ? titleFamily_.get() : family_.get();
             auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color,
                 const FontFamily* family = nullptr)
             {
@@ -223,7 +224,20 @@ namespace clientmenu
                         const auto page = view.navigation.page;
                         const auto heading = page == Page::Zoom ? MenuZoom : page == Page::Fps ? MenuFps :
                             page == Page::Nametag ? MenuNametag : Settings;
-                        text(Label(heading), layout.title, layout.fontSize, StringAlignmentCenter, white);
+                        GraphicsPath title;
+                        title.AddString(Label(heading), -1, headingFont, FontStyleRegular,
+                            layout.fontSize * 1.6f, PointF(0, 0), nullptr);
+                        RectF ink;
+                        if (title.GetBounds(&ink) == Ok && ink.Width > 0 && ink.Height > 0)
+                        {
+                            const auto& bounds = layout.title;
+                            const float scale = (std::min)({1.f, bounds.Width / ink.Width, bounds.Height / ink.Height});
+                            Matrix position(scale, 0, 0, scale, bounds.X + (bounds.Width - ink.Width * scale) / 2 - ink.X * scale,
+                                bounds.Y + (bounds.Height - ink.Height * scale) / 2 - ink.Y * scale);
+                            title.Transform(&position);
+                            SolidBrush brush(white);
+                            graphics.FillPath(&brush, &title);
+                        }
                         graphics.SetClip(layout.viewport);
                     }
                     continue;
@@ -258,7 +272,7 @@ namespace clientmenu
                     centered.SetAlignment(StringAlignmentCenter);
                     GraphicsPath title, detail;
                     const RectF area(0, 0, rect.Width, rect.Height * 3);
-                    title.AddString(Label(item.control), -1, titleFamily_ ? titleFamily_.get() : family_.get(),
+                    title.AddString(Label(item.control), -1, headingFont,
                         FontStyleRegular, layout.fontSize * 1.45f, area, &centered);
                     RectF ink, detailInk{};
                     title.GetBounds(&ink);

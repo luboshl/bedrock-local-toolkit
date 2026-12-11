@@ -292,7 +292,10 @@ namespace clientmenu
                     text(std::to_wstring(view.blur), value, layout.fontSize, StringAlignmentCenter, white);
                     continue;
                 }
-                rect.Inflate(-layout.fontSize * .38f, 0);
+                const float rightPadding = layout.fontSize * .38f;
+                const float leftPadding = view.navigation.page == Page::Home ? rightPadding : layout.fontSize * .85f;
+                rect.X += leftPadding;
+                rect.Width -= leftPadding + rightPadding;
                 if (view.navigation.page == Page::Home)
                 {
                     const auto& status = view.values[item.control];

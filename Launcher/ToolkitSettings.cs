@@ -22,6 +22,7 @@ internal sealed class ToolkitSettings
     private ToolkitSettings(string path, IniDocument document)
     {
         this.path = path;
+        DiagnosticsEnabled = bool.TryParse(document.Get("Diagnostics", "Enabled"), out var diagnostics) && diagnostics;
 
         AddShortcut("Zoom (hold)", "Zoom", "T");
         AddShortcut("Nametag", "Nametag", "F7");
@@ -73,6 +74,7 @@ internal sealed class ToolkitSettings
     internal IEnumerable<SettingField> FpsFields => ForSection(Fps);
     internal IEnumerable<SettingField> CompatibilityFields => ForSection(Compatibility);
     internal bool AllowUnsupportedVersion => CompatibilityFields.Single().Checked == true;
+    internal bool DiagnosticsEnabled { get; }
 
     internal bool Validate()
     {

@@ -75,7 +75,7 @@ internal static class GameModuleLauncher
         LoadAndStartModule(game, targetProcess, dllPath, preloadedModule, log);
         log("GameMod.dll is loaded and initialization has started.");
         foreach (var feature in new[] { "zoom", "nametag", "always-day", "full-bright" })
-            log($"Module diagnostics: {Path.Combine(AppContext.BaseDirectory, $"{feature}-status-{processId}.log")}");
+            log($"Module diagnostics: {Path.Combine(LauncherLog.DirectoryPath, $"{feature}-status-{processId}.log")}");
     }
 
     private static TargetInfo InspectProcess(SafeProcessHandle process, int processId)

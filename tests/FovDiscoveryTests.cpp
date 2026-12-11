@@ -1004,6 +1004,10 @@ namespace
         const std::wstring originalPath = g_statusLogPath;
         g_statusLogPath = log.Path();
         g_zoomLogEventCount = 0;
+        g_verboseDiagnostics = false;
+        LogZoomStatus("normal-startup");
+        Check(g_zoomLogEventCount == 0, "routine diagnostics are disabled by default");
+        g_verboseDiagnostics = true;
         LogZoomStatus("deferred-test");
         WIN32_FILE_ATTRIBUTE_DATA attributes{};
         Check(GetFileAttributesExW(log.path, GetFileExInfoStandard, &attributes) &&
@@ -1021,6 +1025,7 @@ namespace
             GetFileAttributesExW(log.path, GetFileExInfoStandard, &attributes) && attributes.nFileSizeLow > 0,
             "file writer drains queued diagnostics before completing shutdown");
         g_statusLogPath = originalPath;
+        g_verboseDiagnostics = false;
     }
 
     struct BlockedDiagnosticSink
@@ -1094,7 +1099,7 @@ namespace
         g_zoomLogEventCount = 0;
         g_zoom.transitionActive = true;
         g_zoomRestorePending = false;
-        LogZoomStatus("pending-restore-test");
+        LogZoomStatus("pending-restore-test", true);
         UpdateZoomDiagnostics();
         Check(g_zoomLogEventCount == 1, "advancing transition still defers diagnostic formatting");
         g_zoomRestorePending = true;

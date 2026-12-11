@@ -4,15 +4,14 @@ namespace MinecraftClient.Launcher;
 
 internal static class LauncherLog
 {
-    internal static string FilePath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Bedrock Local Toolkit", "launcher.log");
+    internal static string DirectoryPath { get; } = Path.Combine(AppContext.BaseDirectory, "logs");
+    internal static string FilePath { get; } = Path.Combine(DirectoryPath, "latest.log");
 
     internal static bool Write(string message)
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+            Directory.CreateDirectory(DirectoryPath);
             File.AppendAllText(FilePath, $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}] {message}{Environment.NewLine}");
             return true;
         }

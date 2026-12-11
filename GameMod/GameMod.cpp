@@ -18,6 +18,7 @@
 #include <intrin.h>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -766,29 +767,39 @@ namespace
         return true;
     }
 
-    // Input callbacks must never wait for disk or a diagnostic lock. Events
-    // have static lifetime; the worker formats snapshots for the file writer.
+    // Input callbacks never wait for disk or a diagnostic lock. The worker
+    // formats copied events and forwards snapshots to the file writer.
     diagnostics::Writer g_diagnosticWriter;
+    bool g_verboseDiagnostics = false; // Set before starting workers and callbacks.
+    std::set<std::string> g_reportedZoomErrors;
     SRWLOCK g_zoomLogLock = SRWLOCK_INIT;
     struct ZoomLogEvent
     {
-        const char* name;
+        char name[96];
         double timeMs;
+        bool error;
     };
     std::array<ZoomLogEvent, 64> g_zoomLogEvents{};
     size_t g_zoomLogEventCount = 0;
 
-    void LogZoomStatus(const char* event)
+    void LogZoomStatus(const char* event, bool error = false)
     {
+        if (!error && !g_verboseDiagnostics) return;
         if (!TryAcquireSRWLockExclusive(&g_zoomLogLock)) return;
         if (g_zoomLogEventCount < g_zoomLogEvents.size())
-            g_zoomLogEvents[g_zoomLogEventCount++] = {event, ZoomTimeMs()};
+        {
+            auto& record = g_zoomLogEvents[g_zoomLogEventCount++];
+            strncpy_s(record.name, event, _TRUNCATE);
+            record.timeMs = ZoomTimeMs();
+            record.error = error;
+        }
         ReleaseSRWLockExclusive(&g_zoomLogLock);
     }
 
     void WriteZoomStatus(const ZoomLogEvent& event)
     {
-        if (g_statusLogPath.empty()) return;
+        if (g_statusLogPath.empty() ||
+            (event.error && !g_verboseDiagnostics && g_reportedZoomErrors.count(event.name))) return;
         char line[512]{};
         const int length = sprintf_s(line,
             "pid=%lu event=%s result=%d elapsed_ms=%llu bytes=%llu matches=%u options=0x%llX pattern=0x%llX owner=0x%llX screen_profile=%d screen_client=0x%llX time_ms=%.3f\r\n",
@@ -798,7 +809,8 @@ namespace
             static_cast<unsigned long long>(g_fovScan.foundTarget.pattern),
             static_cast<unsigned long long>(g_fovScan.foundTarget.owner), screens::profileValid ? 1 : 0,
             static_cast<unsigned long long>(screens::client.load()), event.timeMs);
-        if (length > 0) g_diagnosticWriter.Submit(g_statusLogPath.c_str(), line, static_cast<size_t>(length));
+        if (length > 0 && g_diagnosticWriter.Submit(g_statusLogPath.c_str(), line, static_cast<size_t>(length)) &&
+            event.error && !g_verboseDiagnostics) g_reportedZoomErrors.insert(event.name);
     }
 
     void FlushZoomStatusLogs()
@@ -812,6 +824,21 @@ namespace
         for (size_t i = 0; i < count; ++i) WriteZoomStatus(events[i]);
     }
 
+    struct RestoreDelay
+    {
+        ULONGLONG startedAt = GetTickCount64();
+        bool reported = false;
+
+        void Report(const char* event)
+        {
+            // Waiting briefly for render/input callbacks to drain is normal.
+            if (reported || (!g_verboseDiagnostics && GetTickCount64() - startedAt < 5'000)) return;
+            LogZoomStatus(event, true);
+            FlushZoomStatusLogs();
+            reported = true;
+        }
+    };
+
     void UpdateZoomDiagnostics()
     {
         // A failed CAS can leave transitionActive set while animation is
@@ -819,9 +846,9 @@ namespace
         if (!g_zoom.transitionActive || g_zoomRestorePending) FlushZoomStatusLogs();
     }
 
-    void LogNametagStatus(const char* event)
+    void LogNametagStatus(const char* event, bool error = false)
     {
-        if (g_nametagLogPath.empty()) return;
+        if (g_nametagLogPath.empty() || (!error && !g_verboseDiagnostics)) return;
         char line[512]{};
         const int length = sprintf_s(line,
             "pid=%lu event=%s status=%s ready=%ld enabled=%ld own_checks=%lld rear=%lld front=%lld depth=%lld show_when_hud_hidden=%ld hud_overrides=%lld names_mask_overrides=%lld\r\n",
@@ -959,9 +986,9 @@ namespace
         return true;
     }
 
-    void LogAlwaysDayStatus(const char* event)
+    void LogAlwaysDayStatus(const char* event, bool error = false)
     {
-        if (g_alwaysDayLogPath.empty()) return;
+        if (g_alwaysDayLogPath.empty() || (!error && !g_verboseDiagnostics)) return;
         for (size_t i = 0; i < alwaysday::kCallerCount; ++i)
         {
             char line[256]{};
@@ -984,9 +1011,9 @@ namespace
         if (length > 0) g_diagnosticWriter.Submit(g_alwaysDayLogPath.c_str(), line, static_cast<size_t>(length));
     }
 
-    void LogFullBrightStatus(const char* event)
+    void LogFullBrightStatus(const char* event, bool error = false)
     {
-        if (g_fullBrightLogPath.empty()) return;
+        if (g_fullBrightLogPath.empty() || (!error && !g_verboseDiagnostics)) return;
         char line[256]{};
         const int length = sprintf_s(line,
             "pid=%lu event=%s status=%s ready=%ld enabled=%ld profile=1 source=light-image brightness_overrides=%lld\r\n",
@@ -1100,6 +1127,26 @@ namespace
         configPath += L"bedrock-toolkit.ini";
         g_toolkitConfigPath = configPath;
         return LoadZoomConfigFromPath(configPath);
+    }
+
+    void ConfigureDiagnostics()
+    {
+        std::wstring decoded, value;
+        const auto& path = g_toolkitConfigPath;
+        const bool found = ReadUtf8BomConfig(path, decoded) && (decoded.empty()
+            ? ReadToolkitConfigValue(L"Diagnostics", L"Enabled", value, path)
+            : ReadDecodedConfigValue(decoded, L"Diagnostics", L"Enabled", value));
+        g_verboseDiagnostics = found && _wcsicmp(TrimWhitespace(value).c_str(), L"true") == 0;
+        g_reportedZoomErrors.clear();
+
+        const auto separator = path.find_last_of(L"\\/");
+        if (separator == std::wstring::npos) return;
+        const auto folder = path.substr(0, separator + 1) + L"logs\\";
+        const auto suffix = L"-status-" + std::to_wstring(GetCurrentProcessId()) + L".log";
+        g_statusLogPath = folder + L"zoom" + suffix;
+        g_nametagLogPath = folder + L"nametag" + suffix;
+        g_alwaysDayLogPath = folder + L"always-day" + suffix;
+        g_fullBrightLogPath = folder + L"full-bright" + suffix;
     }
 
     bool LoadFovPointerConfig()
@@ -1342,7 +1389,7 @@ namespace
             !matchesCode(0x8C0CD1, wheelDelta)) return false;
         if (!screens::Initialize(g_gameModuleBase, true))
         {
-            LogZoomStatus("screen-profile-rejected");
+            LogZoomStatus("screen-profile-rejected", true);
             return false;
         }
         g_supportedBuild = true;
@@ -2076,7 +2123,7 @@ namespace
         if (!g_supportedBuild || g_minecraftGameUpdateTarget != nullptr) return false;
         if (!fpsprofile::Matches(g_gameModuleBase))
         {
-            LogZoomStatus("fps-update-profile-rejected");
+            LogZoomStatus("fps-update-profile-rejected", true);
             return false;
         }
         void* target = reinterpret_cast<void*>(g_gameModuleBase + fpsprofile::kMinecraftGameUpdateRva);
@@ -2085,7 +2132,7 @@ namespace
             memory.AllocationBase != reinterpret_cast<void*>(g_gameModuleBase) ||
             (memory.Protect & 0xFF) != PAGE_EXECUTE_READ)
         {
-            LogZoomStatus("fps-update-target-rejected");
+            LogZoomStatus("fps-update-target-rejected", true);
             return false;
         }
         const MH_STATUS initialization = MH_Initialize();
@@ -2096,7 +2143,7 @@ namespace
             reinterpret_cast<void**>(&g_originalMinecraftGameUpdate));
         if (created != MH_OK)
         {
-            LogZoomStatus("fps-update-hook-create-failed");
+            LogZoomStatus("fps-update-hook-create-failed", true);
             return false;
         }
         if (MH_EnableHook(target) != MH_OK)
@@ -2105,7 +2152,7 @@ namespace
             // the allocation until the normal teardown verifies it is drained.
             g_minecraftGameUpdateTarget = target;
             g_minecraftGameUpdateDisabled = true;
-            LogZoomStatus("fps-update-hook-enable-failed");
+            LogZoomStatus("fps-update-hook-enable-failed", true);
             return false;
         }
         g_minecraftGameUpdateTarget = target;
@@ -2114,7 +2161,7 @@ namespace
             g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size(), &bytesRead) != FALSE &&
             bytesRead == g_minecraftGameUpdateReplacement.size();
         if (!g_minecraftGameUpdateReplacementVerified)
-            LogZoomStatus("fps-update-hook-patch-unverified");
+            LogZoomStatus("fps-update-hook-patch-unverified", true);
         else LogZoomStatus("fps-counter-ready");
         return g_minecraftGameUpdateReplacementVerified;
     }
@@ -3133,7 +3180,7 @@ namespace
         default:
             break;
         }
-        LogZoomStatus(event);
+        LogZoomStatus(event, result == FovScanResult::Multiple || result == FovScanResult::TimedOut);
     }
 
     bool StartFovScan()
@@ -3897,12 +3944,12 @@ namespace
         const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);
         g_menuPainter.Start(configFolder + L"menu-avatar.bmp", g_menuFontPath,
             toolkitfont::GameAssetPath(L"data\\resource_packs\\vanilla\\font\\minecraft-ten.ttf"));
-        nametag::Initialize(g_gameModuleBase, g_supportedBuild, g_zoomConfig.showNametagWhenHudHidden);
-        LogNametagStatus("initialize");
-        alwaysday::Initialize(g_gameModuleBase, g_supportedBuild);
-        LogAlwaysDayStatus("initialize");
-        fullbright::Initialize(g_gameModuleBase, g_supportedBuild);
-        LogFullBrightStatus("initialize");
+        const bool nametagReady = nametag::Initialize(g_gameModuleBase, g_supportedBuild, g_zoomConfig.showNametagWhenHudHidden);
+        LogNametagStatus("initialize", g_supportedBuild && !nametagReady);
+        const bool alwaysDayReady = alwaysday::Initialize(g_gameModuleBase, g_supportedBuild);
+        LogAlwaysDayStatus("initialize", g_supportedBuild && !alwaysDayReady);
+        const bool fullBrightReady = fullbright::Initialize(g_gameModuleBase, g_supportedBuild);
+        LogFullBrightStatus("initialize", g_supportedBuild && !fullBrightReady);
         ULONGLONG lastBrightLog = GetTickCount64();
         bool brightWasDown = (GetAsyncKeyState(g_zoomConfig.fullBrightKey) & 0x8000) != 0;
         ULONGLONG lastDayLog = GetTickCount64();
@@ -3921,6 +3968,7 @@ namespace
             workerTimer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_MODIFY_STATE | SYNCHRONIZE);
         g_zoomWorkerThread.store(GetCurrentThreadId());
         bool stopWhenRestored = false;
+        std::optional<RestoreDelay> renderingRestore;
         bool shortcutsWereAllowed = false;
         screens::Discovery::State lastScreenDiscoveryState = screens::Discovery::State::Idle;
         ULONGLONG lastRawApiHookScanAt = 0;
@@ -3941,7 +3989,7 @@ namespace
             return true;
         };
         const bool graphicsReady = g_supportedBuild && menupresent::Start(g_gameModuleBase);
-        if (g_supportedBuild && !graphicsReady) LogZoomStatus("client-menu-dxgi-hook-unavailable");
+        if (g_supportedBuild && !graphicsReady) LogZoomStatus("client-menu-dxgi-hook-unavailable", true);
         const bool buttonReady = graphicsReady && g_menuButtonDispatchHook.Install(
             reinterpret_cast<void*>(g_gameModuleBase + profile::kButtonDispatch),
             reinterpret_cast<HMODULE>(g_gameModuleBase),
@@ -3954,15 +4002,16 @@ namespace
             reinterpret_cast<void*>(&MenuCrosshairRender), g_originalCrosshairRender);
         bool menuRollbackPending = g_supportedBuild && !menuReady;
         ULONGLONG nextMenuRollbackAt = 0;
-        if (menuRollbackPending) LogZoomStatus("client-menu-input-or-render-profile-unavailable");
+        if (menuRollbackPending) LogZoomStatus("client-menu-input-or-render-profile-unavailable", true);
         ULONGLONG menuOpenedAt = 0;
         const bool cameraRotationReady = InstallCameraRotationHook();
         constexpr ULONGLONG cameraRollbackRetryMs = 100;
         ULONGLONG nextCameraRollbackAt = 0;
-        LogZoomStatus(cameraRotationReady ? "camera-rotation-hook-ready" : "camera-rotation-profile-unavailable");
+        LogZoomStatus(cameraRotationReady ? "camera-rotation-hook-ready" : "camera-rotation-profile-unavailable",
+            g_supportedBuild && !cameraRotationReady);
         if (!cameraRotationReady && g_cameraRelay && !RestoreCameraRotationHook())
         {
-            LogZoomStatus("camera-rotation-rollback-pending");
+            LogZoomStatus("camera-rotation-rollback-pending", true);
             nextCameraRollbackAt = GetTickCount64() + cameraRollbackRetryMs;
         }
         if (g_supportedBuild)
@@ -3971,7 +4020,7 @@ namespace
                 ZoomKeyboardHookProc, g_module, 0);
             if (g_zoomKeyboardHook == nullptr)
             {
-                LogZoomStatus("zoom-keyboard-hook-failed");
+                LogZoomStatus("zoom-keyboard-hook-failed", true);
             }
             else
             {
@@ -4059,7 +4108,7 @@ namespace
                     char event[80]{};
                     sprintf_s(event, "client-menu-dxgi-frame-unavailable hr=0x%08lx",
                         static_cast<unsigned long>(menupresent::drawResult.load()));
-                    LogZoomStatus(event);
+                    LogZoomStatus(event, true);
                     CloseMenu();
                 }
                 else if (drawn && !g_menuPainted)
@@ -4248,6 +4297,8 @@ namespace
                 else
                 {
                     InterlockedExchange(&g_stopRequested, 0);
+                    if (!renderingRestore) renderingRestore.emplace();
+                    renderingRestore->Report("native-rendering-restore-pending");
                     SetOverlayMessage(L"Restoring native state; module kept active until safe", RGB(255, 120, 120));
                 }
             }
@@ -4367,16 +4418,11 @@ namespace
             g_zoomKeyboardHook = nullptr;
         }
         g_fpsCounter.BeginShutdown();
-        bool menuRestorePendingLogged = false;
+        RestoreDelay menuRestore;
         while (!g_menuPauseHook.Disable() || !g_menuCrosshairHook.Disable() ||
             !g_menuButtonDispatchHook.Disable() || !menupresent::Stop(g_module, moduleSize))
         {
-            if (!menuRestorePendingLogged)
-            {
-                LogZoomStatus("client-menu-hook-restore-pending");
-                FlushZoomStatusLogs();
-                menuRestorePendingLogged = true;
-            }
+            menuRestore.Report("client-menu-hook-restore-pending");
             WaitForWorkerInput(workerTimer, 16);
         }
         if (graphicsReady) LogZoomStatus("client-menu-dxgi-hooks-restored");
@@ -4386,14 +4432,10 @@ namespace
             if (hook.handle != nullptr) UnhookWindowsHookEx(hook.handle);
         }
         g_gameInputHooks.clear();
-        bool fpsRestorePendingLogged = false;
+        RestoreDelay fpsRestore;
         while (!RestoreMinecraftGameUpdateHook())
         {
-            if (!fpsRestorePendingLogged)
-            {
-                LogZoomStatus("fps-update-restore-pending");
-                fpsRestorePendingLogged = true;
-            }
+            fpsRestore.Report("fps-update-restore-pending");
             SetOverlayMessage(L"FPS hook restore pending; module remains loaded", RGB(255, 170, 110));
             FlushZoomStatusLogs();
             MSG restoreMessage{};
@@ -4405,14 +4447,10 @@ namespace
             Sleep(16);
         }
         const bool hadCameraRelay = g_cameraRelay != nullptr;
-        bool inputRestorePendingLogged = false;
+        RestoreDelay inputRestore;
         while (!RestoreCameraRotationHook() || !RestoreNativeMouseWheelHooks())
         {
-            if (!inputRestorePendingLogged)
-            {
-                LogZoomStatus("native-input-restore-pending");
-                inputRestorePendingLogged = true;
-            }
+            inputRestore.Report("native-input-restore-pending");
             SetOverlayMessage(L"Input hook restore pending; module remains loaded", RGB(255, 170, 110));
             FlushZoomStatusLogs();
             MSG restoreMessage{};
@@ -4490,31 +4528,15 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
     InterlockedExchange(&nametag::readiness, 0);
     InterlockedExchange(&alwaysday::readiness, 0);
     InterlockedExchange(&fullbright::readiness, 0);
-    wchar_t path[MAX_PATH]{};
-    if (GetModuleFileNameW(g_module, path, MAX_PATH) > 0)
-    {
-        g_statusLogPath = path;
-        const size_t separator = g_statusLogPath.find_last_of(L"\\/");
-        if (separator != std::wstring::npos)
-        {
-            g_statusLogPath.resize(separator + 1);
-            g_statusLogPath += L"zoom-status-" + std::to_wstring(GetCurrentProcessId()) + L".log";
-            g_nametagLogPath = g_statusLogPath.substr(0, separator + 1) +
-                L"nametag-status-" + std::to_wstring(GetCurrentProcessId()) + L".log";
-            g_alwaysDayLogPath = g_statusLogPath.substr(0, separator + 1) +
-                L"always-day-status-" + std::to_wstring(GetCurrentProcessId()) + L".log";
-            g_fullBrightLogPath = g_statusLogPath.substr(0, separator + 1) +
-                L"full-bright-status-" + std::to_wstring(GetCurrentProcessId()) + L".log";
-        }
-        else g_statusLogPath.clear();
-    }
+    const bool configLoaded = LoadZoomConfig();
+    ConfigureDiagnostics();
     g_fovScan.startedAt = GetTickCount64();
-    if (!LoadZoomConfig())
+    if (!configLoaded)
     {
         g_zoomConfig = {};
         g_liveZoomKey.store(g_zoomConfig.zoomKey);
         g_liveSmoothingStrength.store(0);
-        LogZoomStatus("zoom-config-invalid-using-defaults");
+        LogZoomStatus("zoom-config-invalid-using-defaults", true);
     }
     else
     {
@@ -4523,7 +4545,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
     if (!InitializeFovBuild())
     {
         InterlockedExchange(&g_zoomReadiness, 3);
-        LogZoomStatus("unsupported-build");
+        LogZoomStatus("unsupported-build", true);
         SetOverlayMessage(L"Unsupported Minecraft build; Zoom will not change memory", RGB(255, 170, 110));
     }
     else if (g_versionMismatchBypassed)

@@ -163,7 +163,8 @@ GitHub Actions builds the project and runs the automated tests for pull requests
 ## Troubleshooting
 
 - **The launcher rejects the game:** Check that the installed package is exactly `Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe`. Other builds are unsupported unless the experimental `[Compatibility] AllowUnsupportedGameVersion=true` setting is enabled.
-- **A shortcut does not work:** Return to gameplay, release the key, and check [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini) for distinct shortcuts under `[Shortcuts]`. Shortcuts also remain disabled while screen discovery is incomplete or cannot safely identify the active screen; see `screen_profile` and `screen_client` in `zoom-status-<PID>.log`.
+- **A shortcut does not work:** Return to gameplay, release the key, and check [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini) for distinct shortcuts under `[Shortcuts]`. Shortcuts also remain disabled while screen discovery is incomplete or cannot safely identify the active screen. With diagnostics enabled, see `screen_profile` and `screen_client` in `logs/zoom-status-<PID>.log`.
+- **Logs:** The launcher creates `logs/latest.log` on errors. Native feature failures produce per-feature files in the same folder. Set `Enabled=true` under `[Diagnostics]` before launching the toolkit to collect detailed startup and runtime traces.
 - **A feature behaves differently than expected:** Check its verification status in [Features](#features); some behavior has not yet been tested in-game.
 - **The build fails:** Confirm that the x64 MSVC tools, Windows SDK, and .NET 10 SDK are installed, then review the build output.
 

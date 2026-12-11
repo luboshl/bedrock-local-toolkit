@@ -128,7 +128,6 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                LauncherLog.Write($"Minecraft session ended (PID {game.Id}).");
                 StartupHeading.Text = "Minecraft session ended";
                 StartupDetail.Text = "Select Start Minecraft to launch a new session with the toolkit.";
                 SetGameAction("Start _Minecraft", enabled: true);
@@ -175,8 +174,11 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (!File.Exists(LauncherLog.FilePath) && !LauncherLog.Write("Launcher log opened."))
-                throw new IOException("The launcher log is unavailable.");
+            if (!File.Exists(LauncherLog.FilePath))
+            {
+                ShellFeedback.Text = "No launcher log has been generated.";
+                return;
+            }
             using var viewer = Process.Start(new ProcessStartInfo(LauncherLog.FilePath) { UseShellExecute = true });
             ShellFeedback.Text = "";
         }

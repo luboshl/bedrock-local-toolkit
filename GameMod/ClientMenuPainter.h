@@ -40,7 +40,7 @@ namespace clientmenu
             const float diameter = (std::min)(h / 4, w / 5);
             items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + gap, diameter, diameter), 0});
             fontSize = (std::max)(9.f, (std::min)(w / 40, h / 24));
-            const float inset = nav.page == Page::Home ? (std::max)(gap * 2, fontSize * 1.5f) : gap * 2;
+            const float inset = (std::max)(gap * 2, fontSize * 1.5f);
             const float left = panel.X + inset;
             float top = panel.Y + diameter + gap * 3;
             const float inner = w - inset * 2;
@@ -49,15 +49,12 @@ namespace clientmenu
                 title = RectF(left, top - gap, inner, fontSize * 1.8f);
                 top = title.GetBottom() + gap;
             }
-            footer = nav.page == Page::Home
-                ? RectF(left, panel.GetBottom() - inset, inner, inset)
-                : RectF(left, panel.GetBottom() - fontSize * 1.7f - gap, inner, fontSize * 1.7f);
+            footer = RectF(left, panel.GetBottom() - inset, inner, inset);
             const auto& controls = Controls(nav.page);
             const int count = static_cast<int>(controls.size()) - 1;
             columns = nav.page == Page::Home ? 3 : nav.page == Page::General ? 2 : 1;
             const int rows = (count + columns - 1) / columns;
-            const float bottom = nav.page == Page::Home ? panel.GetBottom() - inset : footer.Y - gap;
-            viewport = RectF(left, top, inner, bottom - top);
+            viewport = RectF(left, top, inner, footer.Y - top);
             const float minRowHeight = (std::max)(24.f, fontSize * 2.f);
             visibleRows = std::clamp(int((viewport.Height + gap) / (minRowHeight + gap)), 1, rows);
             if (nav.page == Page::Home) visibleRows = rows;
@@ -66,7 +63,21 @@ namespace clientmenu
             const int firstRow = scroll / WHEEL_DELTA;
             const float offset = float(scroll % WHEEL_DELTA) / WHEEL_DELTA;
             float cellHeight = (viewport.Height - gap * (visibleRows - 1)) / visibleRows;
-            if (nav.page != Page::Home && maxScroll == 0) cellHeight = (std::min)(cellHeight, h / 8);
+            if (nav.page != Page::Home && maxScroll == 0)
+            {
+                const float rowHeight = (std::min)(cellHeight, (std::max)(minRowHeight, h / 8));
+                const float unused = (cellHeight - rowHeight) * rows;
+                const float shift = unused / 2;
+                panel.Y += shift;
+                panel.Height -= unused;
+                items.front().rect.Y += shift;
+                title.Y += shift;
+                top += shift;
+                viewport.Y = top;
+                viewport.Height -= unused;
+                footer.Y -= shift;
+                cellHeight = rowHeight;
+            }
             const float cellWidth = (inner - gap * (columns - 1)) / columns;
             const int endRow = firstRow + visibleRows + (offset > 0 ? 1 : 0);
             for (int i = firstRow * columns; i < (std::min)(count, endRow * columns); ++i)

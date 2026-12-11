@@ -32,6 +32,10 @@ void TestLayout()
     {
         nav.Show(page);
         Layout compact(480, 320, nav);
+        const Layout end(480, 320, nav, compact.maxScroll);
+        Check(std::abs(end.items[1].rect.X - end.panel.X -
+            (end.panel.GetBottom() - end.items.back().rect.GetBottom())) < .01f,
+            "The final settings row has the same bottom margin as the left edge");
         for (const auto& item : compact.items)
         {
             const auto rect = item.rect;

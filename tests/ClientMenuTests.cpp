@@ -158,9 +158,9 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
             if (page == Page::Zoom || page == Page::Fps)
             {
                 const auto& area = layout.viewport;
-                const auto step = layout.ScrollWheel(-WHEEL_DELTA / 2, area.X + 1, area.Y + 1);
-                const bool longList = page == Page::Zoom;
-                Check(step == (longList ? WHEEL_DELTA / 2 : 0), "only overflowing rows scroll");
+                const auto step = layout.ScrollWheel(-WHEEL_DELTA / 2, area.X + 1, area.Y + 1, layout.scroll);
+                const bool longList = layout.maxScroll > 0;
+                Check(step == (std::min)(layout.maxScroll, WHEEL_DELTA / 2), "only overflowing rows scroll");
                 const Layout scrolled(width, height, view.navigation, step);
                 Check(painter.Draw(bitmap, scrolled, view), "draw scrolled settings");
                 Check((pixels != baseline) == longList, "short list stays still and long list moves");

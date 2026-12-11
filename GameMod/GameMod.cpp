@@ -3856,16 +3856,12 @@ namespace
         if (event.kind == MenuMouseEvent::Wheel)
         {
             if (g_menuBlurDragging) return;
-            if (layout.viewport.Contains(x, y))
+            const float target = layout.ScrollWheel(event.delta, x, y, g_menuScrollTarget);
+            if (target != g_menuScrollTarget)
             {
-                const float target = std::clamp(g_menuScrollTarget - event.delta,
-                    0.f, static_cast<float>(layout.maxScroll));
-                if (target != g_menuScrollTarget)
-                {
-                    g_menuScrollFrom = g_menuScroll;
-                    g_menuScrollTarget = target;
-                    g_menuScrollStartedAt = ZoomTimeMs();
-                }
+                g_menuScrollFrom = g_menuScroll;
+                g_menuScrollTarget = target;
+                g_menuScrollStartedAt = ZoomTimeMs();
             }
         }
         else

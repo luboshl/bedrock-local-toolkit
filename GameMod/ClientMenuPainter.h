@@ -110,6 +110,12 @@ namespace clientmenu
             return std::clamp(static_cast<int>(std::lround(scroll)), bottom, top);
         }
 
+        float ScrollWheel(int delta, float x, float y, float target) const
+        {
+            return viewport.Contains(x, y)
+                ? std::clamp(target - delta, 0.f, static_cast<float>(maxScroll)) : target;
+        }
+
         // The General slider shares these endpoints for painting and pointer input.
         static Gdiplus::RectF BlurTrack(const Gdiplus::RectF& row)
         {

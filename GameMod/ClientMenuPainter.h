@@ -92,8 +92,9 @@ namespace clientmenu
         // The General slider shares these endpoints for painting and pointer input.
         static Gdiplus::RectF BlurTrack(const Gdiplus::RectF& row)
         {
-            return {row.X + row.Width * .55f, row.Y + row.Height * .5f,
-                row.Width * .35f, (std::max)(2.f, row.Height * .08f)};
+            const float height = (std::max)(2.f, row.Height * .08f);
+            return {row.X + row.Width * .55f, row.Y + (row.Height - height) / 2,
+                row.Width * .35f, height};
         }
 
         static int BlurAt(const Gdiplus::RectF& row, float x)
@@ -198,16 +199,21 @@ namespace clientmenu
             };
             const Color cyan(255,0,204,255), white(255,255,255,255);
             const auto* headingFont = titleFamily_ ? titleFamily_.get() : family_.get();
-            auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color,
-                const FontFamily* family = nullptr)
+            auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color)
             {
-                Font font(family ? family : family_.get(), size, FontStyleRegular, UnitPixel);
-                StringFormat format;
-                format.SetAlignment(align);
-                format.SetLineAlignment(StringAlignmentCenter);
-                format.SetTrimming(StringTrimmingEllipsisCharacter);
+                if (value.empty() || rect.Width <= 0 || rect.Height <= 0) return;
+                GraphicsPath path;
+                path.AddString(value.c_str(), -1, family_.get(), FontStyleRegular, size, PointF(0, 0), nullptr);
+                RectF ink;
+                if (path.GetBounds(&ink) != Ok || ink.Width <= 0 || ink.Height <= 0) return;
+                const float scale = (std::min)({1.f, rect.Width / ink.Width, rect.Height / ink.Height});
+                const float space = rect.Width - ink.Width * scale;
+                const float x = rect.X + (align == StringAlignmentFar ? space : align == StringAlignmentCenter ? space / 2 : 0);
+                Matrix position(scale, 0, 0, scale, x - ink.X * scale,
+                    rect.Y + (rect.Height - ink.Height * scale) / 2 - ink.Y * scale);
+                path.Transform(&position);
                 SolidBrush brush(color);
-                graphics.DrawString(value.c_str(), -1, &font, rect, &format, &brush);
+                graphics.FillPath(&brush, &path);
             };
             for (const auto& item : layout.items)
             {
@@ -316,7 +322,7 @@ namespace clientmenu
                         RectF measured;
                         graphics.MeasureString(name.c_str(), -1, &labelFont, PointF(0, 0), &measured);
                         auto nameRect = label;
-                        nameRect.Width = measured.Width + 1;
+                        nameRect.Width = (std::min)(measured.Width + 1, label.Width * .8f);
                         auto detailRect = label;
                         detailRect.X += nameRect.Width;
                         detailRect.Width -= nameRect.Width;

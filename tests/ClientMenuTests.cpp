@@ -60,6 +60,13 @@ void TestLayout()
     Layout last(320, 200, nav, first.maxScroll);
     Check(first.visibleRows < 8 && last.scroll > 0 && last.items.back().control == MenuSmoothingStrength,
         "scroll reveals the last setting when rows overflow");
+    const Layout middle(320, 200, nav, first.maxScroll / 2);
+    Check(std::abs(first.scrollThumb.Y - first.viewport.Y) < .01f &&
+        std::abs(last.scrollThumb.GetBottom() - last.viewport.GetBottom()) < .01f &&
+        first.scrollThumb.Y < middle.scrollThumb.Y && middle.scrollThumb.Y < last.scrollThumb.Y &&
+        first.scrollThumb.Height < first.viewport.Height &&
+        first.items[1].rect.GetRight() < first.scrollThumb.X && general.scrollThumb.IsEmptyArea(),
+        "scroll thumb travels along a reserved gutter and is absent on short pages");
     nav.index = 8;
     Layout focused(320, 200, nav, first.ScrollToIndex(nav.index));
     Check(focused.items.back().control == nav.Selected(), "keyboard focus scrolls into view");

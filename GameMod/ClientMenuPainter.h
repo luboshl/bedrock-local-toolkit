@@ -24,6 +24,7 @@ namespace clientmenu
         Gdiplus::RectF footer;
         Gdiplus::RectF title;
         Gdiplus::RectF viewport;
+        Gdiplus::RectF scrollThumb;
         int scroll = 0; // Wheel units, with WHEEL_DELTA units per row.
         int maxScroll = 0;
         int visibleRows = 0;
@@ -78,14 +79,23 @@ namespace clientmenu
                 footer.Y -= shift;
                 cellHeight = rowHeight;
             }
-            const float cellWidth = (inner - gap * (columns - 1)) / columns;
+            float contentWidth = inner;
+            if (maxScroll > 0)
+            {
+                const float thumbWidth = (std::max)(2.f, gap * .4f);
+                const float thumbHeight = viewport.Height * visibleRows / rows;
+                const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * scroll / maxScroll;
+                scrollThumb = RectF(viewport.GetRight() - thumbWidth, thumbTop, thumbWidth, thumbHeight);
+                contentWidth -= gap + thumbWidth;
+            }
+            const float cellWidth = (contentWidth - gap * (columns - 1)) / columns;
             const int endRow = firstRow + visibleRows + (offset > 0 ? 1 : 0);
             for (int i = firstRow * columns; i < (std::min)(count, endRow * columns); ++i)
             {
                 const auto control = controls[i + 1];
                 const float x = left + (i % columns) * (cellWidth + gap);
                 const float y = top + (i / columns - firstRow - offset) * (cellHeight + gap);
-                items.push_back({control, RectF(x, y, control == BlurStrength ? inner : cellWidth, cellHeight), i + 1});
+                items.push_back({control, RectF(x, y, control == BlurStrength ? contentWidth : cellWidth, cellHeight), i + 1});
             }
         }
 
@@ -349,6 +359,11 @@ namespace clientmenu
                 }
             }
             graphics.ResetClip();
+            if (layout.maxScroll > 0)
+            {
+                const auto& thumb = layout.scrollThumb;
+                box(thumb, thumb.Width / 2, Color(128, 255, 255, 255));
+            }
             text(view.feedback, layout.footer, layout.fontSize, StringAlignmentCenter, cyan);
             graphics.Flush(FlushIntentionSync);
             return graphics.GetLastStatus() == Ok;

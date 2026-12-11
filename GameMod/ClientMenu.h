@@ -86,7 +86,7 @@ namespace clientmenu
         static constexpr const wchar_t* labels[] = {
             L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV", L"Animation time (1-10000ms)",
-            L"Zoom-out at FOV 1 (ms)", L"Sensitivity at FOV 25 (%)", L"Sensitivity at FOV 1 (%)", L"Camera smoothing", L"Camera smoothing strength",
+            L"Zoom-out at FOV 1 (ms)", L"Sensitivity at FOV 25 (%)", L"Maximum zoom sensitivity (%)", L"Camera smoothing", L"Camera smoothing strength",
             L"Show when HUD hidden", L"Font size (px)", L"Open key", L"Close keys", L"Background Blur Strength"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);

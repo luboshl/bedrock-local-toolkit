@@ -174,6 +174,18 @@ namespace
 
     enum class ZoomTransition { ZoomIn, WheelOut, Restore };
 
+    float ZoomCameraScale(const FovZoomState& zoom, const ZoomConfig& config)
+    {
+        const double scale = InterpolateZoomSetting(zoom.displayedValue,
+            config.sensitivityAtFov25, config.sensitivityAtFov1) / 100.0;
+        if (!zoom.restoring) return static_cast<float>(scale);
+        const double projectionRange = zoom.transitionTargetProjection - zoom.transitionStartProjection;
+        if (projectionRange == 0) return 1.0f;
+        const double progress = std::clamp(
+            (LogFovProjection(zoom.displayedValue) - zoom.transitionStartProjection) / projectionRange, 0.0, 1.0);
+        return static_cast<float>(scale + (1.0 - scale) * progress * progress);
+    }
+
     void StartZoomTransition(FovZoomState& zoom, float target, double startedAt,
         ZoomTransition transition = ZoomTransition::ZoomIn)
     {
@@ -1726,9 +1738,7 @@ namespace
             static CameraTurnFilter filter;
             const auto window = static_cast<HWND>(InterlockedCompareExchangePointer(&g_cameraZoomWindow, nullptr, nullptr));
             const LONG session = InterlockedCompareExchange(&g_cameraSession, 0, 0);
-            if (inputMode != zoom::camera::kMouseAndKeyboard || !window || !IsZoomKeyDown() ||
-                (GetAsyncKeyState(VK_ESCAPE) & 0x8000) || ShortcutNeedsRelease(g_zoomConfig.zoomKey) ||
-                !ModuleShortcutsAllowed(window))
+            if (inputMode != zoom::camera::kMouseAndKeyboard || !window || !ModuleShortcutsAllowed(window))
             {
                 filter.Reset();
             }
@@ -2982,7 +2992,6 @@ namespace
                 bool stateChanged = false;
                 if (keyUp) stateChanged = InterlockedExchange(&g_zoomKeyDown, 0) != 0;
                 if (keyDown) stateChanged = InterlockedExchange(&g_zoomKeyDown, 1) == 0;
-                if (stateChanged) InterlockedIncrement(&g_cameraSession);
                 if (stateChanged && gameActive)
                 {
                     LogZoomStatus(keyDown ? "zoom-key-down" : "zoom-key-up");
@@ -4210,10 +4219,8 @@ namespace
                 g_gameInputHooks.front().threadId == GetWindowThreadProcessId(gameWindow, nullptr));
             if (cameraRotationReady)
             {
-                const HWND eligible = active && !stopWhenRestored && g_zoom.active &&
-                    !g_zoom.restoring && !g_zoomRestorePending ? gameWindow : nullptr;
-                g_cameraTurnScale.store(eligible ? static_cast<float>(InterpolateZoomSetting(
-                    g_zoom.displayedValue, g_zoomConfig.sensitivityAtFov25, g_zoomConfig.sensitivityAtFov1) / 100.0) : 1.0f);
+                const HWND eligible = active && g_zoom.active && !g_zoomRestorePending ? gameWindow : nullptr;
+                g_cameraTurnScale.store(eligible ? ZoomCameraScale(g_zoom, g_zoomConfig) : 1.0f);
                 if (InterlockedCompareExchangePointer(&g_cameraZoomWindow, nullptr, nullptr) != eligible)
                 {
                     InterlockedIncrement(&g_cameraSession);

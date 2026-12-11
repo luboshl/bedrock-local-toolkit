@@ -867,6 +867,20 @@ namespace
         }
         Check(InterpolateZoomSetting(29, 50, 0) == 50 && InterpolateZoomSetting(1, 50, 0) == 0,
             "third person and zero sensitivity use the configured endpoints");
+        FovZoomState zoom;
+        zoom.displayedValue = 1;
+        const auto initial = ZoomCameraScale(zoom, g_zoomConfig);
+        StartZoomTransition(zoom, 70, 0, ZoomTransition::Restore);
+        Check(ZoomCameraScale(zoom, g_zoomConfig) == initial, "releasing Zoom keeps the current turn scale");
+        float previous = initial;
+        for (double ms = 1; ms <= zoom.transitionDurationMs; ++ms)
+        {
+            zoom.displayedValue = InterpolateZoomFov(zoom, ms);
+            const auto scale = ZoomCameraScale(zoom, g_zoomConfig);
+            Check(scale >= previous && scale <= 1, "turn sensitivity eases back to native during restoration");
+            previous = scale;
+        }
+        Check(previous == 1, "the last restored FOV uses native turn sensitivity");
     }
 
     void TestMenuFrameSubmissions()

@@ -300,9 +300,11 @@ namespace clientmenu
                     StringFormat centered;
                     centered.SetAlignment(StringAlignmentCenter);
                     GraphicsPath title, detail;
-                    const RectF area(0, 0, rect.Width, rect.Height * 3);
-                    title.AddString(Label(item.control), -1, headingFont,
-                        FontStyleRegular, layout.fontSize * 1.45f, area, &centered);
+                    centered.SetFormatFlags(StringFormatFlagsNoWrap);
+                    const RectF area(0, 0, rect.Width * 4, rect.Height * 3);
+                    const wchar_t* caption = item.control == MenuBright ? L"Full\nBright" : Label(item.control);
+                    title.AddString(caption, -1, headingFont, FontStyleRegular, layout.fontSize * 1.8f,
+                        area, &centered);
                     RectF ink, detailInk{};
                     title.GetBounds(&ink);
                     float gap = 0;
@@ -314,7 +316,8 @@ namespace clientmenu
                         gap = layout.fontSize * .35f;
                     }
                     const float block = ink.Height + gap + detailInk.Height;
-                    const float scale = (std::min)(1.f, rect.Height * .9f / (std::max)(1.f, block));
+                    const float scale = (std::min)({1.f, rect.Height * .9f / (std::max)(1.f, block),
+                        rect.Width / (std::max)({1.f, ink.Width, detailInk.Width})});
                     const float top = rect.Y + (rect.Height - block * scale) / 2;
                     SolidBrush brush(view.enabled[item.control] ? cyan : white);
                     auto line = [&](GraphicsPath& path, RectF bounds, float y)

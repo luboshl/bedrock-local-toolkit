@@ -147,7 +147,7 @@ git tag -a v1.0.0 -m "v1.0.0"
 git push origin v1.0.0
 ```
 
-The `Create Release Tag` workflow also accepts prerelease versions such as `1.0.7-pre01`; it adds the `v` prefix and creates a draft prerelease. The workflow builds and tests the project, then creates a draft GitHub Release with generated notes and a `win-x64` ZIP containing the launcher and its required files. Review the draft and its asset on GitHub, then publish it when ready. The ZIP contains the framework-dependent WPF launcher, which requires the x64 .NET 10 Desktop Runtime.
+The `Create Release Tag` workflow builds and tests the project, then publishes a GitHub Release with generated notes and a `win-x64` ZIP containing the launcher and its required files. It adds the `v` prefix to the version and publishes versions such as `1.0.7-pre01` as prereleases. The ZIP contains the framework-dependent WPF launcher, which requires the x64 .NET 10 Desktop Runtime.
 
 ## Continuous integration
 

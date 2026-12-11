@@ -52,7 +52,7 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP "bedrock-local-toolkit-$tag-win-x64.zip"
           Compress-Archive -Path 'artifacts\launcher\*' -DestinationPath $archive -CompressionLevel Optimal
 
-          $releaseArguments = @('release', 'create', $tag, $archive, '--draft', '--generate-notes', '--title', $tag)
+          $releaseArguments = @('release', 'create', $tag, $archive, '--generate-notes', '--title', $tag)
           if ($tag -match '-') {
               $releaseArguments += '--prerelease'
           }

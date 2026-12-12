@@ -1019,11 +1019,23 @@ namespace
         Check(g_menuScrollTarget == WHEEL_DELTA, "two half notches target one row");
         Check(AdvanceMenuScroll(g_menuScrollStartedAt + 200) && g_menuScroll == WHEEL_DELTA,
             "scroll settles at its target");
-        g_menuEditing = true;
-        UseMenuMouseEvent({MenuMouseEvent::Left, cursor.x, cursor.y});
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA});
-        Check(g_menuEditing && g_menuNavigation.Selected() == ActivationKey && g_menuScroll == WHEEL_DELTA,
-            "mouse input keeps an unfinished edit on its current setting");
+        SetMenuScroll(1.5f * WHEEL_DELTA);
+        const Layout moving(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+        const auto clipped = moving.items[1].rect;
+        Check(moving.items[1].control == MenuFirstFov && clipped.Y < moving.viewport.Y &&
+            clipped.GetBottom() > moving.viewport.Y, "the numeric row is partially visible");
+        const int rowX = static_cast<int>(clipped.X + clipped.Width / 2);
+        const int rowY = static_cast<int>(std::ceil(moving.viewport.Y));
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, rowX, rowY, -4 * WHEEL_DELTA});
+        Check(g_menuScrollTarget > g_menuScroll, "a pending animation would move the row out of view");
+        UseMenuMouseEvent({MenuMouseEvent::Left, rowX, rowY});
+        const Layout editing(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+        Check(g_menuEditing && g_menuNavigation.Selected() == MenuFirstFov &&
+            editing.items[1].control == MenuFirstFov && editing.viewport.Contains(editing.items[1].rect),
+            "clicking a partial row fully reveals its numeric editor");
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, rowX, rowY, -WHEEL_DELTA});
+        Check(g_menuScroll == g_menuScrollTarget && !AdvanceMenuScroll(g_menuScrollStartedAt + 200),
+            "the editor cancels the old animation and stays visible while handling keys");
         g_menuEditing = false;
         g_menuNavigation.Show(Page::Home);
         SetMenuScroll(0);

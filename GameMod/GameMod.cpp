@@ -3921,7 +3921,12 @@ namespace
                 }
                 return;
             }
-            if (event.kind == MenuMouseEvent::Left) ActivateMenuControl(g_menuNavigation.Selected());
+            if (event.kind == MenuMouseEvent::Left)
+            {
+                ActivateMenuControl(g_menuNavigation.Selected());
+                if (g_menuEditing)
+                    SetMenuScroll(static_cast<float>(layout.ScrollToIndex(hit)));
+            }
             else if (g_menuNavigation.Selected() != Settings) g_menuNavigation.OpenSettings();
             if (page != g_menuNavigation.page)
             {

@@ -43,7 +43,9 @@ namespace clientmenu
             const float diameter = (std::min)(h / 4, w / 5);
             items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + gap, diameter, diameter), 0});
             fontSize = (std::max)(9.f, (std::min)(w / 40, h / 24));
-            const float inset = (std::max)(gap * 2, fontSize * 1.1f);
+            // The footer occupies the bottom inset and the scroll thumb sits
+            // inside the right inset. Neither changes the available grid width.
+            const float inset = std::ceil((std::max)(gap * 2, fontSize * 1.1f));
             const float left = panel.X + inset;
             float top = panel.Y + diameter + gap * 3;
             const float inner = w - inset * 2;
@@ -81,7 +83,9 @@ namespace clientmenu
             for (int i = 0; i < count; ++i)
             {
                 const auto control = controls[i + 1];
-                const float x = left + (i % columns) * (cellWidth + gap);
+                const int column = i % columns;
+                const float x = column == columns - 1 ? viewport.GetRight() - cellWidth :
+                    left + column * (cellWidth + gap);
                 const float y = top + (i / columns) * rowPitch - offset;
                 if (y + rowHeight <= viewport.Y + .001f || y >= viewport.GetBottom() - .001f)
                     continue;

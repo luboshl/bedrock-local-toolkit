@@ -24,6 +24,10 @@ void TestLayout()
             if (item.control != Avatar)
                 Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y + .01f,
                     "Home tiles leave room for feedback");
+        Check(std::abs(home.items[2].rect.X - home.items[1].rect.GetRight() -
+            (home.items[4].rect.Y - home.items[1].rect.GetBottom())) < .01f &&
+            std::abs(home.panel.GetRight() - home.items[3].rect.GetRight() -
+                (home.items[1].rect.X - home.panel.X)) < .01f, "Home grid gaps and side insets match");
         Check(std::abs(home.items[1].rect.X - home.panel.X -
             (home.panel.GetBottom() - home.items.back().rect.GetBottom())) < .01f,
             "Home grid has equal left and bottom margins");
@@ -35,6 +39,10 @@ void TestLayout()
         Navigation reference;
         reference.Show(Page::Zoom);
         const Layout zoom(480, 320, reference);
+        const float inset = compact.viewport.X - compact.panel.X;
+        Check(std::abs(inset - (compact.panel.GetRight() - compact.viewport.GetRight())) < .01f &&
+            std::abs(inset - (compact.panel.GetBottom() - compact.viewport.GetBottom())) < .01f,
+            "left, right and bottom margins match across pages");
         Check(compact.panel.Equals(zoom.panel) && compact.footer.Equals(zoom.footer),
             "short pages keep the full centered Zoom panel and footer");
         const Layout end(480, 320, nav, static_cast<float>(compact.maxScroll));

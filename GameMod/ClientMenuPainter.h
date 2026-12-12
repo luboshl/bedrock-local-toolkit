@@ -301,17 +301,19 @@ namespace clientmenu
                     centered.SetAlignment(StringAlignmentCenter);
                     GraphicsPath title, detail;
                     centered.SetFormatFlags(StringFormatFlagsNoWrap);
-                    const RectF area(0, 0, rect.Width * 4, rect.Height * 3);
+                    // Measure the full outlines before fitting. A finite layout
+                    // rectangle can trim the long caption on narrow windows.
+                    const PointF origin(0, 0);
                     const wchar_t* caption = item.control == MenuBright ? L"Full\nBright" : Label(item.control);
-                    title.AddString(caption, -1, headingFont, FontStyleRegular, layout.fontSize * 1.8f,
-                        area, &centered);
+                    title.AddString(caption, -1, headingFont, FontStyleRegular, layout.fontSize * 3.6f,
+                        origin, &centered);
                     RectF ink, detailInk{};
                     title.GetBounds(&ink);
                     float gap = 0;
                     if (!status.empty())
                     {
                         detail.AddString(status.c_str(), -1, family_.get(), FontStyleRegular, layout.fontSize,
-                            area, &centered);
+                            origin, &centered);
                         detail.GetBounds(&detailInk);
                         gap = layout.fontSize * .35f;
                     }

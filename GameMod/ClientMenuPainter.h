@@ -30,6 +30,7 @@ namespace clientmenu
         float rowHeight = 0;
         float rowPitch = 0;
         int columns;
+        int visibleRows;
 
         Layout(int width, int height, const Navigation& nav, float requestedScroll = 0)
         {
@@ -57,20 +58,23 @@ namespace clientmenu
             columns = nav.page == Page::Home ? 3 : 1;
             const int rows = (count + columns - 1) / columns;
             viewport = RectF(left, top, inner, footer.Y - top);
-            const float fitHeight = (viewport.Height - gap * (rows - 1)) / rows;
             const float preferredHeight = (std::min)((std::max)(24.f, fontSize * 2.f), viewport.Height);
-            rowHeight = nav.page == Page::Home ? fitHeight : preferredHeight;
-            rowPitch = rowHeight + gap;
-            const float contentHeight = rows * rowPitch - gap;
-            const float overflow = (std::max)(0.f, contentHeight - viewport.Height);
-            maxScroll = int(std::ceil(overflow / rowPitch * WHEEL_DELTA - .001f));
+            // Fit a whole number of rows using the same viewport on all pages.
+            // Keep fractional positions during wheel animation and partial notches.
+            const int capacity = int((viewport.Height + gap) / (preferredHeight + gap));
+            visibleRows = nav.page == Page::Home ? rows :
+                std::clamp(capacity, 1, static_cast<int>(Controls(Page::Zoom).size()) - 1);
+            rowPitch = (viewport.Height + gap) / visibleRows;
+            rowHeight = rowPitch - gap;
+            maxScroll = (std::max)(0, rows - visibleRows) * WHEEL_DELTA;
             scroll = std::clamp(requestedScroll, 0.f, static_cast<float>(maxScroll));
-            const float offset = (std::min)(overflow, scroll * rowPitch / WHEEL_DELTA);
+            const float offset = scroll / WHEEL_DELTA * rowPitch;
             if (maxScroll > 0)
             {
                 const float thumbWidth = (std::max)(2.f, gap * .4f);
+                const float contentHeight = rows * rowPitch - gap;
                 const float thumbHeight = viewport.Height * viewport.Height / contentHeight;
-                const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * offset / overflow;
+                const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * scroll / maxScroll;
                 scrollThumb = RectF(viewport.GetRight() + (inset - thumbWidth) / 2, thumbTop, thumbWidth, thumbHeight);
             }
             const float cellWidth = (inner - gap * (columns - 1)) / columns;
@@ -89,8 +93,7 @@ namespace clientmenu
         {
             if (index == 0) return static_cast<int>(std::lround(scroll));
             const int row = (index - 1) / columns;
-            const float hidden = row * rowPitch + rowHeight - viewport.Height;
-            const int bottom = std::clamp(int(std::ceil(hidden / rowPitch * WHEEL_DELTA)), 0, maxScroll);
+            const int bottom = (std::max)(0, row + 1 - visibleRows) * WHEEL_DELTA;
             const int top = (std::min)(row * WHEEL_DELTA, maxScroll);
             return std::clamp(static_cast<int>(std::lround(scroll)), bottom, top);
         }

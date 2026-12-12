@@ -59,6 +59,20 @@ void TestLayout()
                 Check(index >= 0 && Controls(page)[index] == item.control, "hit test matches displayed control");
         }
     }
+    nav.Show(Page::Zoom);
+    for (auto [width, height] : {std::pair{320, 200}, {500, 260}, {933, 525}, {1920, 1080}, {3840, 2160}})
+    {
+        const Layout start(width, height, nav);
+        Check(start.maxScroll % WHEEL_DELTA == 0, "list ends on a whole notch");
+        for (int position = 0; position <= start.maxScroll; position += WHEEL_DELTA)
+        {
+            const Layout page(width, height, nav, static_cast<float>(position));
+            Check(page.items.size() == size_t(page.visibleRows + 1) &&
+                std::abs(page.items[1].rect.Y - page.viewport.Y) < .01f &&
+                std::abs(page.items.back().rect.GetBottom() - page.viewport.GetBottom()) < .01f,
+                "every whole wheel stop shows complete settings from top to bottom");
+        }
+    }
     nav.Show(Page::General);
     nav.Move(0, 1);
     Check(nav.Selected() == OpenKey, "keyboard navigation reaches the menu shortcut");

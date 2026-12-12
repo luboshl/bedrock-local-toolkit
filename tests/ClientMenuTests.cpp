@@ -135,22 +135,23 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
         Check(!pixel.GetR() && !pixel.GetG() && !pixel.GetB(), "the exterior effects are black");
         return int(pixel.GetA());
     };
-    Check(alpha(bottom) > alpha(top) + 35, "the drop shadow darkens the lower edge");
-    for (const int step : {-1, 1})
+    Check(alpha(bottom) >= 165 && alpha(bottom) > alpha(top) + 80, "solid black shadow below the panel");
+    int levels = 1;
+    for (int y = top; alpha(y); --y)
     {
-        int y = step < 0 ? top : bottom;
-        int previous = alpha(y);
-        int levels = 1;
-        while (previous > 0)
-        {
-            y += step;
-            int current = alpha(y);
-            Check(current <= previous && previous - current <= 24, "the edge fades smoothly outwards");
-            if (current != previous) ++levels;
-            previous = current;
-        }
-        Check(levels >= 8, "the falloff resolves more than a handful of bands");
+        const int change = alpha(y) - alpha(y - 1);
+        Check(change >= 0 && change <= 24, "outer glow fades smoothly");
+        if (change) ++levels;
     }
+    Check(levels >= 8, "the glow retains smooth gradation");
+    int largestDrop = 0;
+    for (int y = bottom; alpha(y); ++y)
+    {
+        const int change = alpha(y) - alpha(y + 1);
+        Check(change >= 0, "the shadow has one silhouette");
+        largestDrop = (std::max)(largestDrop, change);
+    }
+    Check(largestDrop >= 70, "the shadow ends at a sharp antialiased edge");
 }
 
 void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)

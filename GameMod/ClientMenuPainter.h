@@ -392,7 +392,6 @@ namespace clientmenu
             constexpr ARGB panelAlpha = 32; // Pure white at 12.5% opacity.
             const float glowWidth = radius * .7f;
             const float shadowOffset = radius * .95f;
-            const float shadowSoftness = radius * 1.35f;
             const float halfW = panel.Width / 2, halfH = panel.Height / 2;
             const float centerX = panel.X + halfW, centerY = panel.Y + halfH;
             Rect bounds(0, 0, target.GetWidth(), target.GetHeight());
@@ -416,14 +415,15 @@ namespace clientmenu
                     const float glow = .28f * Fade(distance, glowWidth);
                     // Inset the shadow silhouette to concentrate it beneath the panel.
                     const float shadowDistance = EdgeDistance(dx, shadowY, radius) + radius * .42f;
-                    const float shadow = .50f * Fade(shadowDistance + shadowSoftness / 2, shadowSoftness);
+                    // A single solid silhouette with one pixel of edge coverage.
+                    const float shadow = .65f * std::clamp(.5f - shadowDistance, 0.f, 1.f);
                     const float coverage = std::clamp(.5f - distance, 0.f, 1.f);
                     const auto white = static_cast<ARGB>(panelAlpha * coverage + .5f);
                     const auto alpha = static_cast<ARGB>(panelAlpha * coverage +
                         255 * (1 - coverage) * (glow + shadow * (1 - glow)) + .5f);
                     return (alpha << 24) | (white * 0x010101);
                 };
-                if (dy - radius >= glowWidth && shadowY - radius >= shadowSoftness / 2)
+                if (dy - radius >= glowWidth && shadowY - radius >= .5f)
                 {
                     std::fill_n(row, bounds.Width, 0);
                     continue;

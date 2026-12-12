@@ -154,10 +154,37 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
     Check(largestDrop >= 70, "the shadow ends at a sharp antialiased edge");
 }
 
-void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
+void CheckHomeTitles(const Layout& layout, int width, const std::vector<BYTE>& pixels)
+{
+    for (const auto& item : layout.items)
+    {
+        if (item.control == Avatar) continue;
+        const auto& rect = item.rect;
+        int left = width, right = 0, top = int(rect.GetBottom()), bottom = 0;
+        for (int y = int(rect.Y); y < rect.GetBottom(); ++y)
+            for (int x = int(rect.X); x < rect.GetRight(); ++x)
+            {
+                if (pixels[(size_t(y) * width + x) * 4 + 3] < 230) continue;
+                left = (std::min)(left, x);
+                right = (std::max)(right, x);
+                top = (std::min)(top, y);
+                bottom = (std::max)(bottom, y);
+            }
+        Check(right > left && bottom > top && left > rect.X && top > rect.Y &&
+            right < rect.GetRight() - 1 && bottom < rect.GetBottom() - 1,
+            "each Home title fits within the tile");
+        Check(std::abs(left + right + 1 - rect.X * 2 - rect.Width) < 3 &&
+            std::abs(top + bottom + 1 - rect.Y * 2 - rect.Height) < 3,
+            "Home title ink stays centered on both axes");
+        if (item.control == MenuZoom || item.control == MenuFps)
+            Check(bottom - top + 1 > layout.fontSize * 1.8f, "short titles use the larger display size");
+    }
+}
+
+void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar_t* titlePath)
 {
     Painter painter;
-    Check(painter.Start(avatarPath, fontPath), "load avatar and game font");
+    Check(painter.Start(avatarPath, fontPath, titlePath), "load avatar and game font");
     for (const auto [width, height] : {std::pair{320, 200}, {480, 320}, {320, 720}, {1280, 320}})
     {
         View view;
@@ -191,8 +218,21 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
         for (Page page : {Page::Home, Page::Zoom, Page::Nametag, Page::Fps, Page::General})
         {
             view.navigation.Show(page);
+            view.values[OpenKey] = L"BACKSPACE";
+            view.values[CloseKeys] = L"Esc / BACKSPACE";
+            view.values[MenuSensitivity45] = L"25";
             const Layout layout(width, height, view.navigation);
             Check(painter.Draw(bitmap, layout, view), "draw menu");
+            if (page == Page::Home)
+            {
+                CheckHomeTitles(layout, width, pixels);
+                View unavailable = view;
+                for (auto control : {MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright})
+                    unavailable.values[control] = L"(unavailable)";
+                Check(painter.Draw(bitmap, layout, unavailable), "draw Home status labels");
+                CheckHomeTitles(layout, width, pixels);
+                Check(painter.Draw(bitmap, layout, view), "restore Home without status labels");
+            }
             const auto baseline = pixels;
             if (page == Page::Zoom || page == Page::Fps)
             {
@@ -276,8 +316,9 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         TestLayout();
-        if (argc == 3) TestSurface(argv[1], argv[2]);
-        std::puts(argc == 3 ? "Client Menu layout and bitmap rendering tests passed." :
+        if (argc >= 3) TestSurface(argv[1], argv[2], argc >= 4 ? argv[3] : L"");
+        std::puts(argc >= 4 ? "Client Menu layout and bitmap rendering tests passed with Minecraft Ten." :
+            argc == 3 ? "Client Menu layout and bitmap rendering tests passed." :
             "Client Menu layout tests passed. Bitmap rendering skipped (game font unavailable).");
         return 0;
     }

@@ -199,6 +199,9 @@ namespace
         Check(ReadToolkitConfigValue(L"Zoom", L"TransitionDurationMs", saved, config.Path()) && saved == L"120",
             "duration persists");
         SaveMenuNumber(MenuZoomOutDuration, 612);
+        SaveMenuNumber(MenuSensitivity100, 72.5);
+        Check(g_zoomConfig.sensitivityAtFov100 == 72.5f,
+            "the menu applies wide sensitivity immediately");
         SaveMenuNumber(MenuSensitivity25, 30);
         SaveMenuNumber(MenuSensitivity1, 2.5);
         SaveMenuNumber(MenuSensitivity1, 31);
@@ -208,7 +211,8 @@ namespace
             "menu persists both endpoints and rejects an inverted sensitivity range");
 
         config.Set(L"Zoom", L"SensitivityAtFov25", L"12.345678");
-        Check(LoadZoomConfigFromPath(config.Path()), "load the fractional upper endpoint");
+        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov100 == 72.5f,
+            "the wide sensitivity survives a configuration reload");
         for (const auto row : {MenuSensitivity1, MenuSensitivity25})
         {
             g_menuEditing = true;
@@ -913,6 +917,16 @@ namespace
         Check(InterpolateZoomSetting(29, 50, 0) == 50 && InterpolateZoomSetting(1, 50, 0) == 0,
             "third person and zero sensitivity use the configured endpoints");
         FovZoomState zoom;
+        zoom.displayedValue = 100;
+        ZoomConfig wide;
+        wide.sensitivityAtFov25 = 40;
+        Check(ZoomCameraScale(zoom, wide) == .4f, "a missing wide setting preserves the old FOV 25 value");
+        wide.sensitivityAtFov100 = 80;
+        Check(ZoomCameraScale(zoom, wide) == .8f, "FOV 100 uses the configured wide endpoint");
+        zoom.displayedValue = 62.5f;
+        Check(ZoomCameraScale(zoom, wide) == .6f, "FOV 62.5 interpolates halfway to the wide endpoint");
+        zoom.displayedValue = 140;
+        Check(ZoomCameraScale(zoom, wide) == .8f, "FOV above 100 holds the wide endpoint");
         zoom.displayedValue = 1;
         const auto initial = ZoomCameraScale(zoom, g_zoomConfig);
         StartZoomTransition(zoom, 70, 0, ZoomTransition::Restore);
@@ -969,7 +983,7 @@ namespace
     {
         g_menuNavigation.Show(Page::Zoom);
         g_menuSize = {500, 260};
-        g_menuScroll = 0;
+        SetMenuScroll(0);
         const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
         const auto row = layout.items[1].rect;
         UseMenuMouseEvent({MenuMouseEvent::Wheel, 0, 0, -WHEEL_DELTA});
@@ -998,17 +1012,33 @@ namespace
         g_menuOpen.store(false);
         menupresent::drawing.store(false);
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
-        Check(g_menuScroll == WHEEL_DELTA / 2, "a partial notch immediately moves half a row");
+        Check(g_menuScroll == 0 && g_menuScrollTarget == WHEEL_DELTA / 2, "partial notch targets half a row");
+        Check(AdvanceMenuScroll(g_menuScrollStartedAt + 50) && g_menuScroll > 0 &&
+            g_menuScroll < WHEEL_DELTA / 2, "scroll advances through an intermediate position");
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
-        Check(g_menuScroll == WHEEL_DELTA, "one notch scrolls one row");
-        g_menuEditing = true;
-        UseMenuMouseEvent({MenuMouseEvent::Left, cursor.x, cursor.y});
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA});
-        Check(g_menuEditing && g_menuNavigation.Selected() == ActivationKey && g_menuScroll == WHEEL_DELTA,
-            "mouse input keeps an unfinished edit on its current setting");
+        Check(g_menuScrollTarget == WHEEL_DELTA, "two half notches target one row");
+        Check(AdvanceMenuScroll(g_menuScrollStartedAt + 200) && g_menuScroll == WHEEL_DELTA,
+            "scroll settles at its target");
+        SetMenuScroll(1.5f * WHEEL_DELTA);
+        const Layout moving(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+        const auto clipped = moving.items[1].rect;
+        Check(moving.items[1].control == MenuFirstFov && clipped.Y < moving.viewport.Y &&
+            clipped.GetBottom() > moving.viewport.Y, "the numeric row is partially visible");
+        const int rowX = static_cast<int>(clipped.X + clipped.Width / 2);
+        const int rowY = static_cast<int>(std::ceil(moving.viewport.Y));
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, rowX, rowY, -4 * WHEEL_DELTA});
+        Check(g_menuScrollTarget > g_menuScroll, "a pending animation would move the row out of view");
+        UseMenuMouseEvent({MenuMouseEvent::Left, rowX, rowY});
+        const Layout editing(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+        Check(g_menuEditing && g_menuNavigation.Selected() == MenuFirstFov &&
+            editing.items[1].control == MenuFirstFov && editing.viewport.Contains(editing.items[1].rect),
+            "clicking a partial row fully reveals its numeric editor");
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, rowX, rowY, -WHEEL_DELTA});
+        Check(g_menuScroll == g_menuScrollTarget && !AdvanceMenuScroll(g_menuScrollStartedAt + 200),
+            "the editor cancels the old animation and stays visible while handling keys");
         g_menuEditing = false;
         g_menuNavigation.Show(Page::Home);
-        g_menuScroll = 0;
+        SetMenuScroll(0);
     }
 
     struct DiagnosticWriterScope
@@ -1348,7 +1378,7 @@ namespace
         g_zoom.displayedValue = 6.0f;
         g_zoom.currentZoomValue = 6.0f;
         g_zoomConfig.transitionDurationMs = 125;
-        Check(ScheduleZoomWheelTransition(g_zoom, 2, 1000.0) && g_zoom.transitionDurationMs == 125,
+        Check(ScheduleZoomWheelTransition(g_zoom, 100, 1000.0) && g_zoom.transitionDurationMs == 125,
             "scrolling inward uses regular timing even at deep zoom");
         AdvanceZoomTransition(1001.0 + g_zoom.transitionDurationMs);
         Check(fixture.Value() == kZoomMinimumFov && !g_zoom.transitionActive,
@@ -1369,14 +1399,14 @@ namespace
         reversing.displayedValue = 13;
         reversing.currentZoomValue = 1;
         StartZoomTransition(reversing, reversing.currentZoomValue, 1900);
-        Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue == 1 + kZoomWheelStep &&
+        Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue > 13 &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 312.5 && !reversing.restoring,
-            "an outward notch uses deep timing even when its new target is below the displayed FOV");
+            "an outward reversal immediately moves from the displayed FOV");
         reversing.currentZoomValue = 25;
         StartZoomTransition(reversing, reversing.currentZoomValue, 2000, ZoomTransition::WheelOut);
-        Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue == 25 - kZoomWheelStep &&
+        Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue < 13 &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 125 && !reversing.restoring,
-            "an inward notch uses regular timing even when its new target is above the displayed FOV");
+            "an inward reversal immediately moves from the displayed FOV");
         BeginZoomRestoreTransition();
         const double restoreStartedAt = g_zoom.transitionStartedAt;
         const double restoreDuration = g_zoom.transitionDurationMs;
@@ -1397,6 +1427,17 @@ namespace
         wide.displayedValue = wide.currentZoomValue = 120;
         Check(ScheduleZoomWheelTransition(wide, -100, 0) && wide.transitionTargetValue == kZoomMaximumFov,
             "outward wheel movement reaches the expanded upper endpoint");
+        for (const float endpoint : {kZoomMinimumFov, kZoomMaximumFov})
+        {
+            FovZoomState sample;
+            sample.displayedValue = sample.currentZoomValue = endpoint;
+            const LONG blocked = endpoint == kZoomMinimumFov ? 1 : -1;
+            Check(!ScheduleZoomWheelTransition(sample, blocked * 100, 0) && !sample.transitionActive,
+                "wheel input into a reached limit does not schedule an animation");
+            Check(ScheduleZoomWheelTransition(sample, -blocked, 1) &&
+                std::abs(sample.transitionTargetValue - endpoint) <= kZoomWheelStep + .001f,
+                "one notch away from either limit immediately schedules a bounded step");
+        }
         g_zoomConfig.transitionDurationMs = originalDuration;
     }
 
@@ -1532,42 +1573,63 @@ int main()
             // hook or injecting input into the user's applications.
             for (const UINT type : { WM_MOUSEWHEEL, WM_POINTERWHEEL })
             {
-                InterlockedExchange(&g_rawWheelInputActive, 0);
                 ClearZoomWheelInput();
                 MSG message{};
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, static_cast<WORD>(-WHEEL_DELTA));
                 message.lParam = MAKELPARAM(100, 200);
-                Check(!FilterZoomWheelMessage(message, false) && message.message == type &&
+                Check(!FilterZoomWheelMessage(message, false, type) && message.message == type &&
                     message.lParam == MAKELPARAM(100, 200) && g_pendingZoomWheel.delta == 0,
                     "inactive Zoom/focus loss preserves wheel input");
-                Check(FilterZoomWheelMessage(message, true) && message.message == WM_NULL &&
+                Check(FilterZoomWheelMessage(message, true, type) && message.message == WM_NULL &&
                     message.wParam == 0 && message.lParam == 0 && g_pendingZoomWheel.delta == -WHEEL_DELTA,
                     "mouse and pointer wheel messages forward signed delta and suppress gameplay message");
 
                 ClearZoomWheelInput();
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 30);
-                Check(FilterZoomWheelMessage(message, true) && g_pendingZoomWheel.delta == 30,
+                Check(FilterZoomWheelMessage(message, true, type) && g_pendingZoomWheel.delta == 30,
                     "high resolution wheel retains partial ticks");
-                CaptureRawWheel(30);
-                Check(g_pendingZoomWheel.delta == 30, "message then Raw Input counts the first tick once");
-                message.message = type;
-                message.wParam = MAKEWPARAM(7, 30);
-                Check(FilterZoomWheelMessage(message, true) && g_pendingZoomWheel.delta == 30,
-                    "Raw Input remains authoritative for subsequent messages");
-                CaptureRawWheel(-30);
-                Check(g_pendingZoomWheel.delta == 0, "subsequent raw delta retains its sign");
+                RAWMOUSE raw{};
+                raw.usButtonFlags = RI_MOUSE_WHEEL;
+                raw.usButtonData = 30;
+                ConsumeRawZoomWheel(raw, type);
+                Check(g_pendingZoomWheel.delta == 30 && (raw.usButtonFlags & RI_MOUSE_WHEEL) == 0,
+                    "the inactive raw representation is suppressed without adding a tick");
 
-                InterlockedExchange(&g_rawWheelInputActive, 0);
+                ClearZoomWheelInput();
+                RAWINPUTDEVICE registeredMouse{1, 2, RIDEV_NOLEGACY, nullptr};
+                const bool mouseInPointer = type == WM_POINTERWHEEL;
+                const UINT rawSource = ZoomWheelMessageType(&registeredMouse, 1, mouseInPointer);
+                Check(rawSource == WM_INPUT, "no-legacy registration selects Raw Input");
+                raw.usButtonFlags = RI_MOUSE_WHEEL;
+                raw.usButtonData = WHEEL_DELTA;
+                ConsumeRawZoomWheel(raw, rawSource);
+                message.message = type;
+                message.wParam = MAKEWPARAM(0, WHEEL_DELTA);
+                Check(FilterZoomWheelMessage(message, true, rawSource) && g_pendingZoomWheel.delta == WHEEL_DELTA,
+                    "only Raw Input adds a tick in no-legacy mode");
+
+                registeredMouse.dwFlags = 0;
+                const UINT messageSource = ZoomWheelMessageType(&registeredMouse, 1, mouseInPointer);
+                const UINT alternate = mouseInPointer ? WM_MOUSEWHEEL : WM_POINTERWHEEL;
+                message.message = alternate;
+                message.wParam = MAKEWPARAM(0, WHEEL_DELTA);
+                Check(FilterZoomWheelMessage(message, true, messageSource) && g_pendingZoomWheel.delta == WHEEL_DELTA,
+                    "the alternate window-message family does not add a tick");
+                message.message = type;
+                message.wParam = MAKEWPARAM(0, WHEEL_DELTA);
+                Check(FilterZoomWheelMessage(message, true, messageSource) && g_pendingZoomWheel.delta == 2 * WHEEL_DELTA,
+                    "a separate equal tick survives an immediate raw-to-message handoff");
+
                 ClearZoomWheelInput();
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 0);
-                Check(!FilterZoomWheelMessage(message, true) && message.message == type && g_pendingZoomWheel.delta == 0,
+                Check(!FilterZoomWheelMessage(message, true, type) && message.message == type && g_pendingZoomWheel.delta == 0,
                     "zero wheel delta is left untouched");
                 message.message = WM_MOUSEMOVE;
                 message.wParam = MAKEWPARAM(7, WHEEL_DELTA);
-                Check(!FilterZoomWheelMessage(message, true) && message.message == WM_MOUSEMOVE && g_pendingZoomWheel.delta == 0,
+                Check(!FilterZoomWheelMessage(message, true, type) && message.message == WM_MOUSEMOVE && g_pendingZoomWheel.delta == 0,
                     "cursor motion is never captured by wheel filter");
             }
         }

@@ -25,12 +25,13 @@ namespace clientmenu
         Gdiplus::RectF title;
         Gdiplus::RectF viewport;
         Gdiplus::RectF scrollThumb;
-        int scroll = 0; // Wheel units, with WHEEL_DELTA units per row.
+        float scroll = 0; // Wheel units, with WHEEL_DELTA units per row.
         int maxScroll = 0;
-        int visibleRows = 0;
+        float rowHeight = 0;
+        float rowPitch = 0;
         int columns;
 
-        Layout(int width, int height, const Navigation& nav, int requestedScroll = 0)
+        Layout(int width, int height, const Navigation& nav, float requestedScroll = 0)
         {
             using Gdiplus::RectF;
             // Reserve 4% on each side for the glow and 6% below for the longer shadow.
@@ -41,7 +42,7 @@ namespace clientmenu
             const float diameter = (std::min)(h / 4, w / 5);
             items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + gap, diameter, diameter), 0});
             fontSize = (std::max)(9.f, (std::min)(w / 40, h / 24));
-            const float inset = (std::max)(gap * 2, fontSize * 1.5f);
+            const float inset = (std::max)(gap * 2, fontSize * 1.1f);
             const float left = panel.X + inset;
             float top = panel.Y + diameter + gap * 3;
             const float inner = w - inset * 2;
@@ -56,18 +57,15 @@ namespace clientmenu
             columns = nav.page == Page::Home ? 3 : nav.page == Page::General ? 2 : 1;
             const int rows = (count + columns - 1) / columns;
             viewport = RectF(left, top, inner, footer.Y - top);
-            const float minRowHeight = (std::max)(24.f, fontSize * 2.f);
-            visibleRows = std::clamp(int((viewport.Height + gap) / (minRowHeight + gap)), 1, rows);
-            if (nav.page == Page::Home) visibleRows = rows;
-            maxScroll = (rows - visibleRows) * WHEEL_DELTA;
-            scroll = std::clamp(requestedScroll, 0, maxScroll);
-            const int firstRow = scroll / WHEEL_DELTA;
-            const float offset = float(scroll % WHEEL_DELTA) / WHEEL_DELTA;
-            float cellHeight = (viewport.Height - gap * (visibleRows - 1)) / visibleRows;
-            if (nav.page != Page::Home && maxScroll == 0)
+            const float fitHeight = (viewport.Height - gap * (rows - 1)) / rows;
+            const float preferredHeight = (std::min)((std::max)(24.f, fontSize * 2.f), viewport.Height);
+            rowHeight = nav.page == Page::Home ? fitHeight : (std::max)(preferredHeight, fitHeight);
+            rowPitch = rowHeight + gap;
+            if (nav.page != Page::Home && fitHeight > preferredHeight)
             {
-                const float rowHeight = (std::min)(cellHeight, (std::max)(minRowHeight, h / 8));
-                const float unused = (cellHeight - rowHeight) * rows;
+                rowHeight = (std::min)(fitHeight, (std::max)(preferredHeight, h / 8));
+                rowPitch = rowHeight + gap;
+                const float unused = (fitHeight - rowHeight) * rows;
                 const float shift = unused / 2;
                 panel.Y += shift;
                 panel.Height -= unused;
@@ -77,39 +75,45 @@ namespace clientmenu
                 viewport.Y = top;
                 viewport.Height -= unused;
                 footer.Y -= shift;
-                cellHeight = rowHeight;
             }
-            float contentWidth = inner;
+            const float contentHeight = rows * rowPitch - gap;
+            const float overflow = (std::max)(0.f, contentHeight - viewport.Height);
+            maxScroll = int(std::ceil(overflow / rowPitch * WHEEL_DELTA - .001f));
+            scroll = std::clamp(requestedScroll, 0.f, static_cast<float>(maxScroll));
+            const float offset = (std::min)(overflow, scroll * rowPitch / WHEEL_DELTA);
             if (maxScroll > 0)
             {
                 const float thumbWidth = (std::max)(2.f, gap * .4f);
-                const float thumbHeight = viewport.Height * visibleRows / rows;
-                const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * scroll / maxScroll;
-                scrollThumb = RectF(viewport.GetRight() - thumbWidth, thumbTop, thumbWidth, thumbHeight);
-                contentWidth -= gap + thumbWidth;
+                const float thumbHeight = viewport.Height * viewport.Height / contentHeight;
+                const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * offset / overflow;
+                scrollThumb = RectF(viewport.GetRight() + (inset - thumbWidth) / 2, thumbTop, thumbWidth, thumbHeight);
             }
-            const float cellWidth = (contentWidth - gap * (columns - 1)) / columns;
-            const int endRow = firstRow + visibleRows + (offset > 0 ? 1 : 0);
-            for (int i = firstRow * columns; i < (std::min)(count, endRow * columns); ++i)
+            const float cellWidth = (inner - gap * (columns - 1)) / columns;
+            for (int i = 0; i < count; ++i)
             {
                 const auto control = controls[i + 1];
                 const float x = left + (i % columns) * (cellWidth + gap);
-                const float y = top + (i / columns - firstRow - offset) * (cellHeight + gap);
-                items.push_back({control, RectF(x, y, control == BlurStrength ? contentWidth : cellWidth, cellHeight), i + 1});
+                const float y = top + (i / columns) * rowPitch - offset;
+                if (y + rowHeight <= viewport.Y + .001f || y >= viewport.GetBottom() - .001f)
+                    continue;
+                items.push_back({control, RectF(x, y, control == BlurStrength ? inner : cellWidth, rowHeight), i + 1});
             }
         }
 
         int ScrollToIndex(int index) const
         {
-            if (index == 0) return scroll; // The avatar is always visible.
+            if (index == 0) return static_cast<int>(std::lround(scroll));
             const int row = (index - 1) / columns;
-            return std::clamp(scroll, (std::max)(0, row - visibleRows + 1) * WHEEL_DELTA,
-                (std::min)(row * WHEEL_DELTA, maxScroll));
+            const float hidden = row * rowPitch + rowHeight - viewport.Height;
+            const int bottom = std::clamp(int(std::ceil(hidden / rowPitch * WHEEL_DELTA)), 0, maxScroll);
+            const int top = (std::min)(row * WHEEL_DELTA, maxScroll);
+            return std::clamp(static_cast<int>(std::lround(scroll)), bottom, top);
         }
 
-        int ScrollWheel(int delta, float x, float y) const
+        float ScrollWheel(int delta, float x, float y, float target) const
         {
-            return viewport.Contains(x, y) ? std::clamp(scroll - delta, 0, maxScroll) : scroll;
+            return viewport.Contains(x, y)
+                ? std::clamp(target - delta, 0.f, static_cast<float>(maxScroll)) : target;
         }
 
         // The General slider shares these endpoints for painting and pointer input.
@@ -273,11 +277,11 @@ namespace clientmenu
                 }
                 if (view.pressed == item.control)
                     rect.Inflate(-rect.Width * .012f, -rect.Height * .025f);
-                box(rect, radius * .55f, Color(163,0,0,0));
+                box(rect, radius * .55f, Color(207,0,0,0));
                 if (item.control == BlurStrength)
                 {
                     auto label = rect;
-                    label.X += layout.fontSize * .38f;
+                    label.X += layout.fontSize * .85f;
                     label.Width *= .51f;
                     text(Label(BlurStrength), label, layout.fontSize, StringAlignmentNear, cyan);
                     const auto track = Layout::BlurTrack(rect);
@@ -292,7 +296,10 @@ namespace clientmenu
                     text(std::to_wstring(view.blur), value, layout.fontSize, StringAlignmentCenter, white);
                     continue;
                 }
-                rect.Inflate(-layout.fontSize * .38f, 0);
+                const float rightPadding = layout.fontSize * .38f;
+                const float leftPadding = view.navigation.page == Page::Home ? rightPadding : layout.fontSize * .85f;
+                rect.X += leftPadding;
+                rect.Width -= leftPadding + rightPadding;
                 if (view.navigation.page == Page::Home)
                 {
                     const auto& status = view.values[item.control];

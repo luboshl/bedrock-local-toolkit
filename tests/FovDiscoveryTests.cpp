@@ -202,24 +202,24 @@ namespace
         SaveMenuNumber(MenuSensitivity100, 72.5);
         Check(g_zoomConfig.sensitivityAtFov100 == 72.5f,
             "the menu applies wide sensitivity immediately");
-        SaveMenuNumber(MenuSensitivity25, 30);
+        SaveMenuNumber(MenuSensitivity45, 30);
         SaveMenuNumber(MenuSensitivity1, 2.5);
         SaveMenuNumber(MenuSensitivity1, 31);
         Check(ReadToolkitConfigValue(L"Zoom", L"ZoomOutDurationAtFov1Ms", saved, config.Path()) && saved == L"612" &&
-            ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov25", saved, config.Path()) && saved == L"30" &&
+            ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov45", saved, config.Path()) && saved == L"30" &&
             ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov1", saved, config.Path()) && saved == L"2.5",
             "menu persists both endpoints and rejects an inverted sensitivity range");
 
-        config.Set(L"Zoom", L"SensitivityAtFov25", L"12.345678");
+        config.Set(L"Zoom", L"SensitivityAtFov45", L"12.345678");
         Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov100 == 72.5f,
             "the wide sensitivity survives a configuration reload");
-        for (const auto row : {MenuSensitivity1, MenuSensitivity25})
+        for (const auto row : {MenuSensitivity1, MenuSensitivity45})
         {
             g_menuEditing = true;
             g_menuEditValue = L"12.345678";
             EditMenuValue(row, VK_RETURN);
             Check(!g_menuEditing && LoadZoomConfigFromPath(config.Path()) &&
-                g_zoomConfig.sensitivityAtFov25 == 12.345678f && g_zoomConfig.sensitivityAtFov1 == 12.345678f &&
+                g_zoomConfig.sensitivityAtFov45 == 12.345678f && g_zoomConfig.sensitivityAtFov1 == 12.345678f &&
                 g_zoomConfig.zoomKey == 'C' && g_zoomConfig.transitionDurationMs == 120 &&
                 g_zoomConfig.zoomOutDurationAtFov1Ms == 612, "equal fractional endpoints survive a menu save and reload");
         }
@@ -382,8 +382,9 @@ namespace
         TemporaryToolkitConfig config;
         Check(LoadZoomConfigFromPath(config.Path()), "load defaults without a config");
         Check(g_zoomConfig.firstPersonFov == 25.0f && g_zoomConfig.thirdPersonFov == 29.0f &&
-            g_zoomConfig.transitionDurationMs == 75 && g_zoomConfig.sensitivityAtFov25 == 25.0f &&
-            g_zoomConfig.sensitivityAtFov1 == 0.5f && g_zoomConfig.zoomOutDurationAtFov1Ms == 500 && g_zoomConfig.zoomKey == 'T', "requested Zoom defaults");
+            g_zoomConfig.transitionDurationMs == 75 && g_zoomConfig.sensitivityAtFov100 == 80 &&
+            g_zoomConfig.sensitivityAtFov45 == 25.0f &&
+            g_zoomConfig.sensitivityAtFov1 == 6.f && g_zoomConfig.zoomOutDurationAtFov1Ms == 500 && g_zoomConfig.zoomKey == 'T', "requested Zoom defaults");
         Check(!g_zoomConfig.allowUnsupportedGameVersion, "unsupported game version is refused by default");
         Check(!g_zoomConfig.cameraSmoothingEnabled && g_zoomConfig.cameraSmoothingStrength == 5,
             "existing configurations keep camera rotation smoothing disabled");
@@ -395,7 +396,7 @@ namespace
             file.close();
             Check(file.good() && LoadZoomConfigFromPath(utf8Config.Path()) &&
                 g_zoomConfig.firstPersonFov == 15.5f && g_zoomConfig.thirdPersonFov == 28.5f &&
-                g_zoomConfig.sensitivityAtFov25 == 12.0f && g_zoomConfig.sensitivityAtFov1 == 2.0f &&
+                g_zoomConfig.sensitivityAtFov45 == 12.0f && g_zoomConfig.sensitivityAtFov1 == 2.0f &&
                 g_zoomConfig.zoomKey == 'C', "load Zoom settings when the first section follows a UTF-8 BOM");
         }
         config.Set(L"Zoom", L"CameraSmoothingEnabled", L" TrUe ");
@@ -444,8 +445,11 @@ namespace
             Check(!LoadZoomConfigFromPath(config.Path()), "invalid deep zoom-out duration rejected");
         }
         config.Set(L"Zoom", L"ZoomOutDurationAtFov1Ms", L"830");
-        config.Set(L"Zoom", L"SensitivityAtFov25", L"27.5");
-        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov1 == 0.5f,
+        config.Set(L"Zoom", L"SensitivityAtFov25", L"3");
+        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov45 == 3 &&
+            g_zoomConfig.sensitivityAtFov1 == 3, "a low legacy value remains valid without a deep setting");
+        config.Set(L"Zoom", L"SensitivityAtFov45", L"27.5");
+        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov1 == 6.f,
             "existing INI files use the default deep turn percentage");
         for (const auto invalid : {L"-0.1", L"101", L"28", L"nan", L"inf", L"1.5x"})
         {
@@ -467,7 +471,7 @@ namespace
         Check(LoadZoomConfigFromPath(config.Path()), "load [Zoom] and [Shortcuts]");
         Check(g_zoomConfig.firstPersonFov == 33.5f && g_zoomConfig.thirdPersonFov == 33.5f &&
             g_zoomConfig.transitionDurationMs == 275 && g_zoomConfig.zoomOutDurationAtFov1Ms == 830 &&
-            g_zoomConfig.sensitivityAtFov25 == 27.5f && g_zoomConfig.sensitivityAtFov1 == 1.75f, "Zoom settings parsed");
+            g_zoomConfig.sensitivityAtFov45 == 27.5f && g_zoomConfig.sensitivityAtFov1 == 1.75f, "Zoom settings parsed");
         config.Set(L"Zoom", L"FirstPersonFov", L"15.5");
         Check(LoadZoomConfigFromPath(config.Path()) &&
             g_zoomConfig.firstPersonFov == 15.5f && g_zoomConfig.thirdPersonFov == 33.5f,
@@ -948,27 +952,20 @@ namespace
 
     void TestZoomMouseSensitivityInterpolation()
     {
-        for (int fov = 1; fov <= 25; ++fov)
-        {
-            const float scale = static_cast<float>(InterpolateZoomSetting(float(fov), 50, 2) / 100);
-            const auto turn = ScaleZoomTurn({8, -4}, scale);
-            Check(std::abs(turn.yaw - 8 * fov / 50.0) < 1e-6 &&
-                std::abs(turn.pitch + 4 * fov / 50.0) < 1e-6,
-                "both signed mouse axes follow the configured linear endpoints");
-        }
-        Check(InterpolateZoomSetting(29, 50, 0) == 50 && InterpolateZoomSetting(1, 50, 0) == 0,
-            "third person and zero sensitivity use the configured endpoints");
         FovZoomState zoom;
-        zoom.displayedValue = 100;
-        ZoomConfig wide;
-        wide.sensitivityAtFov25 = 40;
-        Check(ZoomCameraScale(zoom, wide) == .4f, "a missing wide setting preserves the old FOV 25 value");
-        wide.sensitivityAtFov100 = 80;
-        Check(ZoomCameraScale(zoom, wide) == .8f, "FOV 100 uses the configured wide endpoint");
-        zoom.displayedValue = 62.5f;
-        Check(ZoomCameraScale(zoom, wide) == .6f, "FOV 62.5 interpolates halfway to the wide endpoint");
-        zoom.displayedValue = 140;
-        Check(ZoomCameraScale(zoom, wide) == .8f, "FOV above 100 holds the wide endpoint");
+        ZoomConfig defaults;
+        for (const auto [fov, scale] : {std::pair{.5f, .06f}, {1.f, .06f}, {23.f, .155f},
+            {45.f, .25f}, {72.5f, .525f}, {100.f, .8f}, {140.f, .8f}})
+        {
+            zoom.displayedValue = fov;
+            const auto turn = ScaleZoomTurn({8, -4}, ZoomCameraScale(zoom, defaults));
+            Check(std::abs(turn.yaw - 8 * scale) < 1e-6 && std::abs(turn.pitch + 4 * scale) < 1e-6,
+                "both signed axes interpolate the 1, 45 and 100 FOV anchors and clamp outside them");
+        }
+        defaults.sensitivityAtFov45 = 40;
+        defaults.sensitivityAtFov100 = 60;
+        zoom.displayedValue = 72.5f;
+        Check(ZoomCameraScale(zoom, defaults) == .5f, "custom values interpolate between 45 and 100");
         zoom.displayedValue = 1;
         const auto initial = ZoomCameraScale(zoom, g_zoomConfig);
         StartZoomTransition(zoom, 70, 0, ZoomTransition::Restore);

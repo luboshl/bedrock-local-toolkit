@@ -39,9 +39,14 @@ internal sealed class ToolkitSettings
         Add(Zoom, "ThirdPersonFov", "Third-person FOV (0.5–140°)", legacyFov ?? "29", fov);
         Add(Zoom, "TransitionDurationMs", "Transition time (1–10,000 ms)", "75", IntegerInRange(1, 10_000));
         Add(Zoom, "ZoomOutDurationAtFov1Ms", "Zoom-out time at FOV 1 (1-10,000 ms)", "500", IntegerInRange(1, 10_000));
-        Add(Zoom, "SensitivityAtFov100", "Mouse turn at FOV 100 (0-100%)", "25", NumberInRange(0, 100));
-        Add(Zoom, "SensitivityAtFov25", "Mouse turn at FOV 25 (0-100%)", "25", NumberInRange(0, 100));
-        Add(Zoom, "SensitivityAtFov1", "Maximum zoom sensitivity (0–100%)", "0.5", NumberInRange(0, 100));
+        var percent = NumberInRange(0, 100);
+        var middle = document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25") ?? "25";
+        var normalizedMiddle = percent(middle);
+        var deepDefault = normalizedMiddle is not null && float.Parse(normalizedMiddle, CultureInfo.InvariantCulture) < 6
+            ? normalizedMiddle : "6";
+        Add(Zoom, "SensitivityAtFov100", "Mouse turn at FOV 100 (0-100%)", "80", percent);
+        Add(Zoom, "SensitivityAtFov45", "Mouse turn at FOV 45 (0-100%)", normalizedMiddle ?? middle, percent);
+        Add(Zoom, "SensitivityAtFov1", "Maximum zoom sensitivity (0–100%)", deepDefault, percent);
         Add(Zoom, "CameraSmoothingEnabled", "Smooth mouse rotation during Zoom", "false", NormalizeBoolean, toggle: true);
         Add(Zoom, "CameraSmoothingStrength", "Camera smoothing strength (1–10)", "5", NumberInRange(1, 10));
         Add("nametag", "show_when_hud_hidden", "Show your nametag when the HUD is hidden", "true",
@@ -86,11 +91,11 @@ internal sealed class ToolkitSettings
                 "Enter a number in the indicated range. Use a decimal point for fractions.";
         }
 
-        var at25 = ZoomFields.Single(field => field.Key == "SensitivityAtFov25");
+        var at45 = ZoomFields.Single(field => field.Key == "SensitivityAtFov45");
         var at1 = ZoomFields.Single(field => field.Key == "SensitivityAtFov1");
-        if (at1.Normalized is { } deep && at25.Normalized is { } regular &&
+        if (at1.Normalized is { } deep && at45.Normalized is { } regular &&
             float.Parse(deep, CultureInfo.InvariantCulture) > float.Parse(regular, CultureInfo.InvariantCulture))
-            at1.Error = "Use a value at or below the FOV 25 sensitivity.";
+            at1.Error = "Use a value at or below the FOV 45 sensitivity.";
 
         var duplicates = ShortcutsFields.Where(field => field.Normalized is not null)
             .GroupBy(field => field.Normalized).Where(group => group.Count() > 1);

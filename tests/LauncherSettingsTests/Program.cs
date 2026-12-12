@@ -10,8 +10,9 @@ try
     Check(Find(defaults.FpsFields, "font_size").Value == "32", "missing FPS font size defaults to 32 pixels");
     Check(Find(defaults.ZoomFields, "TransitionDurationMs").Value == "75" &&
           Find(defaults.ZoomFields, "ZoomOutDurationAtFov1Ms").Value == "500" &&
-          Find(defaults.ZoomFields, "SensitivityAtFov25").Value == "25" &&
-          Find(defaults.ZoomFields, "SensitivityAtFov1").Value == "0.5" &&
+          Find(defaults.ZoomFields, "SensitivityAtFov100").Value == "80" &&
+          Find(defaults.ZoomFields, "SensitivityAtFov45").Value == "25" &&
+          Find(defaults.ZoomFields, "SensitivityAtFov1").Value == "6" &&
           Find(defaults.ZoomFields, "CameraSmoothingEnabled").Checked == false, "missing Zoom settings use built-in defaults");
 
     Find(defaults.ZoomFields, "SensitivityAtFov1").Value = "26";
@@ -22,6 +23,7 @@ try
         [Zoom]
         Fov=19
         FirstPersonFov=22
+        SensitivityAtFov25=4.5
         [Shortcuts]
         Zoom = t
         zoom=W
@@ -42,6 +44,8 @@ try
     Check(!settings.AllowUnsupportedVersion && Find(settings.FpsFields, "enabled").Checked == false &&
           Find(settings.FpsFields, "font_size").Value == "32", "invalid optional values use their effective fallbacks");
 
+    Check(Find(settings.ZoomFields, "SensitivityAtFov45").Value == "4.5" &&
+          Find(settings.ZoomFields, "SensitivityAtFov1").Value == "4.5", "legacy middle value limits a missing deep default");
     var zoomKey = Find(settings.ShortcutsFields, "Zoom");
     var nametagKey = Find(settings.ShortcutsFields, "Nametag");
     Check(zoomKey.Value == "T", "the first shortcut occurrence wins");

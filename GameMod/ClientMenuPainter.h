@@ -137,7 +137,7 @@ namespace clientmenu
                 const auto& rect = items[i].rect;
                 if (items[i].control != Avatar && !viewport.Contains(x, y)) continue;
                 if (!rect.Contains(x, y)) continue;
-                if (items[i].control == OpenKey || items[i].control == CloseKeys) return -1;
+                if (items[i].control == CloseKeys) return -1;
                 if (items[i].control == Avatar)
                 {
                     const float dx = (x - rect.X) / rect.Width - .5f;

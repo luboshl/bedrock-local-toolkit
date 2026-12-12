@@ -43,15 +43,17 @@ void TestLayout()
             const float y = (std::max)(rect.Y, compact.viewport.Y) +
                 ((std::min)(rect.GetBottom(), compact.viewport.GetBottom()) - (std::max)(rect.Y, compact.viewport.Y)) / 2;
             const int index = compact.Hit(rect.X + rect.Width / 2, item.control == Avatar ? rect.Y + rect.Height / 2 : y);
-            if (item.control == OpenKey || item.control == CloseKeys)
-                Check(index == -1, "fixed shortcuts are read-only");
+            if (item.control == CloseKeys)
+                Check(index == -1, "the close hint is read-only");
             else
                 Check(index >= 0 && Controls(page)[index] == item.control, "hit test matches displayed control");
         }
     }
     nav.Show(Page::General);
     nav.Move(0, 1);
-    Check(nav.Selected() == BlurStrength, "keyboard navigation skips the fixed key labels");
+    Check(nav.Selected() == OpenKey, "keyboard navigation reaches the menu shortcut");
+    nav.Move(0, 1);
+    Check(nav.Selected() == BlurStrength, "keyboard navigation skips the close hint");
     const Layout general(640, 360, nav);
     const auto row = general.items.back().rect;
     const auto track = Layout::BlurTrack(row);
@@ -182,8 +184,8 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
             }
             view.navigation.Move(1, 0);
             if (page == Page::General)
-                Check(view.navigation.Selected() == BlurStrength && layout.items.back().control == BlurStrength,
-                    "the selection comparison exercises the visible blur slider");
+                Check(view.navigation.Selected() == OpenKey && layout.items[1].control == OpenKey,
+                    "the selection comparison exercises the menu shortcut");
             Check(painter.Draw(bitmap, layout, view) && pixels == baseline,
                 "changing selection adds no outlines or other marks");
             const auto panel = layout.panel;

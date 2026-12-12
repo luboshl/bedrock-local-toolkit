@@ -63,7 +63,8 @@ namespace clientmenu
         {
             if (page == Page::General)
             {
-                index = index == 0 ? 3 : 0;
+                const int delta = horizontal + vertical;
+                do { index = (index + delta + 4) % 4; } while (Selected() == CloseKeys);
                 return;
             }
             const int last = static_cast<int>(Controls(page).size()) - 1;
@@ -87,7 +88,7 @@ namespace clientmenu
             L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV", L"In animation time",
             L"Out animation time", L"100 FOV Sensitivity (%)", L"45 FOV Sensitivity (%)", L"1 FOV Sensitivity (%)", L"Camera smoothing", L"Camera smoothing strength",
-            L"Show when HUD hidden", L"Font size (px)", L"Open key", L"Close keys", L"Background Blur Strength"
+            L"Show when HUD hidden", L"Font size (px)", L"Open Client Menu Key", L"Close keys", L"Background Blur Strength"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

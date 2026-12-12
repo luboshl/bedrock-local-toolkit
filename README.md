@@ -39,19 +39,19 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Client Menu | K | Shows local status, module switches, and settings inside the game frame over blurred, live gameplay. |
 | Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
-Press **K** during windowed or borderless gameplay to open the menu over the lightly blurred world.
+By default, press **K** during windowed or borderless gameplay to open the menu over the lightly blurred world.
 Use the Windows mouse pointer to interact. Left-click a module to toggle it, right-click
 Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
 Scroll over a settings list to see more rows. One wheel notch moves one row while the hotbar keeps its slot. Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
 settings. Select the avatar and press **Enter** to return Home. In a settings page,
-press **Enter** to edit the selected value. **Esc** and **K** close the menu.
+press **Enter** to edit the selected value. **Esc** or the configured menu key closes the menu. While editing, **Esc** cancels the edit.
 The gameplay crosshair disappears while the menu is open. Closing restores it and Minecraft's mouse controls.
 Switch applications with **Alt+Tab** and return to the same page, selection, and scroll position.
 In **Settings**, drag **Background Blur Strength** or use the left and right arrows to adjust it
 from 0 to 8 pixels. The default is 3. The background updates immediately and the toolkit saves
 the value in its INI file.
-K is reserved for the menu. The launcher logs invalid feature settings, including conflicting shortcuts. The module uses validated startup defaults when the Zoom or shortcut configuration is invalid. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
+Select **Open Client Menu Key** in **Settings** and press an unused key. The new key takes effect immediately and is saved as `ClientMenu` under `[Shortcuts]`. The launcher logs invalid feature settings, including conflicting shortcuts. The module uses validated startup defaults when the Zoom or shortcut configuration is invalid. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 
 Zoom, Nametag, Always day, and Full Bright switches apply for the current
 session. The menu saves settings to `bedrock-toolkit.ini` and applies Zoom and

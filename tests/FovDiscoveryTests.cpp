@@ -179,9 +179,10 @@ namespace
         openKey.vkCode = 'K';
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
             "unavailable frame or input integration leaves the opening shortcut to the game");
+        CaptureMenuKey(openKey, false, true);
         auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         auto previousConfig = g_zoomConfig;
-        g_zoomConfig = ZoomConfig{};
+        ApplyLiveZoomConfig(ZoomConfig{});
         g_menuEditing = true;
         EditMenuValue(ActivationKey, g_zoomConfig.exitKey);
         Check(g_menuEditing && g_zoomConfig.zoomKey == 'T', "conflicting shortcut preserves old binding");
@@ -270,7 +271,7 @@ namespace
         const LONG previousSession = g_cameraSession;
         const LONG previousReleasePass = g_zoomReleasePassPending;
         const LONG previousKeyDown = g_zoomKeyDown;
-        g_zoomConfig = ZoomConfig{};
+        ApplyLiveZoomConfig(ZoomConfig{});
         g_menuOpen.store(true);
 
         KBDLLHOOKSTRUCT zoomKey{};
@@ -301,11 +302,38 @@ namespace
         ApplyMenuKey(VK_F10, false);
         Check(g_menuEditing && !g_menuFeedback.empty(), "conflicting F10 reports a conflict");
         g_zoomConfig.exitKey = VK_F11;
+        config.Set(L"Shortcuts", L"SafeDetach", L"F11");
         ApplyMenuKey(VK_F10, false);
         std::wstring saved;
         Check(!g_menuEditing && g_zoomConfig.zoomKey == VK_F10 &&
             ReadToolkitConfigValue(L"Shortcuts", L"Zoom", saved, config.Path()) && saved == L"F10",
             "non-Alt F10 system key saves an available shortcut");
+
+        g_menuNavigation.Show(Page::General);
+        g_menuNavigation.Move(0, 1);
+        ActivateMenuControl(g_menuNavigation.Selected());
+        for (int conflict : {VK_F10, VK_F6, VK_F7, VK_F8, VK_F11, VK_RETURN})
+        {
+            ApplyMenuKey(conflict, false);
+            Check(g_menuEditing && IsMenuShortcut('K'), "conflicts and unsupported keys leave menu editing active");
+        }
+        config.Set(L"Shortcuts", L"Nametag", L"J");
+        ApplyMenuKey('J', false);
+        Check(g_menuEditing && IsMenuShortcut('K') &&
+            !ReadToolkitConfigValue(L"Shortcuts", L"ClientMenu", saved, config.Path()),
+            "a pending external edit cannot create a shortcut conflict on disk");
+        ApplyMenuKey('M', false);
+        Check(!g_menuEditing && IsMenuShortcut('M') && !IsMenuShortcut('K') &&
+            MenuView().values[OpenKey] == L"M" && MenuView().values[CloseKeys] == L"Esc / M" &&
+            ReadToolkitConfigValue(L"Shortcuts", L"ClientMenu", saved, config.Path()) && saved == L"M",
+            "menu binding saves, updates both labels and applies immediately");
+        ApplyMenuKey('K', false);
+        Check(g_menuOpen.load(), "old binding no longer closes the menu");
+        ApplyMenuKey('M', false);
+        Check(!g_menuOpen.load(), "new binding closes from Settings");
+        ZoomConfig savedConfig;
+        Check(ReadZoomConfig(config.Path(), savedConfig) && savedConfig.menuKey == 'M' && savedConfig.nametagKey == 'J',
+            "the menu key and unrelated external edit both survive reload");
 
         g_menuOpen.store(false);
         g_menuNavigation.Show(Page::Home);
@@ -530,11 +558,15 @@ namespace
         Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('K') && !IsMenuShortcut(VK_F4),
             "legacy menu binding is ignored");
         config.Set(L"Shortcuts", L"SafeDetach", L"K");
-        Check(!LoadZoomConfigFromPath(config.Path()), "K is reserved for Client Menu");
+        Check(!LoadZoomConfigFromPath(config.Path()), "K conflicts with the default Client Menu key");
+        config.Set(L"Shortcuts", L"ClientMenu", L"pageup");
+        Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut(VK_PRIOR) && !IsMenuShortcut('K'),
+            "custom menu shortcut loads and frees K");
         config.Set(L"Shortcuts", L"SafeDetach", L"NotAKey");
         Check(!LoadZoomConfigFromPath(config.Path()), "unsupported shortcut rejected");
         config.Set(L"Shortcuts", L"SafeDetach", L"F3");
         Check(!LoadZoomConfigFromPath(config.Path()), "duplicate shortcuts rejected");
+        ApplyLiveZoomConfig(ZoomConfig{});
     }
 
     void TestDuplicateZoomSensitivityAtFov1()

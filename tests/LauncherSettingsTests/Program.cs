@@ -55,7 +55,11 @@ try
     Check(!settings.Validate() && zoomKey.Error.Length > 0 && nametagKey.Error.Length > 0,
         "aliases for the same virtual key produce feedback on both fields");
     zoomKey.Value = "K";
-    Check(!settings.Validate() && zoomKey.Error.Contains("reserved"), "K is reserved for Client Menu");
+    var menuKey = Find(settings.ShortcutsFields, "ClientMenu");
+    Check(menuKey.Value == "K" && !settings.Validate() && menuKey.Error.Length > 0, "menu defaults to K and rejects duplicates");
+    menuKey.Value = "M";
+    Check(settings.Validate(), "moving the menu frees K for other shortcuts");
+    menuKey.Value = "K";
     zoomKey.Value = "C";
     Find(settings.FpsFields, "font_size").Value = "36";
     File.AppendAllText(path, "\nExternal=kept", iniEncoding);

@@ -105,6 +105,7 @@ namespace
         float cameraSmoothingStrength = 5.0f;
         bool showNametagWhenHudHidden = true;
         int zoomKey = 'T';
+        int menuKey = 'K';
         int nametagKey = VK_F7;
         int alwaysDayKey = VK_F6;
         int fullBrightKey = VK_F8;
@@ -113,6 +114,7 @@ namespace
     };
     ZoomConfig g_zoomConfig;
     std::atomic<int> g_liveZoomKey{'T'};
+    std::atomic<int> g_liveMenuKey{'K'};
     std::atomic<float> g_liveSmoothingStrength{0};
 
     bool ZoomFovForPerspective(const ZoomConfig& config, int perspective, float& target)
@@ -1112,6 +1114,33 @@ namespace
         if (length > 0) g_diagnosticWriter.Submit(g_fullBrightLogPath.c_str(), line, static_cast<size_t>(length));
     }
 
+    bool UniqueShortcuts(const ZoomConfig& config)
+    {
+        const int keys[] = {config.zoomKey, config.nametagKey, config.alwaysDayKey,
+            config.fullBrightKey, config.menuKey, config.exitKey};
+        for (size_t i = 0; i < std::size(keys); ++i)
+            for (size_t j = i + 1; j < std::size(keys); ++j)
+                if (keys[i] == keys[j]) return false;
+        return true;
+    }
+
+    bool ReadShortcuts(const std::wstring& path, const std::wstring& decoded, ZoomConfig& config,
+        int ZoomConfig::*edited = nullptr)
+    {
+        const auto readKey = [&](const wchar_t* name, int ZoomConfig::*binding)
+        {
+            if (binding == edited) return true;
+            std::wstring keyName;
+            const bool found = decoded.empty() ? ReadToolkitConfigValue(L"Shortcuts", name, keyName, path) :
+                ReadDecodedConfigValue(decoded, L"Shortcuts", name, keyName);
+            return !found || ParseVirtualKey(keyName, config.*binding);
+        };
+        return readKey(L"Zoom", &ZoomConfig::zoomKey) && readKey(L"Nametag", &ZoomConfig::nametagKey) &&
+            readKey(L"AlwaysDay", &ZoomConfig::alwaysDayKey) && readKey(L"FullBright", &ZoomConfig::fullBrightKey) &&
+            readKey(L"SafeDetach", &ZoomConfig::exitKey) && readKey(L"ClientMenu", &ZoomConfig::menuKey) &&
+            UniqueShortcuts(config);
+    }
+
     bool ReadZoomConfig(const std::wstring& configPath, ZoomConfig& config)
     {
         std::wstring decoded;
@@ -1164,11 +1193,6 @@ namespace
         };
         if (!readDuration(L"TransitionDurationMs", loaded.transitionDurationMs) ||
             !readDuration(L"ZoomOutDurationAtFov1Ms", loaded.zoomOutDurationAtFov1Ms)) return false;
-        const auto readKey = [&readValue](const wchar_t* name, int& target)
-        {
-            std::wstring keyName;
-            return !readValue(L"Shortcuts", name, keyName) || ParseVirtualKey(keyName, target);
-        };
         const auto readBoolean = [&](const wchar_t* section, const wchar_t* key, bool& target)
         {
             if (!readValue(section, key, value)) return true;
@@ -1186,14 +1210,7 @@ namespace
             if (_wcsicmp(value.c_str(), L"true") == 0) loaded.allowUnsupportedGameVersion = true;
             else loaded.allowUnsupportedGameVersion = false;
         }
-        if (!readKey(L"Zoom", loaded.zoomKey) || !readKey(L"Nametag", loaded.nametagKey) ||
-            !readKey(L"AlwaysDay", loaded.alwaysDayKey) || !readKey(L"FullBright", loaded.fullBrightKey) ||
-            !readKey(L"SafeDetach", loaded.exitKey)) return false;
-        const int keys[] = {loaded.zoomKey, loaded.nametagKey, loaded.alwaysDayKey, loaded.fullBrightKey,
-            'K', loaded.exitKey};
-        for (size_t i = 0; i < std::size(keys); ++i)
-            for (size_t j = i + 1; j < std::size(keys); ++j)
-                if (keys[i] == keys[j]) return false;
+        if (!ReadShortcuts(configPath, decoded, loaded)) return false;
         config = loaded;
         return true;
     }
@@ -1202,6 +1219,7 @@ namespace
     {
         if (!ReadZoomConfig(configPath, g_zoomConfig)) return false;
         g_liveZoomKey.store(g_zoomConfig.zoomKey);
+        g_liveMenuKey.store(g_zoomConfig.menuKey);
         g_liveSmoothingStrength.store(g_zoomConfig.cameraSmoothingEnabled ? g_zoomConfig.cameraSmoothingStrength : 0);
         return true;
     }
@@ -3031,7 +3049,7 @@ namespace
 
     bool IsMenuShortcut(DWORD key)
     {
-        return key == 'K';
+        return key == static_cast<DWORD>(g_liveMenuKey.load());
     }
 
     bool MissedMenuPress(const MSG& message, bool open)
@@ -3572,6 +3590,12 @@ namespace
         // The build compatibility policy is determined once, during startup.
         next.allowUnsupportedGameVersion = g_zoomConfig.allowUnsupportedGameVersion;
         const bool changedKey = next.zoomKey != g_zoomConfig.zoomKey;
+        if (next.menuKey != g_zoomConfig.menuKey)
+        {
+            g_menuKeysDown[next.menuKey] = g_menuKeysDown[next.menuKey] ||
+                (GetAsyncKeyState(next.menuKey) & 0x8000) != 0;
+            g_liveMenuKey.store(next.menuKey);
+        }
         if (next.exitKey != g_zoomConfig.exitKey) g_pendingDetach = false;
         for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
             {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
@@ -3711,22 +3735,28 @@ namespace
 
     void EditMenuValue(Control row, int key)
     {
-        if (row == ActivationKey)
+        if (row == ActivationKey || row == OpenKey)
         {
             auto nextConfig = g_zoomConfig;
             const auto name = KeyName(key);
-            if (name.empty() || key == 'K' || key == nextConfig.nametagKey || key == nextConfig.alwaysDayKey ||
-                key == nextConfig.fullBrightKey || key == nextConfig.exitKey)
+            const bool menu = row == OpenKey;
+            const auto binding = menu ? &ZoomConfig::menuKey : &ZoomConfig::zoomKey;
+            nextConfig.*binding = key;
+            // Another shortcut may have changed on disk since the last background refresh.
+            ZoomConfig onDisk;
+            onDisk.*binding = key;
+            std::wstring decoded;
+            if (name.empty() || !UniqueShortcuts(nextConfig) || !ReadUtf8BomConfig(g_toolkitConfigPath, decoded) ||
+                !ReadShortcuts(g_toolkitConfigPath, decoded, onDisk, binding))
             {
                 g_menuFeedback = L"Choose a supported, unused shortcut.";
                 return;
             }
-            if (!toolkitini::SaveValue(g_toolkitConfigPath, L"Shortcuts", L"Zoom", name.c_str()))
+            if (!toolkitini::SaveValue(g_toolkitConfigPath, L"Shortcuts", menu ? L"ClientMenu" : L"Zoom", name.c_str()))
             {
                 g_menuFeedback = L"Could not save the shortcut.";
                 return;
             }
-            nextConfig.zoomKey = key;
             ++g_settingsRevision;
             ApplyLiveZoomConfig(nextConfig);
             g_menuEditing = false;
@@ -3787,11 +3817,11 @@ namespace
             break;
         case MenuNametagHud: case MenuSmoothing: SaveMenuNumber(control, !setting.value); break;
         default:
-            if (setting.key || control == ActivationKey)
+            if (setting.key || control == ActivationKey || control == OpenKey)
             {
                 g_menuEditing = true;
                 g_menuEditValue.clear();
-                g_menuFeedback = control == ActivationKey ? L"Press a new shortcut." : L"Type a value and press Enter.";
+                g_menuFeedback = !setting.key ? L"Press a new shortcut." : L"Type a value and press Enter.";
             }
         }
     }
@@ -3872,9 +3902,9 @@ namespace
             g_menuDirty = true;
             return;
         }
-        if (key == 'K' || key == VK_ESCAPE)
+        if (key == g_zoomConfig.menuKey || key == VK_ESCAPE)
         {
-            const bool open = key == 'K' && !g_menuOpen.load() && MenuHostReady();
+            const bool open = key == g_zoomConfig.menuKey && !g_menuOpen.load() && MenuHostReady();
             if (!open) { CloseMenu(); return; }
             if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                 GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000)
@@ -3965,8 +3995,8 @@ namespace
             }
         }
         view.values[ActivationKey] = KeyName(g_zoomConfig.zoomKey);
-        view.values[OpenKey] = L"K";
-        view.values[CloseKeys] = L"Esc / K";
+        view.values[OpenKey] = KeyName(g_zoomConfig.menuKey);
+        view.values[CloseKeys] = L"Esc / " + view.values[OpenKey];
         if (g_menuEditing) view.values[view.navigation.Selected()] = g_menuEditValue + L"_";
         return view;
     }
@@ -4248,7 +4278,7 @@ namespace
                 detachWasDown = detachDown;
             }
             const bool gameplay = foreground && screens::AllowsShortcuts();
-            ReconcileMenuShortcut('K', (GetAsyncKeyState('K') & 0x8000) != 0);
+            ReconcileMenuShortcut(g_zoomConfig.menuKey, (GetAsyncKeyState(g_zoomConfig.menuKey) & 0x8000) != 0);
             if (stopWhenRestored || !gameWindow)
             {
                 CloseMenu();
@@ -4713,6 +4743,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
     {
         g_zoomConfig = {};
         g_liveZoomKey.store(g_zoomConfig.zoomKey);
+        g_liveMenuKey.store(g_zoomConfig.menuKey);
         g_liveSmoothingStrength.store(0);
         LogZoomStatus("zoom-config-invalid-using-defaults", true);
     }

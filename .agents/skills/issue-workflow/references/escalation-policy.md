@@ -23,9 +23,10 @@ five review reservations. Leave room for verification after a fix.
 
 Immediately pause on CannotFix, conflicting requirements, missing permissions, exhausted
 limits or unresolved disagreement. Follow the disclosure check before reporting any evidence,
-attempted solutions, thread links or decisions. For required live verification give a reproducible
-scenario and expected observation. Record user-confirmed results with their scope. Optional
-live gaps belong in the report. Never send an outstanding manual test back as a coding task.
+attempted solutions, thread links or decisions. For missing live evidence, first have the
+implementer exercise the reviewed build on the dedicated test machine. If blocked, give the
+maintainer a reproducible scenario and expected observation. Record who verified what.
+Optional live gaps belong in the report. A missing observation alone does not require a code fix.
 
 ## Resume
 
@@ -44,8 +45,10 @@ brief a replacement from the reconciled evidence. Preserve local changes and all
   Never infer a verdict from a comment or repost an uncertain review. If the submission cannot
   be identified, ask the maintainer to establish what was sent before continuing.
 - `verified`: use only the recorded verdict. For rebuttals verify the new submission follows
-  the reply. After user-confirmed mandatory live checks, document the safe result and pass
-  `--manual-verified` to `complete`. For `NeedsDecision`, only after explicit maintainer
+  the reply. For `AwaitingManualVerification`, accept direct in-game observations from the
+  implementer or maintainer for this revision. Honor any explicit human-only acceptance
+  criterion. Document the result and pass `--manual-verified` to `complete` only after all
+  required scenarios pass. For `NeedsDecision`, only after explicit maintainer
   reconciliation, pass `--decision-resolved` to a new `review` and require fresh verification.
 - `stale`: align the issue checkout with the verified remote revision without overwriting
   changes. Reserve a fresh review after a head or base change. The old reservation stays

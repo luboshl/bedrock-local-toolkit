@@ -61,21 +61,6 @@ namespace clientmenu
             const float preferredHeight = (std::min)((std::max)(24.f, fontSize * 2.f), viewport.Height);
             rowHeight = nav.page == Page::Home ? fitHeight : (std::max)(preferredHeight, fitHeight);
             rowPitch = rowHeight + gap;
-            if (nav.page != Page::Home && fitHeight > preferredHeight)
-            {
-                rowHeight = (std::min)(fitHeight, (std::max)(preferredHeight, h / 8));
-                rowPitch = rowHeight + gap;
-                const float unused = (fitHeight - rowHeight) * rows;
-                const float shift = unused / 2;
-                panel.Y += shift;
-                panel.Height -= unused;
-                items.front().rect.Y += shift;
-                title.Y += shift;
-                top += shift;
-                viewport.Y = top;
-                viewport.Height -= unused;
-                footer.Y -= shift;
-            }
             const float contentHeight = rows * rowPitch - gap;
             const float overflow = (std::max)(0.f, contentHeight - viewport.Height);
             maxScroll = int(std::ceil(overflow / rowPitch * WHEEL_DELTA - .001f));

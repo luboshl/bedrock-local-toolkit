@@ -32,6 +32,11 @@ void TestLayout()
     {
         nav.Show(page);
         Layout compact(480, 320, nav);
+        Navigation reference;
+        reference.Show(Page::Zoom);
+        const Layout zoom(480, 320, reference);
+        Check(compact.panel.Equals(zoom.panel) && compact.footer.Equals(zoom.footer),
+            "short pages keep the full centered Zoom panel and footer");
         const Layout end(480, 320, nav, static_cast<float>(compact.maxScroll));
         Check(std::abs(end.items[1].rect.X - end.panel.X -
             (end.panel.GetBottom() - end.items.back().rect.GetBottom())) < .01f,

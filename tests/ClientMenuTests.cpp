@@ -199,9 +199,9 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
                 fill.GetA() == 32 && fill.GetR() == 255 && fill.GetG() == 255 && fill.GetB() == 255,
                 "the panel is white at 12.5 percent opacity");
             Check(bitmap.GetPixel(static_cast<int>(row.X + 2), static_cast<int>(row.Y + row.Height / 2),
-                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 213) <= 1 &&
-                control.GetR() <= 9 && control.GetG() <= 9 && control.GetB() <= 9,
-                "the black control at 81 percent opacity is composited over the panel");
+                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 199) <= 1 &&
+                control.GetR() <= 11 && control.GetG() <= 11 && control.GetB() <= 11,
+                "the black control at 75 percent opacity is composited over the panel");
             const auto portrait = layout.items.front().rect;
             int blended = 0;
             for (int x = int(portrait.X); x < portrait.GetRight(); ++x)

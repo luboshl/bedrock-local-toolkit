@@ -277,7 +277,7 @@ namespace clientmenu
                 }
                 if (view.pressed == item.control)
                     rect.Inflate(-rect.Width * .012f, -rect.Height * .025f);
-                box(rect, radius * .55f, Color(207,0,0,0));
+                box(rect, radius * .55f, Color(191,0,0,0));
                 if (item.control == BlurStrength)
                 {
                     auto label = rect;

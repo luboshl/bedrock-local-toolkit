@@ -1,6 +1,9 @@
 """Offline integration tests for the issue workflow. No GitHub or model calls."""
 
+from contextlib import chdir, redirect_stdout
+import io
 import json
+from unittest.mock import patch
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +12,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / ".agents/skills/issue-workflow/scripts/workflow.py"
+sys.path.insert(0, str(ROOT / ".agents/skills/issue-workflow/scripts"))
+sys.dont_write_bytecode = True
+import workflow as wf
 
 
 def git(root, *args):
@@ -39,17 +44,45 @@ class IssueWorkflowTests(unittest.TestCase):
         self.base = commit(self.origin, "base")
         git(root, "clone", str(self.origin), str(self.main))
 
+        self.history = self.main / ".git/issue-workflow/42"
+        self.origins = {git(self.main, "remote", "get-url", "origin")}
+        self.reviews = {}
+        repo = {"full_name": wf.REPO}
+        self.pr = dict(number=87, state="open", base=dict(ref="main", sha=self.base, repo=repo),
+                       head=dict(ref="feature/issue-42", sha=self.base, repo=repo))
+
+    def github(self, pr, suffix=""):
+        self.assertEqual(pr, 87)
+        if not suffix:
+            return self.pr
+        if suffix.startswith("/reviews?"):
+            return list(self.reviews.values())
+        return self.reviews[int(suffix.split("/")[-1])]
+
     def workflow(self, action, *args, error=None):
-        result = subprocess.run(
-            [sys.executable, SCRIPT, action, "42", *args],
-            cwd=self.main, text=True, capture_output=True
-        )
-        if error is not None:
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(error, result.stderr)
-            return
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        argv = ["workflow.py", action, "42", *args]
+        if action == "review":
+            argv += ["--publisher", "123"]
+            self.pr["head"]["sha"] = args[1]
+        output = io.StringIO()
+        with (chdir(self.main), redirect_stdout(output), patch.object(sys, "argv", argv),
+              patch.object(wf, "ORIGINS", self.origins), patch.object(wf, "github", self.github)):
+            if error is not None:
+                with self.assertRaisesRegex((ValueError, OSError, subprocess.CalledProcessError), error):
+                    wf.main(wf.parse_args())
+                return
+            wf.main(wf.parse_args())
+        return json.loads(output.getvalue())
+
+    def prepare(self, verdict):
+        review = self.workflow("prepare", verdict)["reviews"][-1]
+        number = len(self.reviews) + 1
+        self.reviews[number] = dict(id=number, commit_id=review["sha"], user={"id": 123},
+                                    state="COMMENTED", submitted_at=wf.now(), body=review["marker"])
+        return number
+
+    def publish(self, verdict="ChangesRequested"):
+        return self.workflow("record", str(self.prepare(verdict)))
 
     def test_isolation_and_resume(self):
         latest = commit(self.origin, "updated main")
@@ -71,6 +104,7 @@ class IssueWorkflowTests(unittest.TestCase):
 
     def test_failed_fetch(self):
         git(self.main, "remote", "set-url", "origin", str(self.main / "missing"))
+        self.origins.add(git(self.main, "remote", "get-url", "origin"))
         self.workflow("start", error="fetch")
         self.assertFalse(self.issue.exists())
         self.assertFalse(git(self.main, "branch", "--list", "feature/issue-42"))
@@ -89,7 +123,7 @@ class IssueWorkflowTests(unittest.TestCase):
         self.assertEqual(self.workflow("resume")["reviews"], [])
         self.assertEqual(pending.read_text(encoding="utf-8"), "pending")
         history = self.main / ".git/issue-workflow/42"
-        (history / "0001.json").rename(history / "0002.json")
+        (history / "0001.json").rename(history / "0003.json")
         self.workflow("resume", error="Incomplete local history")
 
     def test_current_revision_and_clean_handoff(self):
@@ -101,9 +135,10 @@ class IssueWorkflowTests(unittest.TestCase):
         self.workflow("complete", "88", head, error="PR mismatch")
         updated = commit(self.issue, "external change")
         self.workflow("complete", "87", head, error="live PR SHA")
-        self.workflow("complete", "87", updated, error="no pending review")
+        self.workflow("complete", "87", updated, error="revision changed")
         self.workflow("fix", "R001", error="revision changed")
         self.workflow("review", "87", updated)
+        self.publish("Clean")
         self.assertEqual(self.workflow("complete", "87", updated)["phase"], "complete")
 
     def test_per_finding_limit_and_reversion(self):
@@ -111,9 +146,10 @@ class IssueWorkflowTests(unittest.TestCase):
         for index in range(3):
             head = commit(self.issue, f"revision {index}")
             self.workflow("review", "87", head)
+            self.publish()
             if index < 2:
                 self.workflow("fix", "R001")
-                self.workflow("fix", "R001", error="No review")
+                self.workflow("fix", "R001", error="No verified review")
         self.workflow("fix", "R002", "R001", error="exhausted")
         self.assertEqual(self.workflow("resume")["attempts"], {"R001": 2})
         old_tree = commit(self.issue, "revision 0")
@@ -123,8 +159,13 @@ class IssueWorkflowTests(unittest.TestCase):
         self.workflow("start")
         head = commit(self.issue, "initial")
         self.workflow("review", "87", head)
+        self.publish()
         self.workflow("fix", "--dispute", "R001")
         self.workflow("review", "87", head)
+        self.workflow("record", "1", error="No pending publication")
+        self.prepare("ChangesRequested")
+        self.workflow("record", "1", error="authorized submission")
+        self.workflow("record", "2")
         self.workflow("fix", "--dispute", "R001", error="remains disputed")
         self.workflow("fix", "R001", error="remains disputed")
 
@@ -133,12 +174,107 @@ class IssueWorkflowTests(unittest.TestCase):
         for index in range(5):
             head = commit(self.issue, f"revision {index}")
             self.workflow("review", "87", head)
+            self.publish()
             if index < 4:
                 self.workflow("fix", f"R00{index + 1}")
         self.workflow("fix", "R005", error="No review left")
         head = commit(self.issue, "one more")
         self.workflow("review", "87", head, error="Review limit")
-        self.assertEqual(len(self.workflow("resume")["reviews"]), 5)
+        resumed = self.workflow("resume")
+        self.assertEqual(resumed["phase"], "stale")
+        self.assertEqual(len(resumed["reviews"]), 5)
+
+    def test_pinned_main_despite_narrow_fetch_and_ambiguous_tag(self):
+        git(self.main, "tag", "origin/main")
+        git(self.main, "config", "remote.origin.fetch", "+refs/heads/topic:refs/remotes/origin/topic")
+        latest = commit(self.origin, "updated")
+        self.assertEqual(self.workflow("start")["base"], latest)
+        self.assertEqual(git(self.issue, "rev-parse", "HEAD"), latest)
+
+    def test_wrong_push_target(self):
+        git(self.main, "remote", "set-url", "--push", "origin", "wrong")
+        self.workflow("start", error="Unexpected origin")
+        self.assertFalse(self.issue.exists())
+
+    def interrupt_start(self):
+        save = wf.save
+
+        def fail_final(history, index, state):
+            if index == 2:
+                raise OSError("interrupted")
+            save(history, index, state)
+
+        with patch.object(wf, "save", fail_final):
+            self.workflow("start", error="interrupted")
+
+    def test_resume_interrupted_checkout(self):
+        self.interrupt_start()
+        pending = self.issue / "file.txt"
+        pending.write_text("pending edit", encoding="utf-8")
+        self.assertEqual(self.workflow("resume")["phase"], "implement")
+        self.assertEqual(pending.read_text(encoding="utf-8"), "pending edit")
+
+    def test_wrong_base_after_interruption(self):
+        self.interrupt_start()
+        changed = commit(self.issue, "changed")
+        self.workflow("resume", error="reserved base")
+        self.assertEqual(git(self.issue, "rev-parse", "HEAD"), changed)
+
+    def test_replacement_sha_vs_unchanged_fix(self):
+        self.workflow("start")
+        head = commit(self.issue, "revision")
+        self.workflow("review", "87", head)
+
+        def amend(message):
+            git(self.issue, "-c", "user.name=Tester", "-c", "user.email=test@example.com",
+                "commit", "--amend", "--no-gpg-sign", "-m", message)
+            return git(self.issue, "rev-parse", "HEAD")
+
+        replacement = amend("message only")
+        self.pr["head"]["sha"] = replacement
+        self.assertEqual(self.workflow("resume")["phase"], "stale")
+        reviews = self.workflow("review", "87", replacement)["reviews"]
+        self.assertTrue(reviews[0]["stale"])
+        self.assertEqual(len(reviews), 2)
+        self.publish()
+        self.workflow("fix", "R001")
+        self.workflow("review", "87", amend("no actual fix"), error="No new tree")
+
+    def test_review_receipt_and_live_metadata(self):
+        self.workflow("start")
+        self.workflow("review", "87", self.base)
+        self.workflow("fix", "R001", error="No verified")
+        self.workflow("complete", "87", self.base, error="No verified")
+        review = self.reviews[self.prepare("Clean")]
+        for wrong in (dict(id=2), dict(user={"id": 321}), dict(commit_id="wrong"),
+                      dict(body="Clean"), dict(state="PENDING"), dict(submitted_at="2000-01-01T00:00:00Z")):
+            with patch.dict(review, wrong):
+                self.workflow("record", "1", error="authorized submission")
+        self.reviews[2] = dict(review, id=2)
+        self.workflow("record", error="Uncertain publication")
+        del self.reviews[2]
+        verified = self.workflow("record")["reviews"][-1]
+        self.assertEqual(verified["id"], 1)
+        self.assertEqual(verified["verdict"], "Clean")
+        self.workflow("fix", "R001", error="No actionable")
+        with patch.dict(review, state="DISMISSED"):
+            self.workflow("complete", "87", self.base, error="authorized submission")
+        with patch.dict(self.pr["base"], ref="other"):
+            self.workflow("resume", error="PR target")
+        self.pr["base"]["sha"] = "changed"
+        self.workflow("complete", "87", self.base, error="PR base changed")
+        self.assertTrue(self.workflow("review", "87", self.base)["reviews"][0]["stale"])
+
+    def test_sensitive_blocker(self):
+        self.workflow("start")
+        self.workflow("review", "87", self.base)
+        self.publish("NeedsDecision")
+        self.workflow("complete", "87", self.base, "--manual-verified", error="still blocks")
+        self.workflow("fix", "R001", error="No actionable")
+        self.workflow("review", "87", self.base, error="Awaiting maintainer")
+        self.workflow("review", "87", self.base, "--decision-resolved")
+        self.publish("Clean")
+        self.workflow("complete", "87", self.base)
 
 
 if __name__ == "__main__":

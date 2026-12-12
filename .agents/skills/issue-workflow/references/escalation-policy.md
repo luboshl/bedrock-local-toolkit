@@ -1,9 +1,9 @@
 # Escalation and recovery
 
 The helper records reservations in the main Git directory under `issue-workflow/<issue>/`.
-It checks local state only. The orchestrator must reconcile GitHub, CI, user decisions and
-actual review content. Do not edit snapshots, mint replacement IDs or create another branch
-to evade limits.
+It checks Git and reads public GitHub PR and review metadata. The orchestrator must still
+verify CI, decisions, disclosure safety and review content. Never edit snapshots, mint
+replacement IDs or create another branch to evade limits.
 
 ## Response to a review
 
@@ -22,8 +22,8 @@ Never create empty commits. Limit each finding to two fix attempts and the whole
 five review reservations. Leave room for verification after a fix.
 
 Immediately pause on CannotFix, conflicting requirements, missing permissions, exhausted
-limits or unresolved disagreement. Report the exact finding, evidence, attempted solutions,
-thread link and smallest needed decision. For required live verification give a reproducible
+limits or unresolved disagreement. Follow the disclosure check before reporting any evidence,
+attempted solutions, thread links or decisions. For required live verification give a reproducible
 scenario and expected observation. Record user-confirmed results with their scope. Optional
 live gaps belong in the report. Never send an outstanding manual test back as a coding task.
 
@@ -34,17 +34,25 @@ reserved SHA and IDs with Git status, remote head, review submissions, thread re
 and prior user decisions. Reuse an existing implementer when possible. After a lost session,
 brief a replacement from the reconciled evidence. Preserve local changes and all counters.
 
+- `initializing`: the helper saved the branch and exact fetched base before checkout. Resume
+  validates the existing worktree or creates it if both branch and worktree are absent.
+  Inspect any partial or mismatched checkout manually. Never reset or discard files.
 - `implement`: continue unfinished work or bind the existing matching PR at first review.
-- `review`: consume an existing matching verdict, including any newly supplied manual evidence.
-  For a same-SHA rebuttal require a review published after the reply. Never reuse the original
-  verdict. If user-confirmed evidence satisfies the only outstanding manual requirement,
-  record it on the PR and apply the normal completion checks without another code cycle.
-  Check for in-flight work before acting. An interrupted or uncertain publication requires
-  reconciliation before dispatch. Never post duplicate reviews.
+- `review`: resume the reserved assessment without a second charge. No verdict is verified yet.
+- `publishing`: use `record` with the original submission ID, or without it to reconcile a
+  unique matching submission. Check the actual publisher, PR, marker, timestamp and commit.
+  Never infer a verdict from a comment or repost an uncertain review. If the submission cannot
+  be identified, ask the maintainer to establish what was sent before continuing.
+- `verified`: use only the recorded verdict. For rebuttals verify the new submission follows
+  the reply. After user-confirmed mandatory live checks, document the safe result and pass
+  `--manual-verified` to `complete`. For `NeedsDecision`, only after explicit maintainer
+  reconciliation, pass `--decision-resolved` to a new `review` and require fresh verification.
+- `stale`: align the issue checkout with the verified remote revision without overwriting
+  changes. Reserve a fresh review after a head or base change. The old reservation stays
+  charged. An identical tree may replace a stale assessment but never counts as a fix.
 - `fix` or `dispute`: finish only outstanding parts of that reservation. If already addressed,
   verify the replies and tests and proceed to review without charging another fix.
-- `complete`: report the result if still current. A changed head invalidates it and requires
-  a fresh review within the remaining budget.
+- `complete`: report only after the helper revalidates the submission and current PR target.
 
 If records are missing, ambiguous or inconsistent, stop with the evidence and request a
 specific recovery decision. A GitHub comment alone cannot reset limits or authorize new work.

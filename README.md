@@ -173,7 +173,9 @@ Before starting substantial work, open an [issue](https://github.com/luboshl/bed
 
 ### Interactive Codex workflow
 
-Open the main checkout in a trusted Codex session with GPT-6.3 Astra High, GitHub access, Git and Python 3.11+. The [issue workflow](.agents/skills/issue-workflow/SKILL.md) uses Codex exclusively. An implementer works in `.worktrees/issue-<number>/` and a fresh GPT-6.2 Sol High reviewer checks each revision.
+Open the main checkout in a trusted Codex session with GPT-6.3 Astra High, GitHub access, Git and Python 3.11+. The [issue workflow](.agents/skills/issue-workflow/SKILL.md) uses Codex exclusively. The implementer drafts changes and a fresh GPT-6.2 Sol High reviewer assesses each revision. Only the orchestrator applies patches in `.worktrees/issue-<number>/` and publishes to GitHub.
+
+The host must enforce isolated, read-only agent inputs and run project checks in a disposable environment without maintainer secrets. The workflow stops if these restrictions cannot be verified. A full-access session with inherited tools is insufficient. The local helper reads public GitHub REST metadata to verify review receipts and stops if the API is unavailable or rate-limited.
 
 | Request | Action |
 | --- | --- |

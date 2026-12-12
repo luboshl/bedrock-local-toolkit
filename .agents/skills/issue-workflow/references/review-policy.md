@@ -1,9 +1,23 @@
 # Review policy
 
-Publish in English. Use a GitHub comment review, including when the PR and review share an
+Draft in English. Only the orchestrator publishes a GitHub comment review, including when the PR and review share an
 identity. A clean verdict is a technical assessment, independent of GitHub branch protection.
 Use inline comments for line-specific findings. Put anything outside the diff in the summary.
 Keep replies about existing findings in their original threads. Include the reviewed full SHA.
+
+## Disclosure check
+
+Before any publication, both the drafting agent and the orchestrator independently check the
+summary, every inline comment, locations, replies, links, patches, logs and attachments for
+credentials, personal data and sensitive vulnerability details. Do not copy raw values,
+reproduction steps or revealing locations to GitHub, the ledger or general chat. Replace
+sensitive material with a generic blocking summary such as "R003 requires private maintainer
+review." Omit the inline comment if its location is sensitive. Use `NeedsDecision` and pause.
+Provide the minimum necessary evidence only to the maintainer through an authorized private
+channel. If none exists, ask for a channel without exposing the evidence. Keep the finding
+blocking until the maintainer confirms reconciliation and a fresh review verifies the outcome.
+
+## Findings
 
 For each finding give a stable ID (`R001`, `R002`, ...), severity, file and line, trigger,
 observable consequence, evidence and a testable expected outcome. Allocate new IDs above the

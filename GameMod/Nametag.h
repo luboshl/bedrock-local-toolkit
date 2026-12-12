@@ -278,17 +278,24 @@ namespace nametag
         return text.bytes[text.length] == '\0' && !std::memchr(text.bytes.data(), '\0', text.length);
     }
 
-    inline bool __fastcall ShouldRefreshLocalName(uintptr_t actor, uintptr_t liveString)
+    inline bool __fastcall ShouldRefreshLocalName(uintptr_t actor, uintptr_t liveString, unsigned char hasFilteredName)
     {
         constexpr uintptr_t cacheOffset = 0x310;
         if (!actor || actor != frameLocalPlayer || !InterlockedCompareExchange(&enabled, 0, 0) ||
             actor > UINTPTR_MAX - cacheOffset) return false;
 
-        NameText current, cached;
-        if (!ReadName(liveString, current) || !current.length || !ReadName(actor + cacheOffset, cached)) return false;
-
         struct LastRefresh { uintptr_t actor = 0; NameText source, cached; };
         static thread_local LastRefresh last;
+        if (hasFilteredName == 1)
+        {
+            // The native comparison can replace the cache independently of
+            // the primary name. Reevaluate when the filtered variant goes away.
+            last.actor = 0;
+            return false;
+        }
+
+        NameText current, cached;
+        if (!ReadName(liveString, current) || !current.length || !ReadName(actor + cacheOffset, cached)) return false;
         if (current == cached)
         {
             last.actor = 0;
@@ -473,12 +480,16 @@ namespace nametag
         refresh.Emit({0x80, 0xBD, 0x80, 0x01, 0x00, 0x00, 0x01}); // displaced optional filtered-name comparison
         refresh.Save(false);
         refresh.Rip({0xF0, 0xFF, 0x05}, activeAddress);
-        refresh.Emit({0xF6, 0x84, 0x24, 0xB8, 0, 0, 0, 0x40}); // original ZF
-        const size_t compareFiltered = refresh.Branch(0x85);
         refresh.Rip({0x48, 0x8B, 0x05}, reinterpret_cast<uintptr_t>(&state->refreshNameCallback));
         refresh.Emit({0x48, 0x85, 0xC0});
-        const size_t skipWithoutCallback = refresh.Branch(0x84);
-        refresh.Emit({0x48, 0x89, 0xD9, 0x4C, 0x89, 0xEA, 0xFF, 0xD0, 0x84, 0xC0}); // actor and primary name
+        const size_t noRefreshCallback = refresh.Branch(0x84);
+        refresh.Emit({0x48, 0x89, 0xD9, 0x4C, 0x89, 0xEA}); // actor and primary name
+        refresh.Emit({0x44, 0x0F, 0xB6, 0x85, 0x80, 0x01, 0x00, 0x00}); // optional filtered-name flag
+        refresh.Emit({0xFF, 0xD0});
+        refresh.Bind(noRefreshCallback);
+        refresh.Emit({0xF6, 0x84, 0x24, 0xB8, 0, 0, 0, 0x40}); // original ZF
+        const size_t compareFiltered = refresh.Branch(0x85);
+        refresh.Emit({0x84, 0xC0});
         const size_t skipUnchanged = refresh.Branch(0x84);
         const auto leaveRefresh = [&](const uintptr_t& destination)
         {
@@ -489,7 +500,6 @@ namespace nametag
         leaveRefresh(state->refreshCleanup);
         refresh.Bind(compareFiltered);
         leaveRefresh(state->refreshCompare);
-        refresh.Bind(skipWithoutCallback);
         refresh.Bind(skipUnchanged);
         leaveRefresh(state->refreshSkip);
         refresh.Finish(memory + 2560);

@@ -158,6 +158,8 @@ namespace
         Failed
     };
 
+    enum class ZoomTransition { ZoomIn, WheelIn, WheelOut, Restore };
+
     struct FovZoomState
     {
         fov::Target target;
@@ -173,11 +175,11 @@ namespace
         double transitionTargetProjection = 0.0;
         double transitionStartedAt = 0;
         double transitionDurationMs = 0;
+        ZoomTransition transition = ZoomTransition::ZoomIn;
+        double initialSlope = 0;
         bool transitionActive = false;
         bool restoring = false;
     };
-
-    enum class ZoomTransition { ZoomIn, WheelOut, Restore };
 
     bool ZoomBoundsActive(const float* values)
     {
@@ -204,6 +206,8 @@ namespace
     void StartZoomTransition(FovZoomState& zoom, float target, double startedAt,
         ZoomTransition transition = ZoomTransition::ZoomIn)
     {
+        zoom.transition = transition;
+        zoom.initialSlope = transition == ZoomTransition::WheelIn || transition == ZoomTransition::WheelOut ? 0 : 1.6;
         zoom.transitionStartValue = zoom.displayedValue;
         zoom.transitionTargetValue = target;
         zoom.transitionStartProjection = LogFovProjection(zoom.displayedValue);
@@ -212,7 +216,7 @@ namespace
         const double deepMs = static_cast<double>(g_zoomConfig.zoomOutDurationAtFov1Ms);
         zoom.transitionDurationMs = regularMs;
         if (target == zoom.displayedValue) zoom.transitionDurationMs = 0.0;
-        else if (transition != ZoomTransition::ZoomIn)
+        else if (transition == ZoomTransition::WheelOut || transition == ZoomTransition::Restore)
             zoom.transitionDurationMs = InterpolateZoomSetting(zoom.displayedValue, regularMs, deepMs);
         zoom.transitionStartedAt = startedAt;
         zoom.transitionActive = true;
@@ -225,9 +229,10 @@ namespace
         if (elapsedMs <= 0) return zoom.transitionStartValue;
 
         const double progress = elapsedMs / zoom.transitionDurationMs;
-        // Cubic Hermite in log projection. Start promptly, then brake to zero
-        // velocity at the exact deadline without extending the tail.
-        const double eased = progress * (1.6 + progress * (-.2 - .4 * progress));
+        // Cubic Hermite in log projection. Wheel steps ease in from rest,
+        // key transitions respond immediately, and both end at zero speed.
+        const double eased = progress * progress * (3 - 2 * progress) +
+            zoom.initialSlope * progress * (1 - progress) * (1 - progress);
         const double projection = zoom.transitionStartProjection +
             (zoom.transitionTargetProjection - zoom.transitionStartProjection) * eased;
         return static_cast<float>(std::atan(std::exp(projection)) / kFovHalfAngleRadians);
@@ -255,7 +260,7 @@ namespace
             (zoom.currentZoomValue - zoom.displayedValue) * direction >= 0)) return false;
 
         zoom.currentZoomValue = nextValue;
-        StartZoomTransition(zoom, nextValue, startedAt, steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::ZoomIn);
+        StartZoomTransition(zoom, nextValue, startedAt, steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::WheelIn);
         return true;
     }
 

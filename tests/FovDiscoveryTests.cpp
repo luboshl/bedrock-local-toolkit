@@ -905,6 +905,21 @@ namespace
             }
         }
 
+        for (auto mode : {ZoomTransition::WheelIn, ZoomTransition::WheelOut})
+        {
+            FovZoomState sample;
+            sample.displayedValue = 15;
+            const float target = mode == ZoomTransition::WheelIn ? 13.f : 17.f;
+            StartZoomTransition(sample, target, 0, mode);
+            auto progress = [&](double t) {
+                return (LogFovProjection(InterpolateZoomFov(sample, sample.transitionDurationMs * t)) -
+                    sample.transitionStartProjection) / (sample.transitionTargetProjection - sample.transitionStartProjection);
+            };
+            Check(progress(.01) > 0 && progress(.25) < .20 && std::abs(progress(.5) - .5) < .00001 &&
+                progress(.75) > .80 && progress(.99) < 1 && progress(1) == 1,
+                "wheel starts and finishes gently in both directions without delaying the first step");
+        }
+
         const float quarter = InterpolateZoomFov(zoom, 18.75);
         g_zoomConfig.transitionDurationMs = 125;
         StartZoomTransition(zoom, 25.0f, 0);

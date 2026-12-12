@@ -920,6 +920,17 @@ namespace
                 "wheel starts and finishes gently in both directions without delaying the first step");
         }
 
+        FovZoomState burst;
+        burst.displayedValue = 60;
+        StartZoomTransition(burst, 57, 0, ZoomTransition::WheelIn);
+        burst.displayedValue = InterpolateZoomFov(burst, 30);
+        const double speed = ZoomProjectionVelocity(burst, 30);
+        StartZoomTransition(burst, 54, 30, ZoomTransition::WheelIn);
+        Check(speed < 0 && std::abs(speed - ZoomProjectionVelocity(burst, 30)) < 1e-10 &&
+            ZoomProjectionVelocity(burst, 105) == 0, "rapid notches retain speed and settle at rest");
+        StartZoomTransition(burst, 62, 31, ZoomTransition::WheelOut);
+        Check(burst.initialSlope == 0, "a reversal never inherits velocity in the wrong direction");
+
         const float quarter = InterpolateZoomFov(zoom, 18.75);
         g_zoomConfig.transitionDurationMs = 125;
         StartZoomTransition(zoom, 25.0f, 0);

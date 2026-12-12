@@ -203,9 +203,20 @@ namespace
         return static_cast<float>(scale + (1.0 - scale) * progress * progress);
     }
 
+    double ZoomProjectionVelocity(const FovZoomState& zoom, double now)
+    {
+        if (!zoom.transitionActive || zoom.transitionDurationMs <= 0) return 0;
+        const double t = std::clamp((now - zoom.transitionStartedAt) / zoom.transitionDurationMs, 0., 1.);
+        const double slope = (1 - t) * (6 * t + zoom.initialSlope * (1 - 3 * t));
+        return slope * (zoom.transitionTargetProjection - zoom.transitionStartProjection) / zoom.transitionDurationMs;
+    }
+
     void StartZoomTransition(FovZoomState& zoom, float target, double startedAt,
         ZoomTransition transition = ZoomTransition::ZoomIn)
     {
+        const bool continuingWheel = zoom.transition == transition &&
+            (transition == ZoomTransition::WheelIn || transition == ZoomTransition::WheelOut);
+        const double velocity = continuingWheel ? ZoomProjectionVelocity(zoom, startedAt) : 0;
         zoom.transition = transition;
         zoom.initialSlope = transition == ZoomTransition::WheelIn || transition == ZoomTransition::WheelOut ? 0 : 1.6;
         zoom.transitionStartValue = zoom.displayedValue;
@@ -218,6 +229,13 @@ namespace
         if (target == zoom.displayedValue) zoom.transitionDurationMs = 0.0;
         else if (transition == ZoomTransition::WheelOut || transition == ZoomTransition::Restore)
             zoom.transitionDurationMs = InterpolateZoomSetting(zoom.displayedValue, regularMs, deepMs);
+        if (velocity != 0 && zoom.transitionDurationMs > 0)
+        {
+            // Preserve speed through a burst. A normalized slope up to three
+            // keeps this cubic monotone even near the projection limits.
+            const double range = zoom.transitionTargetProjection - zoom.transitionStartProjection;
+            zoom.initialSlope = std::clamp(velocity * zoom.transitionDurationMs / range, 0., 3.);
+        }
         zoom.transitionStartedAt = startedAt;
         zoom.transitionActive = true;
         zoom.restoring = transition == ZoomTransition::Restore;

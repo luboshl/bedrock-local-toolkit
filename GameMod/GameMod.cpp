@@ -499,16 +499,6 @@ namespace
         std::lock_guard lock(g_zoomWheelMutex);
         return std::exchange(g_pendingZoomWheel, {});
     }
-    enum class WheelSource { Message, Raw };
-    struct WheelEcho
-    {
-        SHORT delta = 0;
-        WheelSource source = WheelSource::Message;
-        ULONGLONG receivedAt = 0;
-    };
-
-    std::array<WheelEcho, 32> g_wheelEchoes{};
-    size_t g_nextWheelEcho = 0;
     LONG g_zoomWheelRemainder = 0;
     volatile LONG g_rawWheelEventLogged = 0;
     volatile LONG g_pointerWheelEventLogged = 0;
@@ -1735,8 +1725,6 @@ namespace
     {
         std::lock_guard lock(g_zoomWheelMutex);
         g_pendingZoomWheel = {};
-        g_wheelEchoes.fill({});
-        g_nextWheelEcho = 0;
         g_zoomWheelRemainder = 0;
     }
 
@@ -1922,50 +1910,56 @@ namespace
         return true;
     }
 
-    // Called under g_zoomWheelMutex. A partial notch starts the clock when the
-    // input completing the notch arrives, even if the worker handles it later.
     void QueueZoomWheel(SHORT delta)
     {
+        std::lock_guard lock(g_zoomWheelMutex);
         const bool wake = g_pendingZoomWheel.delta == 0;
         g_pendingZoomWheel.delta += delta;
+        // A partial notch starts the clock when the completing input arrives.
         g_pendingZoomWheel.receivedAt = ZoomTimeMs();
         if (wake) WakeZoomWorker();
     }
 
-    void CaptureZoomWheel(SHORT delta, WheelSource source, ULONGLONG now)
+    UINT ZoomWheelMessageType(const RAWINPUTDEVICE* devices, UINT count, bool mouseInPointer)
     {
-        std::lock_guard lock(g_zoomWheelMutex);
-        // Either input path may be the only one delivered after a focus or
-        // device change. Match each recent echo once without latching a source.
-        constexpr ULONGLONG echoWindowMs = 50;
-        for (auto& echo : g_wheelEchoes)
+        for (UINT i = 0; i < count; ++i)
         {
-            if (echo.delta == delta && echo.source != source && now - echo.receivedAt <= echoWindowMs)
-            {
-                echo.delta = 0;
-                return;
-            }
+            const auto& device = devices[i];
+            if (device.usUsagePage == 1 && device.usUsage == 2 &&
+                (device.dwFlags & RIDEV_NOLEGACY) == RIDEV_NOLEGACY)
+                return WM_INPUT;
         }
-        g_wheelEchoes[g_nextWheelEcho] = {delta, source, now};
-        g_nextWheelEcho = (g_nextWheelEcho + 1) % g_wheelEchoes.size();
-        QueueZoomWheel(delta);
+        return mouseInPointer ? WM_POINTERWHEEL : WM_MOUSEWHEEL;
+    }
+
+    UINT ZoomWheelMessageType()
+    {
+        // Windows suppresses legacy mouse input when the application's mouse
+        // collection is registered with RIDEV_NOLEGACY. Read that routing
+        // choice without depending on the timing or magnitude of prior events.
+        RAWINPUTDEVICE devices[32]{};
+        UINT capacity = static_cast<UINT>(std::size(devices));
+        const UINT count = GetRegisteredRawInputDevices(devices, &capacity, sizeof(RAWINPUTDEVICE));
+        return ZoomWheelMessageType(devices, count <= std::size(devices) ? count : 0,
+            IsMouseInPointerEnabled() != FALSE);
+    }
+
+    void ConsumeRawZoomWheel(RAWMOUSE& mouse, UINT messageType)
+    {
+        const SHORT delta = static_cast<SHORT>(mouse.usButtonData);
+        if (delta == 0) return;
+        if (messageType == WM_INPUT) QueueZoomWheel(delta);
+        if (InterlockedCompareExchange(&g_rawWheelEventLogged, 1, 0) == 0)
+            LogZoomStatus("raw-wheel-filtered");
+        mouse.usButtonFlags = static_cast<USHORT>(mouse.usButtonFlags & ~RI_MOUSE_WHEEL);
+        mouse.usButtonData = 0;
     }
 
     void FilterRawInputWheel(RAWINPUT& input)
     {
-        if (input.header.dwType != RIM_TYPEMOUSE || !ShouldCaptureZoomWheel()) return;
-        RAWMOUSE& mouse = input.data.mouse;
-        if ((mouse.usButtonFlags & RI_MOUSE_WHEEL) == 0) return;
-
-        const SHORT delta = static_cast<SHORT>(mouse.usButtonData);
-        if (delta == 0) return;
-        CaptureZoomWheel(delta, WheelSource::Raw, GetTickCount64());
-        if (InterlockedCompareExchange(&g_rawWheelEventLogged, 1, 0) == 0)
-        {
-            LogZoomStatus("raw-wheel-filtered");
-        }
-        mouse.usButtonFlags = static_cast<USHORT>(mouse.usButtonFlags & ~RI_MOUSE_WHEEL);
-        mouse.usButtonData = 0;
+        if (input.header.dwType == RIM_TYPEMOUSE && (input.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0 &&
+            ShouldCaptureZoomWheel())
+            ConsumeRawZoomWheel(input.data.mouse, ZoomWheelMessageType());
     }
 
     void FilterRawInputZoomKey(RAWINPUT& input, bool shortcutsAllowed)
@@ -2942,7 +2936,7 @@ namespace
         return 1;
     }
 
-    bool FilterZoomWheelMessage(MSG& message, bool capture)
+    bool FilterZoomWheelMessage(MSG& message, bool capture, UINT messageType)
     {
         if (!capture || (message.message != WM_MOUSEWHEEL && message.message != WM_POINTERWHEEL))
             return false;
@@ -2953,7 +2947,7 @@ namespace
         // our worker's memory scans, hook installation and sleep intervals.
         const SHORT delta = static_cast<SHORT>(HIWORD(message.wParam));
         if (delta == 0) return false;
-        CaptureZoomWheel(delta, WheelSource::Message, GetTickCount64());
+        if (message.message == messageType) QueueZoomWheel(delta);
         const bool pointer = message.message == WM_POINTERWHEEL;
         message.message = WM_NULL;
         message.wParam = 0;
@@ -3043,7 +3037,7 @@ namespace
         {
             auto* message = reinterpret_cast<MSG*>(data);
             if ((message->message == WM_MOUSEWHEEL || message->message == WM_POINTERWHEEL) &&
-                FilterZoomWheelMessage(*message, ShouldCaptureZoomWheel()))
+                ShouldCaptureZoomWheel() && FilterZoomWheelMessage(*message, true, ZoomWheelMessageType()))
                 return 0;
         }
 

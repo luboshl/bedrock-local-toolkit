@@ -1578,38 +1578,58 @@ int main()
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, static_cast<WORD>(-WHEEL_DELTA));
                 message.lParam = MAKELPARAM(100, 200);
-                Check(!FilterZoomWheelMessage(message, false) && message.message == type &&
+                Check(!FilterZoomWheelMessage(message, false, type) && message.message == type &&
                     message.lParam == MAKELPARAM(100, 200) && g_pendingZoomWheel.delta == 0,
                     "inactive Zoom/focus loss preserves wheel input");
-                Check(FilterZoomWheelMessage(message, true) && message.message == WM_NULL &&
+                Check(FilterZoomWheelMessage(message, true, type) && message.message == WM_NULL &&
                     message.wParam == 0 && message.lParam == 0 && g_pendingZoomWheel.delta == -WHEEL_DELTA,
                     "mouse and pointer wheel messages forward signed delta and suppress gameplay message");
 
                 ClearZoomWheelInput();
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 30);
-                Check(FilterZoomWheelMessage(message, true) && g_pendingZoomWheel.delta == 30,
+                Check(FilterZoomWheelMessage(message, true, type) && g_pendingZoomWheel.delta == 30,
                     "high resolution wheel retains partial ticks");
-                const auto now = GetTickCount64();
-                CaptureZoomWheel(30, WheelSource::Raw, now);
-                Check(g_pendingZoomWheel.delta == 30, "message then Raw Input counts the first tick once");
-                CaptureZoomWheel(-30, WheelSource::Raw, now + 1);
-                CaptureZoomWheel(-30, WheelSource::Message, now + 2);
-                Check(g_pendingZoomWheel.delta == 0, "Raw Input then message counts the signed tick once");
-                CaptureZoomWheel(-30, WheelSource::Message, now + 3);
-                Check(g_pendingZoomWheel.delta == -30, "paired input does not suppress later message-only input");
-                CaptureZoomWheel(120, WheelSource::Raw, now + 4);
-                CaptureZoomWheel(120, WheelSource::Message, now + 100);
-                Check(g_pendingZoomWheel.delta == 210, "stale raw input does not suppress a new message");
+                RAWMOUSE raw{};
+                raw.usButtonFlags = RI_MOUSE_WHEEL;
+                raw.usButtonData = 30;
+                ConsumeRawZoomWheel(raw, type);
+                Check(g_pendingZoomWheel.delta == 30 && (raw.usButtonFlags & RI_MOUSE_WHEEL) == 0,
+                    "the inactive raw representation is suppressed without adding a tick");
+
+                ClearZoomWheelInput();
+                RAWINPUTDEVICE registeredMouse{1, 2, RIDEV_NOLEGACY, nullptr};
+                const bool mouseInPointer = type == WM_POINTERWHEEL;
+                const UINT rawSource = ZoomWheelMessageType(&registeredMouse, 1, mouseInPointer);
+                Check(rawSource == WM_INPUT, "no-legacy registration selects Raw Input");
+                raw.usButtonFlags = RI_MOUSE_WHEEL;
+                raw.usButtonData = WHEEL_DELTA;
+                ConsumeRawZoomWheel(raw, rawSource);
+                message.message = type;
+                message.wParam = MAKEWPARAM(0, WHEEL_DELTA);
+                Check(FilterZoomWheelMessage(message, true, rawSource) && g_pendingZoomWheel.delta == WHEEL_DELTA,
+                    "only Raw Input adds a tick in no-legacy mode");
+
+                registeredMouse.dwFlags = 0;
+                const UINT messageSource = ZoomWheelMessageType(&registeredMouse, 1, mouseInPointer);
+                const UINT alternate = mouseInPointer ? WM_MOUSEWHEEL : WM_POINTERWHEEL;
+                message.message = alternate;
+                message.wParam = MAKEWPARAM(0, WHEEL_DELTA);
+                Check(FilterZoomWheelMessage(message, true, messageSource) && g_pendingZoomWheel.delta == WHEEL_DELTA,
+                    "the alternate window-message family does not add a tick");
+                message.message = type;
+                message.wParam = MAKEWPARAM(0, WHEEL_DELTA);
+                Check(FilterZoomWheelMessage(message, true, messageSource) && g_pendingZoomWheel.delta == 2 * WHEEL_DELTA,
+                    "a separate equal tick survives an immediate raw-to-message handoff");
 
                 ClearZoomWheelInput();
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 0);
-                Check(!FilterZoomWheelMessage(message, true) && message.message == type && g_pendingZoomWheel.delta == 0,
+                Check(!FilterZoomWheelMessage(message, true, type) && message.message == type && g_pendingZoomWheel.delta == 0,
                     "zero wheel delta is left untouched");
                 message.message = WM_MOUSEMOVE;
                 message.wParam = MAKEWPARAM(7, WHEEL_DELTA);
-                Check(!FilterZoomWheelMessage(message, true) && message.message == WM_MOUSEMOVE && g_pendingZoomWheel.delta == 0,
+                Check(!FilterZoomWheelMessage(message, true, type) && message.message == WM_MOUSEMOVE && g_pendingZoomWheel.delta == 0,
                     "cursor motion is never captured by wheel filter");
             }
         }

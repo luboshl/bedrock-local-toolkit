@@ -210,7 +210,7 @@ namespace
             MSG wheel{};
             wheel.message = WM_MOUSEWHEEL;
             wheel.wParam = MAKEWPARAM(0, WHEEL_DELTA);
-            Check(!FilterZoomWheelMessage(wheel, allowed) && wheel.message == WM_MOUSEWHEEL,
+            Check(!FilterZoomWheelMessage(wheel, allowed, WM_MOUSEWHEEL) && wheel.message == WM_MOUSEWHEEL,
                 "non-gameplay screen retains wheel events");
         }
         fixture.SetName("hud_screen");

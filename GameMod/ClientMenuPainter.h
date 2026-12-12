@@ -54,12 +54,12 @@ namespace clientmenu
             footer = RectF(left, panel.GetBottom() - inset, inner, inset);
             const auto& controls = Controls(nav.page);
             const int count = static_cast<int>(controls.size()) - 1;
-            columns = nav.page == Page::Home ? 3 : nav.page == Page::General ? 2 : 1;
+            columns = nav.page == Page::Home ? 3 : 1;
             const int rows = (count + columns - 1) / columns;
             viewport = RectF(left, top, inner, footer.Y - top);
             const float fitHeight = (viewport.Height - gap * (rows - 1)) / rows;
             const float preferredHeight = (std::min)((std::max)(24.f, fontSize * 2.f), viewport.Height);
-            rowHeight = nav.page == Page::Home ? fitHeight : (std::max)(preferredHeight, fitHeight);
+            rowHeight = nav.page == Page::Home ? fitHeight : preferredHeight;
             rowPitch = rowHeight + gap;
             const float contentHeight = rows * rowPitch - gap;
             const float overflow = (std::max)(0.f, contentHeight - viewport.Height);
@@ -81,7 +81,7 @@ namespace clientmenu
                 const float y = top + (i / columns) * rowPitch - offset;
                 if (y + rowHeight <= viewport.Y + .001f || y >= viewport.GetBottom() - .001f)
                     continue;
-                items.push_back({control, RectF(x, y, control == BlurStrength ? inner : cellWidth, rowHeight), i + 1});
+                items.push_back({control, RectF(x, y, cellWidth, rowHeight), i + 1});
             }
         }
 

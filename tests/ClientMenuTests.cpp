@@ -38,9 +38,14 @@ void TestLayout()
         Check(compact.panel.Equals(zoom.panel) && compact.footer.Equals(zoom.footer),
             "short pages keep the full centered Zoom panel and footer");
         const Layout end(480, 320, nav, static_cast<float>(compact.maxScroll));
+        if (page != Page::Home)
+            for (const auto& item : compact.items)
+                if (item.control != Avatar)
+                    Check(item.rect.Width == zoom.items[1].rect.Width && item.rect.Height == zoom.rowHeight,
+                        "every setting uses the full Zoom row width and height");
         Check(std::abs(end.items[1].rect.X - end.panel.X -
-            (end.panel.GetBottom() - end.items.back().rect.GetBottom())) < .01f,
-            "The final settings row has the same bottom margin as the left edge");
+            (end.panel.GetBottom() - end.viewport.GetBottom())) < .01f,
+            "The settings viewport has the same bottom margin as the left edge");
         for (const auto& item : compact.items)
         {
             const auto rect = item.rect;

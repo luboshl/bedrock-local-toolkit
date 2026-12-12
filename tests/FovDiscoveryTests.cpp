@@ -253,6 +253,58 @@ namespace
         g_menuEditValue.clear();
     }
 
+    void TestMenuShortcutBeforeRefresh()
+    {
+        TemporaryToolkitConfig config;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        const auto previousConfig = g_zoomConfig;
+        for (const bool utf8 : {false, true})
+        {
+            const auto bytes = [&]
+            {
+                std::ifstream file(config.Path(), std::ios::binary);
+                return std::string(std::istreambuf_iterator<char>(file), {});
+            };
+            const std::string external = std::string(utf8 ? "\xEF\xBB\xBF" : "") +
+                "[Shortcuts]\r\nZoom=J\r\nClientMenu=K\r\n[Zoom]\r\nFirstPersonFov=19\r\n"
+                "[Compatibility]\r\nAllowUnsupportedGameVersion=true\r\n";
+            { std::ofstream file(config.Path(), std::ios::binary); file << external; }
+            ApplyLiveZoomConfig(ZoomConfig{});
+            g_menuEditing = true;
+            const auto revision = g_settingsRevision.load();
+            EditMenuValue(OpenKey, 'J');
+            ZoomConfig reloaded;
+            Check(g_menuEditing && IsMenuShortcut('K') && g_liveZoomKey.load() == 'T' &&
+                g_settingsRevision.load() == revision && bytes() == external &&
+                ReadZoomConfig(config.Path(), reloaded) && reloaded.menuKey == 'K' && reloaded.zoomKey == 'J',
+                "an unrefreshed Zoom conflict preserves the live keys and reloadable INI");
+            EditMenuValue(OpenKey, 'L');
+            Check(!g_menuEditing && IsMenuShortcut('L') && g_liveZoomKey.load() == 'J' &&
+                g_zoomConfig.firstPersonFov == 19 && !g_zoomConfig.allowUnsupportedGameVersion &&
+                ReadZoomConfig(config.Path(), reloaded) && reloaded.menuKey == 'L' && reloaded.zoomKey == 'J' &&
+                reloaded.allowUnsupportedGameVersion, "a valid rebind applies the complete saved configuration safely");
+
+            Check(toolkitini::SaveValue(config.Path(), L"Shortcuts", L"ClientMenu", L"U"), "external menu edit");
+            const auto before = bytes();
+            g_menuEditing = true;
+            EditMenuValue(ActivationKey, 'U');
+            Check(g_menuEditing && IsMenuShortcut('L') && g_liveZoomKey.load() == 'J' && bytes() == before &&
+                ReadZoomConfig(config.Path(), reloaded) && reloaded.menuKey == 'U' && reloaded.zoomKey == 'J',
+                "an unrefreshed menu conflict also blocks a Zoom rebind");
+            Check(!toolkitini::SaveValue(config.Path(), L"Shortcuts", L"ClientMenu", L"V",
+                [&](const std::wstring& candidate)
+                {
+                    return ReadZoomConfig(candidate, reloaded) && reloaded.menuKey == 'V' &&
+                        toolkitini::SaveValue(config.Path(), L"Shortcuts", L"Zoom", L"V");
+                }) && ReadZoomConfig(config.Path(), reloaded) && reloaded.menuKey == 'U' && reloaded.zoomKey == 'V',
+                "an external edit during validation wins over the staged rebind");
+        }
+        g_menuEditing = false;
+        g_menuFeedback.clear();
+        ApplyLiveZoomConfig(previousConfig);
+        g_toolkitConfigPath = previousPath;
+    }
+
     void TestMenuKeyboardInput()
     {
         TemporaryToolkitConfig config;
@@ -293,6 +345,7 @@ namespace
         ApplyMenuKey(VK_F10, false);
         Check(g_menuEditing && !g_menuFeedback.empty(), "conflicting F10 reports a conflict");
         g_zoomConfig.exitKey = VK_F11;
+        config.Set(L"Shortcuts", L"SafeDetach", L"F11");
         ApplyMenuKey(VK_F10, false);
         std::wstring saved;
         Check(!g_menuEditing && g_zoomConfig.zoomKey == VK_F10 &&
@@ -1432,8 +1485,52 @@ namespace
         ClearZoomWheelInput();
         QueueZoomWheel(WHEEL_DELTA);
         QueueZoomWheel(-WHEEL_DELTA);
-        Check(TakeZoomWheelInput().delta == -WHEEL_DELTA, "a reversal survives coalescing into one worker tick");
+        Check(TakeZoomWheelInput().steps == -1, "a reversal survives coalescing into one worker tick");
         g_zoomConfig = previous;
+    }
+
+    void TestZoomWheelPartialReversals()
+    {
+        for (const SHORT blocked : {SHORT{-1}, SHORT{1}})
+        {
+            const float stop = blocked > 0 ? kZoomMinimumFov : kZoomMaximumFov;
+            for (const bool split : {false, true})
+            for (const bool drain : {false, true})
+            {
+                ClearZoomWheelInput();
+                FovZoomState zoom;
+                zoom.displayedValue = stop;
+                QueueZoomWheel(blocked * 30);
+                if (split)
+                {
+                    QueueZoomWheel(-blocked * 90);
+                    Check(!TakeZoomWheelInput().steps, "a worker drain retains unfinished movement");
+                }
+                QueueZoomWheel(-blocked * (split ? 30 : WHEEL_DELTA));
+                const double completed = g_pendingZoomWheel.receivedAt;
+                if (drain) Check(TakeZoomWheelInput().Schedule(zoom), "complete notch moves away from stop");
+                QueueZoomWheel(blocked * 30);
+                const auto pending = TakeZoomWheelInput();
+                Check(drain ? !pending.steps : pending.steps == -blocked && pending.receivedAt == completed &&
+                    pending.Schedule(zoom), "opposite partial input cannot erase or delay a complete notch");
+                Check(zoom.transitionActive && (zoom.transitionTargetValue - stop) * blocked > 0 &&
+                    zoom.transitionStartedAt == completed, "both stops move on the first full reverse notch");
+                QueueZoomWheel(blocked * 90);
+                Check(TakeZoomWheelInput().steps == blocked, "the opposite partial completes on the next packet");
+            }
+
+            ClearZoomWheelInput();
+            FovZoomState zoom;
+            zoom.displayedValue = 40;
+            auto expected = zoom;
+            ScheduleZoomWheelTransition(expected, blocked, 0);
+            ScheduleZoomWheelTransition(zoom, blocked * 3, 0);
+            QueueZoomWheel(-blocked * WHEEL_DELTA);
+            QueueZoomWheel(blocked * WHEEL_DELTA);
+            Check(TakeZoomWheelInput().Schedule(zoom) && zoom.transitionTargetValue == expected.transitionTargetValue,
+                "a double reversal cancels stale travel before scheduling the last notch");
+        }
+        ClearZoomWheelInput();
     }
 
     void TestDeepZoomTransitionTiming()
@@ -1621,6 +1718,7 @@ int main()
         TestToolkitConfig();
         TestMenuIniEdit();
         TestMenuEditor();
+        TestMenuShortcutBeforeRefresh();
         TestMenuKeyboardInput();
         TestLiveZoomRebindWhileHeld();
         TestCameraRotationSmoothing();
@@ -1646,6 +1744,7 @@ int main()
         TestMenuFrameSubmissions();
         TestZoomWheelTransitionRetargeting();
         TestZoomWheelBursts();
+        TestZoomWheelPartialReversals();
         TestDeepZoomTransitionTiming();
         {
             // Exercise the game's message path without installing any desktop
@@ -1658,22 +1757,22 @@ int main()
                 message.wParam = MAKEWPARAM(7, static_cast<WORD>(-WHEEL_DELTA));
                 message.lParam = MAKELPARAM(100, 200);
                 Check(!FilterZoomWheelMessage(message, false, type) && message.message == type &&
-                    message.lParam == MAKELPARAM(100, 200) && g_pendingZoomWheel.delta == 0,
+                    message.lParam == MAKELPARAM(100, 200) && !g_pendingZoomWheel.steps && !g_zoomWheelRemainder,
                     "inactive Zoom/focus loss preserves wheel input");
                 Check(FilterZoomWheelMessage(message, true, type) && message.message == WM_NULL &&
-                    message.wParam == 0 && message.lParam == 0 && g_pendingZoomWheel.delta == -WHEEL_DELTA,
+                    message.wParam == 0 && message.lParam == 0 && g_pendingZoomWheel.steps == -1,
                     "mouse and pointer wheel messages forward signed delta and suppress gameplay message");
 
                 ClearZoomWheelInput();
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 30);
-                Check(FilterZoomWheelMessage(message, true, type) && g_pendingZoomWheel.delta == 30,
+                Check(FilterZoomWheelMessage(message, true, type) && g_zoomWheelRemainder == 30,
                     "high resolution wheel retains partial ticks");
                 RAWMOUSE raw{};
                 raw.usButtonFlags = RI_MOUSE_WHEEL;
                 raw.usButtonData = 30;
                 ConsumeRawZoomWheel(raw, type);
-                Check(g_pendingZoomWheel.delta == 30 && (raw.usButtonFlags & RI_MOUSE_WHEEL) == 0,
+                Check(g_zoomWheelRemainder == 30 && (raw.usButtonFlags & RI_MOUSE_WHEEL) == 0,
                     "the inactive raw representation is suppressed without adding a tick");
 
                 ClearZoomWheelInput();
@@ -1686,7 +1785,7 @@ int main()
                 ConsumeRawZoomWheel(raw, rawSource);
                 message.message = type;
                 message.wParam = MAKEWPARAM(0, WHEEL_DELTA);
-                Check(FilterZoomWheelMessage(message, true, rawSource) && g_pendingZoomWheel.delta == WHEEL_DELTA,
+                Check(FilterZoomWheelMessage(message, true, rawSource) && g_pendingZoomWheel.steps == 1,
                     "only Raw Input adds a tick in no-legacy mode");
 
                 registeredMouse.dwFlags = 0;
@@ -1694,21 +1793,21 @@ int main()
                 const UINT alternate = mouseInPointer ? WM_MOUSEWHEEL : WM_POINTERWHEEL;
                 message.message = alternate;
                 message.wParam = MAKEWPARAM(0, WHEEL_DELTA);
-                Check(FilterZoomWheelMessage(message, true, messageSource) && g_pendingZoomWheel.delta == WHEEL_DELTA,
+                Check(FilterZoomWheelMessage(message, true, messageSource) && g_pendingZoomWheel.steps == 1,
                     "the alternate window-message family does not add a tick");
                 message.message = type;
                 message.wParam = MAKEWPARAM(0, WHEEL_DELTA);
-                Check(FilterZoomWheelMessage(message, true, messageSource) && g_pendingZoomWheel.delta == 2 * WHEEL_DELTA,
+                Check(FilterZoomWheelMessage(message, true, messageSource) && g_pendingZoomWheel.steps == 2,
                     "a separate equal tick survives an immediate raw-to-message handoff");
 
                 ClearZoomWheelInput();
                 message.message = type;
                 message.wParam = MAKEWPARAM(7, 0);
-                Check(!FilterZoomWheelMessage(message, true, type) && message.message == type && g_pendingZoomWheel.delta == 0,
+                Check(!FilterZoomWheelMessage(message, true, type) && message.message == type && !g_pendingZoomWheel.steps && !g_zoomWheelRemainder,
                     "zero wheel delta is left untouched");
                 message.message = WM_MOUSEMOVE;
                 message.wParam = MAKEWPARAM(7, WHEEL_DELTA);
-                Check(!FilterZoomWheelMessage(message, true, type) && message.message == WM_MOUSEMOVE && g_pendingZoomWheel.delta == 0,
+                Check(!FilterZoomWheelMessage(message, true, type) && message.message == WM_MOUSEMOVE && !g_pendingZoomWheel.steps && !g_zoomWheelRemainder,
                     "cursor motion is never captured by wheel filter");
             }
         }

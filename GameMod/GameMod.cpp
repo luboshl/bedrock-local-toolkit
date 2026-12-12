@@ -515,10 +515,20 @@ namespace
     volatile LONG g_workerStarted = 0;
     struct ZoomWheelInput
     {
-        LONG delta = 0;
+        LONG steps = 0;
         double receivedAt = 0;
+        bool reversed = false;
+
+        bool Schedule(FovZoomState& zoom) const
+        {
+            // A completed reversal cancels all unpainted travel, even when
+            // another reversal returns to the original direction before drain.
+            if (reversed) zoom.transitionActive = false;
+            return ScheduleZoomWheelTransition(zoom, steps, receivedAt);
+        }
     };
     ZoomWheelInput g_pendingZoomWheel;
+    LONG g_zoomWheelRemainder = 0;
     std::mutex g_zoomWheelMutex;
 
     ZoomWheelInput TakeZoomWheelInput()
@@ -526,7 +536,14 @@ namespace
         std::lock_guard lock(g_zoomWheelMutex);
         return std::exchange(g_pendingZoomWheel, {});
     }
-    LONG g_zoomWheelRemainder = 0;
+
+    void ClearZoomWheelInput()
+    {
+        std::lock_guard lock(g_zoomWheelMutex);
+        g_pendingZoomWheel = {};
+        g_zoomWheelRemainder = 0;
+    }
+
     volatile LONG g_rawWheelEventLogged = 0;
     volatile LONG g_pointerWheelEventLogged = 0;
     volatile LONG g_messageWheelEventLogged = 0;
@@ -1710,8 +1727,7 @@ namespace
             std::fabs(verify[2] - values[2]) < kFovMatchTolerance)
         {
             g_zoomRestorePending = false;
-            TakeZoomWheelInput();
-            g_zoomWheelRemainder = 0;
+            ClearZoomWheelInput();
             StartZoomTransition(g_zoom, zoomFov, pressedAt);
             LogZoomStatus("zoom-started");
             SetOverlayMessage(L"Zooming; release Zoom key to restore", RGB(135, 255, 170));
@@ -1751,30 +1767,17 @@ namespace
         }
     }
 
-    void ClearZoomWheelInput()
-    {
-        std::lock_guard lock(g_zoomWheelMutex);
-        g_pendingZoomWheel = {};
-        g_zoomWheelRemainder = 0;
-    }
-
     void ApplyZoomWheel(HWND gameWindow, bool f6Down)
     {
-        const auto pending = TakeZoomWheelInput();
         if (!g_zoom.active || g_zoom.restoring || g_zoomRestorePending || !f6Down ||
             !ModuleShortcutsAllowed(gameWindow) || ShortcutNeedsRelease(g_zoomConfig.zoomKey))
         {
-            g_zoomWheelRemainder = 0;
+            ClearZoomWheelInput();
             return;
         }
 
-        // A partial notch into a stop must never absorb the first reverse notch.
-        if ((pending.delta > 0 && g_zoomWheelRemainder < 0) || (pending.delta < 0 && g_zoomWheelRemainder > 0))
-            g_zoomWheelRemainder = 0;
-        const LONG accumulated = g_zoomWheelRemainder + pending.delta;
-        const LONG steps = accumulated / WHEEL_DELTA;
-        g_zoomWheelRemainder = accumulated - steps * WHEEL_DELTA;
-        if (steps == 0) return;
+        const auto pending = TakeZoomWheelInput();
+        if (!pending.steps) return;
 
         fov::Target current;
         float values[5]{};
@@ -1803,7 +1806,7 @@ namespace
             return;
         }
 
-        if (!ScheduleZoomWheelTransition(g_zoom, steps, pending.receivedAt)) return;
+        if (!pending.Schedule(g_zoom)) return;
         float verify[5]{};
         if (!ReadVerifiedTarget(g_zoom.target.options, current, verify) ||
             !fov::SameTarget(current, g_zoom.target) ||
@@ -1946,11 +1949,22 @@ namespace
     void QueueZoomWheel(SHORT delta)
     {
         std::lock_guard lock(g_zoomWheelMutex);
-        const bool wake = g_pendingZoomWheel.delta == 0;
-        if ((delta > 0 && g_pendingZoomWheel.delta < 0) || (delta < 0 && g_pendingZoomWheel.delta > 0))
-            g_pendingZoomWheel.delta = 0;
-        g_pendingZoomWheel.delta += delta;
-        // A partial notch starts the clock when the completing input arrives.
+        // Discard only unfinished travel on reversal. Complete notches keep
+        // their order and completion time, even across worker drains.
+        if ((delta > 0 && g_zoomWheelRemainder < 0) || (delta < 0 && g_zoomWheelRemainder > 0))
+            g_zoomWheelRemainder = 0;
+        const LONG accumulated = g_zoomWheelRemainder + delta;
+        g_zoomWheelRemainder = accumulated % WHEEL_DELTA;
+        const LONG steps = accumulated / WHEEL_DELTA;
+        if (!steps) return;
+        const bool wake = !g_pendingZoomWheel.steps;
+        if (!wake && (steps < 0) != (g_pendingZoomWheel.steps < 0))
+        {
+            g_pendingZoomWheel.reversed = true;
+            g_pendingZoomWheel.steps = 0;
+        }
+        g_pendingZoomWheel.steps = static_cast<LONG>(std::clamp<long long>(
+            static_cast<long long>(g_pendingZoomWheel.steps) + steps, LONG_MIN, LONG_MAX));
         g_pendingZoomWheel.receivedAt = ZoomTimeMs();
         if (wake) WakeZoomWorker();
     }
@@ -3671,10 +3685,17 @@ namespace
                 g_menuFeedback = L"Choose a supported, unused shortcut.";
                 return;
             }
-            if (!toolkitini::SaveValue(g_toolkitConfigPath, L"Shortcuts",
-                row == OpenKey ? L"ClientMenu" : L"Zoom", name.c_str()))
+            bool valid = true;
+            const auto validate = [&](const std::wstring& candidate)
             {
-                g_menuFeedback = L"Could not save the shortcut.";
+                valid = ReadZoomConfig(candidate, nextConfig) &&
+                    (row == OpenKey ? nextConfig.menuKey : nextConfig.zoomKey) == key;
+                return valid;
+            };
+            if (!toolkitini::SaveValue(g_toolkitConfigPath, L"Shortcuts",
+                row == OpenKey ? L"ClientMenu" : L"Zoom", name.c_str(), validate))
+            {
+                g_menuFeedback = valid ? L"Could not save the shortcut." : L"Check the settings and shortcut conflicts.";
                 return;
             }
             ++g_settingsRevision;

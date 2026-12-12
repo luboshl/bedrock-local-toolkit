@@ -225,7 +225,9 @@ namespace
         if (elapsedMs <= 0) return zoom.transitionStartValue;
 
         const double progress = elapsedMs / zoom.transitionDurationMs;
-        const double eased = progress * (2.0 - progress);
+        // Cubic Hermite in log projection. Start promptly, then brake to zero
+        // velocity at the exact deadline without extending the tail.
+        const double eased = progress * (1.6 + progress * (-.2 - .4 * progress));
         const double projection = zoom.transitionStartProjection +
             (zoom.transitionTargetProjection - zoom.transitionStartProjection) * eased;
         return static_cast<float>(std::atan(std::exp(projection)) / kFovHalfAngleRadians);

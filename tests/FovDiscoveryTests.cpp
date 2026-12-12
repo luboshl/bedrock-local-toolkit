@@ -879,13 +879,30 @@ namespace
         Check(zoom.transitionDurationMs == 75 && InterpolateZoomFov(zoom, 0) == 70.0f &&
             InterpolateZoomFov(zoom, 75) == 25.0f, "regular Zoom takes the configured time");
 
-        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.4375}, {0.5, 0.75}, {0.75, 0.9375}})
+        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.38125}, {0.5, 0.70}, {0.75, 0.91875}})
         {
             const double start = LogFovProjection(70.0f);
             const double target = LogFovProjection(25.0f);
             const double sample = LogFovProjection(InterpolateZoomFov(zoom, timeFraction * 75.0));
             Check(std::abs((sample - start) / (target - start) - eased) < 0.000001,
                 "magnification starts changing immediately and eases into the target");
+        }
+
+        for (auto [from, to] : {std::pair{140.f, .5f}, {.5f, 70.f}, {13.f, 100.f}, {78.f, 54.f}})
+        {
+            FovZoomState sample;
+            sample.displayedValue = from;
+            StartZoomTransition(sample, to, 0, to > from ? ZoomTransition::Restore : ZoomTransition::ZoomIn);
+            double previous = LogFovProjection(from);
+            double speed = 100;
+            for (int i = 1; i <= 20; ++i)
+            {
+                const double position = LogFovProjection(InterpolateZoomFov(sample, sample.transitionDurationMs * i / 20));
+                Check((position - previous) * (to - from) > 0 && std::abs(position - previous) < speed,
+                    "Zoom approaches each endpoint monotonically with decreasing projection speed");
+                speed = std::abs(position - previous);
+                previous = position;
+            }
         }
 
         const float quarter = InterpolateZoomFov(zoom, 18.75);
@@ -1459,7 +1476,7 @@ namespace
             "sub-millisecond samples advance instead of sharing a coarse clock tick");
         AdvanceZoomTransition(1090.0);
         Check(std::abs(LogFovProjection(fixture.Value()) -
-            (0.25 * LogFovProjection(70.0f) + 0.75 * LogFovProjection(15.0f))) < 0.000001,
+            (0.30 * LogFovProjection(70.0f) + 0.70 * LogFovProjection(15.0f))) < 0.000001,
             "delayed worker updates preserve elapsed-time easing");
         AdvanceZoomTransition(1180.0);
         Check(fixture.Value() == 15.0f && !g_zoom.transitionActive,

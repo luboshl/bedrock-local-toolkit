@@ -167,7 +167,6 @@ namespace
         bool active = false;
         float originalMinimumValue = 30.0f;
         float originalMaximumValue = fov::kNativeMaximumFov;
-        float currentZoomValue = kDefaultFirstPersonZoomFov;
         float displayedValue = 0.0f;
         float transitionStartValue = 0.0f;
         float transitionTargetValue = 0.0f;
@@ -261,10 +260,13 @@ namespace
         if (steps == 0) return false;
         const float direction = steps < 0 ? 1.f : -1.f;
         const float limit = steps < 0 ? kZoomMaximumFov : kZoomMinimumFov;
-        // Continue a same-direction burst from its committed target. A reversal
-        // starts from the visible FOV so it can move immediately the other way.
-        float nextValue = (zoom.currentZoomValue - zoom.displayedValue) * direction < 0
-            ? zoom.displayedValue : zoom.currentZoomValue;
+        const auto mode = steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::WheelIn;
+        // Only unfinished notches in the same burst carry forward. A preset,
+        // expired transition or reversal must never contribute hidden travel.
+        const bool continuing = zoom.transitionActive && zoom.transition == mode &&
+            startedAt - zoom.transitionStartedAt < zoom.transitionDurationMs &&
+            (zoom.transitionTargetValue - zoom.displayedValue) * direction > 0;
+        float nextValue = continuing ? zoom.transitionTargetValue : zoom.displayedValue;
         const double projectionStep = LogFovProjection(25.f) - LogFovProjection(25.f - kZoomWheelStep);
         for (LONG remaining = steps; remaining != 0 && nextValue != limit; remaining += steps < 0 ? 1 : -1)
         {
@@ -274,11 +276,16 @@ namespace
             nextValue = steps < 0 ? (std::min)({limit, projected, angular})
                 : (std::max)({limit, projected, angular});
         }
-        if (nextValue == zoom.currentZoomValue && (!zoom.transitionActive ||
-            (zoom.currentZoomValue - zoom.displayedValue) * direction >= 0)) return false;
-
-        zoom.currentZoomValue = nextValue;
-        StartZoomTransition(zoom, nextValue, startedAt, steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::WheelIn);
+        if (nextValue == zoom.displayedValue)
+        {
+            // A reversal can arrive before the first write away from a limit.
+            // Cancel that pending movement without starting a no-op animation.
+            zoom.transitionTargetValue = zoom.displayedValue;
+            zoom.transitionActive = false;
+            return false;
+        }
+        if (continuing && nextValue == zoom.transitionTargetValue) return false;
+        StartZoomTransition(zoom, nextValue, startedAt, mode);
         return true;
     }
 
@@ -1657,7 +1664,6 @@ namespace
             if (g_zoom.restoring && fov::SameTarget(target, g_zoom.target) &&
                 ZoomBoundsActive(values) && SameFloatBits(values[2], g_zoom.displayedValue))
             {
-                g_zoom.currentZoomValue = zoomFov;
                 StartZoomTransition(g_zoom, zoomFov, pressedAt);
                 LogZoomStatus("zoom-restarted-during-restore");
                 FinishReleasedZoomPress(releasedAfterMs);
@@ -1682,7 +1688,6 @@ namespace
         g_zoom.originalMinimumValue = values[0];
         g_zoom.originalMaximumValue = values[1];
         g_zoom.originalValue = values[2];
-        g_zoom.currentZoomValue = zoomFov;
         g_zoom.displayedValue = values[2];
         g_zoom.transitionActive = true;
         g_zoom.restoring = false;
@@ -1753,6 +1758,14 @@ namespace
         g_zoomWheelRemainder = 0;
     }
 
+    LONG AccumulateWheelDelta(LONG pending, LONG delta)
+    {
+        // A reversal supersedes unconsumed motion, including fractional input
+        // into a limit. Never charge it against the first notch away.
+        if ((pending < 0 && delta > 0) || (pending > 0 && delta < 0)) pending = 0;
+        return pending + delta;
+    }
+
     void ApplyZoomWheel(HWND gameWindow, bool f6Down)
     {
         const auto pending = TakeZoomWheelInput();
@@ -1763,7 +1776,8 @@ namespace
             return;
         }
 
-        const LONG accumulated = g_zoomWheelRemainder + pending.delta;
+        if (!pending.delta) return;
+        const LONG accumulated = AccumulateWheelDelta(g_zoomWheelRemainder, pending.delta);
         const LONG steps = accumulated / WHEEL_DELTA;
         g_zoomWheelRemainder = accumulated - steps * WHEEL_DELTA;
         if (steps == 0) return;
@@ -1773,7 +1787,7 @@ namespace
         if (!ReadVerifiedTarget(g_zoom.target.options, current, values) ||
             !fov::SameTarget(current, g_zoom.target) ||
             !ZoomBoundsActive(values) ||
-            std::fabs(values[2] - g_zoom.displayedValue) >= kFovMatchTolerance)
+            !SameFloatBits(values[2], g_zoom.displayedValue))
         {
             const FovRestoreResult restore = RestoreZoom();
             SetOverlayMessage(restore == FovRestoreResult::Failed ?
@@ -1785,7 +1799,7 @@ namespace
 
         float liveValues[5]{};
         if (!ReadFovPattern(g_zoom.target.pattern, liveValues) ||
-            std::fabs(liveValues[2] - g_zoom.displayedValue) >= kFovMatchTolerance)
+            !SameFloatBits(liveValues[2], g_zoom.displayedValue))
         {
             const FovRestoreResult restore = RestoreZoom();
             SetOverlayMessage(restore == FovRestoreResult::Failed ?
@@ -1800,7 +1814,7 @@ namespace
         if (!ReadVerifiedTarget(g_zoom.target.options, current, verify) ||
             !fov::SameTarget(current, g_zoom.target) ||
             !ZoomBoundsActive(verify) ||
-            std::fabs(verify[2] - g_zoom.displayedValue) >= kFovMatchTolerance)
+            !SameFloatBits(verify[2], g_zoom.displayedValue))
         {
             g_zoomRestorePending = true;
             SetOverlayMessage(L"Zoom update check failed; restore pending", RGB(255, 120, 120));
@@ -1939,7 +1953,7 @@ namespace
     {
         std::lock_guard lock(g_zoomWheelMutex);
         const bool wake = g_pendingZoomWheel.delta == 0;
-        g_pendingZoomWheel.delta += delta;
+        g_pendingZoomWheel.delta = AccumulateWheelDelta(g_pendingZoomWheel.delta, delta);
         // A partial notch starts the clock when the completing input arrives.
         g_pendingZoomWheel.receivedAt = ZoomTimeMs();
         if (wake) WakeZoomWorker();
@@ -3185,8 +3199,6 @@ namespace
 
         if (complete)
         {
-            g_zoom.displayedValue = g_zoom.transitionTargetValue;
-            if (!g_zoom.restoring) g_zoom.currentZoomValue = g_zoom.transitionTargetValue;
             g_zoom.transitionActive = false;
             if (g_zoom.restoring)
             {
@@ -3537,7 +3549,6 @@ namespace
         }
         else if (retarget)
         {
-            g_zoom.currentZoomValue = target;
             StartZoomTransition(g_zoom, target, ZoomTimeMs());
         }
     }

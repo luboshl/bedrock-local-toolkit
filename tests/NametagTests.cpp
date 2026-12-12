@@ -197,6 +197,17 @@ int main()
             CheckRegisters(name, stub, player.Address(), player.Address(0x400));
             InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
             Check(name.selected == 0, "a stable filtered result does not trigger a rebuild every frame");
+            name.hasFilteredName = 1;
+            InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
+            Check(name.selected == 1 && (name.flags & 0x40) && state->active == 0,
+                "a native filtered name retains its comparison path");
+            name.hasFilteredName = 0;
+            InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
+            Check(name.selected == 2 && !(name.flags & 0x40) && state->active == 0,
+                "removing the filtered variant retries the same primary and cached names");
+            CheckRegisters(name, stub, player.Address(), player.Address(0x400));
+            InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
+            Check(name.selected == 0, "the repeated result is again stable");
             player.memory[0x401] = 'G';
             InvokeNameRefreshBridge(stub, player.Address(), player.Address(0x400), &name);
             Check(name.selected == 2, "another live rank change refreshes immediately");

@@ -36,10 +36,17 @@ void TestLayout()
     {
         nav.Show(page);
         Layout compact(480, 320, nav);
-        const Layout end(480, 320, nav, static_cast<float>(compact.maxScroll));
-        Check(std::abs(end.items[1].rect.X - end.panel.X -
-            (end.panel.GetBottom() - end.viewport.GetBottom())) < .01f,
-            "The viewport has the same bottom margin as the left edge");
+        for (const auto& dimensions : {std::pair<int, int>{480, 320}, {1928, 1104}, {3840, 2400}})
+        {
+            const Layout start(dimensions.first, dimensions.second, nav);
+            const Layout end(dimensions.first, dimensions.second, nav, static_cast<float>(start.maxScroll));
+            const auto& lastBox = end.items.back().rect;
+            const float left = end.items[1].rect.X - end.panel.X;
+            Check(end.items.back().control == Controls(page).back() &&
+                std::abs(left - (end.panel.GetRight() - lastBox.GetRight())) < .01f &&
+                std::abs(left - (end.panel.GetBottom() - lastBox.GetBottom())) < .01f,
+                "The last visible box has equal left, right and bottom panel margins");
+        }
         for (const auto& item : compact.items)
         {
             const auto rect = item.rect;

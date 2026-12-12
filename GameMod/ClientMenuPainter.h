@@ -57,8 +57,8 @@ namespace clientmenu
             columns = nav.page == Page::Home ? 3 : 1;
             const int rows = (count + columns - 1) / columns;
             viewport = RectF(left, top, inner, footer.Y - top);
-            // All settings pages share the Zoom viewport and row pitch. Fill
-            // it with whole rows at rest, leaving unused slots on short pages.
+            // All settings pages share the Zoom viewport and row pitch.
+            // Leave unused slots above short lists to retain the bottom inset.
             const float preferredHeight = (std::max)(24.f, fontSize * 2.f);
             const int slots = nav.page == Page::Home ? rows :
                 std::clamp(int((viewport.Height + gap) / (preferredHeight + gap)), 1,
@@ -78,11 +78,12 @@ namespace clientmenu
                 scrollThumb = RectF(viewport.GetRight() + (inset - thumbWidth) / 2, thumbTop, thumbWidth, thumbHeight);
             }
             const float cellWidth = (inner - gap * (columns - 1)) / columns;
+            const float firstRowY = top + (std::max)(0, slots - rows) * rowPitch - offset;
             for (int i = 0; i < count; ++i)
             {
                 const auto control = controls[i + 1];
                 const float x = left + (i % columns) * (cellWidth + gap);
-                const float y = top + ((i / columns) * rowPitch - offset);
+                const float y = firstRowY + (i / columns) * rowPitch;
                 if (y + rowHeight <= viewport.Y + .001f || y >= viewport.GetBottom() - .001f)
                     continue;
                 items.push_back({control, RectF(x, y, cellWidth, rowHeight), i + 1});

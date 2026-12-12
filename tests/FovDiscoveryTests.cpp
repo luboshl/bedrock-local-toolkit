@@ -229,6 +229,38 @@ namespace
         g_menuEditValue.clear();
     }
 
+    void TestMenuShortcutRecovery()
+    {
+        MSG key{};
+        key.message = WM_KEYDOWN;
+        key.wParam = 'K';
+        key.time = 123;
+        KBDLLHOOKSTRUCT press{};
+        press.vkCode = 'K';
+        press.time = key.time;
+        Check(!CaptureMenuKey(press, true, false) && !MissedMenuPress(key, false),
+            "a rejected press cannot be replayed via the game window");
+        ReconcileMenuShortcut('K', true);
+        Check(g_menuKeysDown['K'], "a held key stays latched across a focus or screen change");
+        ReconcileMenuShortcut('K', false);
+        Check(!g_menuKeysDown['K'], "async release repairs a missing key-up outside gameplay");
+        g_menuKeysDown['K'] = g_menuKeysCaptured['K'] = true;
+        ReconcileMenuShortcut('K', false);
+        Check(g_menuKeysDown['K'] && CaptureMenuKey(press, false, true),
+            "suppressed presses wait for release even when absent from async state");
+        ++key.time;
+        Check(MissedMenuPress(key, false), "a missed opening press can be recovered from the window");
+        for (auto flag : {1 << 29, 1 << 30})
+        {
+            key.lParam = flag;
+            Check(!MissedMenuPress(key, false), "Alt and held-key repeats never open the menu");
+        }
+        key.lParam = 0;
+        key.wParam = VK_ESCAPE;
+        Check(!MissedMenuPress(key, false) && MissedMenuPress(key, true), "window fallback can close an open menu");
+        Check(QueueMenuKey('K') && TakeMenuKey() == 'K' && !TakeMenuKey(), "menu edges are consumed once");
+    }
+
     void TestMenuKeyboardInput()
     {
         TemporaryToolkitConfig config;
@@ -1596,6 +1628,7 @@ int main()
         TestToolkitConfig();
         TestMenuIniEdit();
         TestMenuEditor();
+        TestMenuShortcutRecovery();
         TestMenuKeyboardInput();
         TestLiveZoomRebindWhileHeld();
         TestCameraRotationSmoothing();

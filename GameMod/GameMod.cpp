@@ -508,12 +508,32 @@ namespace
     bool MenuHostReady()
     {
         const auto frame = menupresent::lastFrame.load();
-        return g_menuPainter.Ready() && g_menuInputReady.load() && frame &&
+        return g_menuInputReady.load() && frame &&
             GetTickCount64() - frame < 1000;
     }
     bool g_menuEditing = false;
     std::wstring g_menuEditValue;
+    std::mutex g_menuKeyMutex;
     std::deque<int> g_menuKeysPending;
+    std::array<std::atomic<ULONGLONG>, 256> g_menuObservedDown{};
+
+    bool QueueMenuKey(int key)
+    {
+        std::lock_guard lock(g_menuKeyMutex);
+        if (g_menuKeysPending.size() >= 64) return false;
+        g_menuKeysPending.push_back(key);
+        return true;
+    }
+
+    std::optional<int> TakeMenuKey()
+    {
+        std::lock_guard lock(g_menuKeyMutex);
+        if (g_menuKeysPending.empty()) return std::nullopt;
+        const int key = g_menuKeysPending.front();
+        g_menuKeysPending.pop_front();
+        return key;
+    }
+
     std::array<bool, 256> g_menuKeysDown{};
     std::array<bool, 256> g_menuKeysCaptured{};
     std::wstring g_menuFeedback;
@@ -3009,12 +3029,48 @@ namespace
         message.lParam = 0;
     }
 
+    bool IsMenuShortcut(DWORD key)
+    {
+        return key == 'K';
+    }
+
+    bool MissedMenuPress(const MSG& message, bool open)
+    {
+        if ((message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN) ||
+            message.wParam >= g_menuObservedDown.size() ||
+            (message.lParam & ((1LL << 30) | (1LL << 29)))) return false; // Repeat or Alt.
+        const auto key = static_cast<DWORD>(message.wParam);
+        if ((!open && !IsMenuShortcut(key)) || key == VK_MENU || key == VK_LWIN || key == VK_RWIN)
+            return false;
+        // The hook and window message share the OS event timestamp. Never
+        // replay a press deliberately passed through on a blocked screen.
+        const auto observed = g_menuObservedDown[key].load();
+        return !observed || static_cast<LONG>(message.time - static_cast<DWORD>(observed)) > 0;
+    }
+
+    bool FilterMenuKeyMessage(MSG& message)
+    {
+        const bool open = g_menuOpen.load();
+        if (!MissedMenuPress(message, open) || message.hwnd != menupresent::window.load() ||
+            GetForegroundWindow() != message.hwnd || !IsGameActive(message.hwnd) ||
+            (open ? !menupresent::drawing.load() : !MenuHostReady()) || !screens::AllowsShortcuts())
+            return false;
+        if (!QueueMenuKey(static_cast<int>(message.wParam))) return false;
+        message.message = WM_NULL;
+        message.wParam = 0;
+        message.lParam = 0;
+        WakeZoomWorker();
+        LogZoomStatus("client-menu-window-key");
+        return true;
+    }
+
     LRESULT CALLBACK GameInputMessageHookProc(int code, WPARAM removeFlag, LPARAM data)
     {
         if (code >= 0 && removeFlag == PM_REMOVE && data != 0)
         {
             if (menupresent::drawing.load() || g_menuPointer.Active()) g_menuPointer.OnMessage();
             auto* message = reinterpret_cast<MSG*>(data);
+            if (FilterMenuKeyMessage(*message)) return 0;
             if (((message->message >= WM_MOUSEFIRST && message->message <= WM_MOUSELAST) ||
                 message->message == WM_POINTERWHEEL || message->message == WM_POINTERHWHEEL) &&
                 message->hwnd == menupresent::window.load() && MenuCapturesInput())
@@ -3079,19 +3135,26 @@ namespace
         return CallNextHookEx(nullptr, code, removeFlag, data);
     }
 
-    bool IsMenuShortcut(DWORD key)
+    void ReconcileMenuShortcut(int key, bool held)
     {
-        return key == 'K';
+        // Suppressed downs need not appear in async state. For passed-through
+        // presses it repairs a missed up and latches keys held across focus changes.
+        if (!g_menuKeysCaptured[key]) g_menuKeysDown[key] = held;
     }
 
     bool CaptureMenuKey(const KBDLLHOOKSTRUCT& key, bool down, bool up)
     {
         const DWORD vk = key.vkCode;
         if (vk >= g_menuKeysDown.size() || (!down && !up)) return false;
+        if (down && (IsMenuShortcut(vk) || g_menuOpen.load())) g_menuObservedDown[vk].store((1ULL << 32) | key.time);
         bool& captured = g_menuKeysCaptured[vk];
         const bool alreadyDown = std::exchange(g_menuKeysDown[vk], down);
         if (up) return std::exchange(captured, false);
-        if (alreadyDown) return captured;
+        if (alreadyDown)
+        {
+            if (captured && (!IsGameActive(g_trackedGameWindow) || !screens::AllowsShortcuts())) captured = false;
+            return captured;
+        }
         // Leave Windows focus switching and system shortcuts available.
         if ((key.flags & LLKHF_ALTDOWN) || vk == VK_LMENU || vk == VK_RMENU ||
             vk == VK_LWIN || vk == VK_RWIN || (vk == VK_TAB &&
@@ -3101,7 +3164,8 @@ namespace
         if (!open && (!IsMenuShortcut(vk) || !MenuHostReady())) return false;
         const HWND game = g_trackedGameWindow;
         if (!IsGameActive(game) || !screens::AllowsShortcuts()) return false;
-        if (g_menuKeysPending.size() < 64) g_menuKeysPending.push_back(static_cast<int>(vk));
+        if (!QueueMenuKey(static_cast<int>(vk))) return false;
+        WakeZoomWorker();
         captured = true;
         return true;
     }
@@ -3734,7 +3798,10 @@ namespace
 
     void DropPendingMenuInput()
     {
-        g_menuKeysPending.clear();
+        {
+            std::lock_guard lock(g_menuKeyMutex);
+            g_menuKeysPending.clear();
+        }
         std::optional<int> releaseX;
         {
             std::lock_guard lock(g_menuMouseMutex);
@@ -4181,6 +4248,7 @@ namespace
                 detachWasDown = detachDown;
             }
             const bool gameplay = foreground && screens::AllowsShortcuts();
+            ReconcileMenuShortcut('K', (GetAsyncKeyState('K') & 0x8000) != 0);
             if (stopWhenRestored || !gameWindow)
             {
                 CloseMenu();
@@ -4204,12 +4272,8 @@ namespace
                 CloseMenu();
                 DropPendingMenuInput();
             }
-            else while (!g_menuKeysPending.empty())
-            {
-                const int key = g_menuKeysPending.front();
-                g_menuKeysPending.pop_front();
-                ApplyMenuKey(key, fpsFrameSourceReady);
-            }
+            else while (const auto key = TakeMenuKey())
+                ApplyMenuKey(*key, fpsFrameSourceReady);
             if (g_menuOpen.load() && !g_menuSuspended)
             {
                 if (!menuOpenedAt) menuOpenedAt = loopTime;
@@ -4507,7 +4571,7 @@ namespace
                 }
                 lastGameInputHookScanAt = loopTime;
             }
-            g_menuInputReady.store(menuReady && g_nativeMouseHookStates[0].replacementVerified &&
+            g_menuInputReady.store(menuReady && g_menuPainter.Ready() && g_nativeMouseHookStates[0].replacementVerified &&
                 g_nativeMouseHookStates[1].replacementVerified && g_gameInputV2KeyStateTarget != nullptr &&
                 g_zoomKeyboardHook != nullptr && !g_gameInputHooks.empty() &&
                 g_gameInputHooks.front().threadId == GetWindowThreadProcessId(gameWindow, nullptr));

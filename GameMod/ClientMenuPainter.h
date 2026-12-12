@@ -40,7 +40,7 @@ namespace clientmenu
             panel = RectF((width - w) / 2, (height - h) / 2, w, h);
             const float gap = (std::min)(w / 65, h / 40);
             const float diameter = (std::min)(h / 4, w / 5);
-            items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + gap, diameter, diameter), 0});
+            items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + gap * (nav.page == Page::Home ? 1.5f : 1.f), diameter, diameter), 0});
             fontSize = (std::max)(9.f, (std::min)(w / 40, h / 24));
             const float inset = (std::max)(gap * 2, fontSize * 1.1f);
             const float left = panel.X + inset;
@@ -54,31 +54,20 @@ namespace clientmenu
             footer = RectF(left, panel.GetBottom() - inset, inner, inset);
             const auto& controls = Controls(nav.page);
             const int count = static_cast<int>(controls.size()) - 1;
-            columns = nav.page == Page::Home ? 3 : nav.page == Page::General ? 2 : 1;
+            columns = nav.page == Page::Home ? 3 : 1;
             const int rows = (count + columns - 1) / columns;
             viewport = RectF(left, top, inner, footer.Y - top);
-            const float fitHeight = (viewport.Height - gap * (rows - 1)) / rows;
-            const float preferredHeight = (std::min)((std::max)(24.f, fontSize * 2.f), viewport.Height);
-            rowHeight = nav.page == Page::Home ? fitHeight : (std::max)(preferredHeight, fitHeight);
-            rowPitch = rowHeight + gap;
-            if (nav.page != Page::Home && fitHeight > preferredHeight)
-            {
-                rowHeight = (std::min)(fitHeight, (std::max)(preferredHeight, h / 8));
-                rowPitch = rowHeight + gap;
-                const float unused = (fitHeight - rowHeight) * rows;
-                const float shift = unused / 2;
-                panel.Y += shift;
-                panel.Height -= unused;
-                items.front().rect.Y += shift;
-                title.Y += shift;
-                top += shift;
-                viewport.Y = top;
-                viewport.Height -= unused;
-                footer.Y -= shift;
-            }
+            // All settings pages share the Zoom viewport and row pitch. Fill
+            // it with whole rows at rest, leaving unused slots on short pages.
+            const float preferredHeight = (std::max)(24.f, fontSize * 2.f);
+            const int slots = nav.page == Page::Home ? rows :
+                std::clamp(int((viewport.Height + gap) / (preferredHeight + gap)), 1,
+                    static_cast<int>(Controls(Page::Zoom).size()) - 1);
+            rowPitch = (viewport.Height + gap) / slots;
+            rowHeight = rowPitch - gap;
+            maxScroll = (std::max)(0, rows - slots) * WHEEL_DELTA;
             const float contentHeight = rows * rowPitch - gap;
-            const float overflow = (std::max)(0.f, contentHeight - viewport.Height);
-            maxScroll = int(std::ceil(overflow / rowPitch * WHEEL_DELTA - .001f));
+            const float overflow = (std::max)(0, rows - slots) * rowPitch;
             scroll = std::clamp(requestedScroll, 0.f, static_cast<float>(maxScroll));
             const float offset = (std::min)(overflow, scroll * rowPitch / WHEEL_DELTA);
             if (maxScroll > 0)
@@ -93,10 +82,10 @@ namespace clientmenu
             {
                 const auto control = controls[i + 1];
                 const float x = left + (i % columns) * (cellWidth + gap);
-                const float y = top + (i / columns) * rowPitch - offset;
+                const float y = top + ((i / columns) * rowPitch - offset);
                 if (y + rowHeight <= viewport.Y + .001f || y >= viewport.GetBottom() - .001f)
                     continue;
-                items.push_back({control, RectF(x, y, control == BlurStrength ? inner : cellWidth, rowHeight), i + 1});
+                items.push_back({control, RectF(x, y, cellWidth, rowHeight), i + 1});
             }
         }
 
@@ -105,7 +94,7 @@ namespace clientmenu
             if (index == 0) return static_cast<int>(std::lround(scroll));
             const int row = (index - 1) / columns;
             const float hidden = row * rowPitch + rowHeight - viewport.Height;
-            const int bottom = std::clamp(int(std::ceil(hidden / rowPitch * WHEEL_DELTA)), 0, maxScroll);
+            const int bottom = std::clamp(int(std::lround(hidden / rowPitch * WHEEL_DELTA)), 0, maxScroll);
             const int top = (std::min)(row * WHEEL_DELTA, maxScroll);
             return std::clamp(static_cast<int>(std::lround(scroll)), bottom, top);
         }
@@ -137,7 +126,7 @@ namespace clientmenu
                 const auto& rect = items[i].rect;
                 if (items[i].control != Avatar && !viewport.Contains(x, y)) continue;
                 if (!rect.Contains(x, y)) continue;
-                if (items[i].control == OpenKey || items[i].control == CloseKeys) return -1;
+                if (items[i].control == CloseKeys) return -1;
                 if (items[i].control == Avatar)
                 {
                     const float dx = (x - rect.X) / rect.Width - .5f;
@@ -277,7 +266,7 @@ namespace clientmenu
                 }
                 if (view.pressed == item.control)
                     rect.Inflate(-rect.Width * .012f, -rect.Height * .025f);
-                box(rect, radius * .55f, Color(207,0,0,0));
+                box(rect, radius * .55f, Color(194,0,0,0));
                 if (item.control == BlurStrength)
                 {
                     auto label = rect;
@@ -310,7 +299,7 @@ namespace clientmenu
                     centered.SetFormatFlags(StringFormatFlagsNoWrap);
                     const RectF area(0, 0, rect.Width * 4, rect.Height * 3);
                     const wchar_t* caption = item.control == MenuBright ? L"Full\nBright" : Label(item.control);
-                    title.AddString(caption, -1, headingFont, FontStyleRegular, layout.fontSize * 1.8f,
+                    title.AddString(caption, -1, headingFont, FontStyleRegular, layout.fontSize * 3.6f,
                         area, &centered);
                     RectF ink, detailInk{};
                     title.GetBounds(&ink);
@@ -323,14 +312,17 @@ namespace clientmenu
                         gap = layout.fontSize * .35f;
                     }
                     const float block = ink.Height + gap + detailInk.Height;
+                    // Fit long captions across the tile before reducing their
+                    // height. Limit condensation on unusually narrow windows.
                     const float scale = (std::min)({1.f, rect.Height * .9f / (std::max)(1.f, block),
-                        rect.Width / (std::max)({1.f, ink.Width, detailInk.Width})});
+                        rect.Width / (std::max)({1.f, ink.Width * .62f, detailInk.Width})});
                     const float top = rect.Y + (rect.Height - block * scale) / 2;
                     SolidBrush brush(view.enabled[item.control] ? cyan : white);
                     auto line = [&](GraphicsPath& path, RectF bounds, float y)
                     {
-                        Matrix position(scale, 0, 0, scale,
-                            rect.X + (rect.Width - bounds.Width * scale) / 2 - bounds.X * scale,
+                        const float widthScale = (std::min)(scale, rect.Width / (std::max)(1.f, bounds.Width));
+                        Matrix position(widthScale, 0, 0, scale,
+                            rect.X + (rect.Width - bounds.Width * widthScale) / 2 - bounds.X * widthScale,
                             y - bounds.Y * scale);
                         path.Transform(&position);
                         graphics.FillPath(&brush, &path);
@@ -399,7 +391,7 @@ namespace clientmenu
             constexpr ARGB panelAlpha = 32; // Pure white at 12.5% opacity.
             const float glowWidth = radius * .7f;
             const float shadowOffset = radius * .95f;
-            const float shadowSoftness = radius * 1.35f;
+            const float shadowSoftness = (std::max)(1.f, radius * .10f);
             const float halfW = panel.Width / 2, halfH = panel.Height / 2;
             const float centerX = panel.X + halfW, centerY = panel.Y + halfH;
             Rect bounds(0, 0, target.GetWidth(), target.GetHeight());
@@ -423,7 +415,7 @@ namespace clientmenu
                     const float glow = .28f * Fade(distance, glowWidth);
                     // Inset the shadow silhouette to concentrate it beneath the panel.
                     const float shadowDistance = EdgeDistance(dx, shadowY, radius) + radius * .42f;
-                    const float shadow = .50f * Fade(shadowDistance + shadowSoftness / 2, shadowSoftness);
+                    const float shadow = .68f * Fade(shadowDistance + shadowSoftness / 2, shadowSoftness);
                     const float coverage = std::clamp(.5f - distance, 0.f, 1.f);
                     const auto white = static_cast<ARGB>(panelAlpha * coverage + .5f);
                     const auto alpha = static_cast<ARGB>(panelAlpha * coverage +

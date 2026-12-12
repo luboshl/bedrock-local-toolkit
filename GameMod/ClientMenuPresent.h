@@ -85,38 +85,51 @@ namespace clientmenu
         // Each thread keeps its own evidence; the module holds the COM references
         // so detach can release even a submission whose worker never presented.
         using Queue = ComPtr<ID3D12CommandQueue>;
-        inline std::array<Queue, 64> pendingQueues{};
+        struct Submission
+        {
+            Queue queue;
+            uint64_t generation = 0;
+        };
+        inline std::array<Submission, 64> pendingQueues{};
         inline std::mutex submissionMutex;
-        inline thread_local Queue* frameQueue = nullptr;
+        inline uint64_t nextGeneration = 0;
+        inline thread_local Submission* frame = nullptr;
+        inline thread_local uint64_t frameGeneration = 0;
         inline thread_local bool frameRefused = false;
 
         inline void RecordSubmission(ID3D12CommandQueue* queue)
         {
             if (frameRefused) return;
-            if (frameQueue)
+            std::lock_guard lock(submissionMutex);
+            if (frame)
             {
-                frameRefused = frameQueue->Get() != queue;
+                frameRefused = frame->generation != frameGeneration || frame->queue.Get() != queue;
                 return;
             }
-            std::lock_guard lock(submissionMutex);
+            // Workers can exit without presenting. Recycle the oldest slot only
+            // under pressure. A displaced worker must refuse its entire frame.
+            frame = &pendingQueues.front();
             for (auto& pending : pendingQueues)
             {
-                if (pending) continue;
-                pending = queue;
-                frameQueue = std::addressof(pending);
-                return;
+                if (!pending.queue)
+                {
+                    frame = &pending;
+                    break;
+                }
+                if (pending.generation < frame->generation) frame = &pending;
             }
-            frameRefused = true;
+            frame->queue = queue;
+            frame->generation = frameGeneration = ++nextGeneration;
         }
 
         inline Queue TakeSubmission()
         {
             Queue queue;
-            if (frameQueue)
+            if (frame)
             {
                 std::lock_guard lock(submissionMutex);
-                queue = std::move(*frameQueue);
-                frameQueue = nullptr;
+                if (frame->generation == frameGeneration) queue = std::move(frame->queue);
+                frame = nullptr;
             }
             if (std::exchange(frameRefused, false)) return {};
             return queue;

@@ -20,6 +20,10 @@ void TestLayout()
     for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {2566, 1440}})
     {
         Layout home(dimensions.first, dimensions.second, nav);
+        const auto& avatar = home.items.front().rect;
+        Check(std::abs(avatar.Y - home.panel.Y - (home.viewport.Y - avatar.GetBottom())) < .01f &&
+            std::abs(avatar.X * 2 + avatar.Width - dimensions.first) < .01f,
+            "portrait is centered in the space above Home tiles");
         for (const auto& item : home.items)
             if (item.control != Avatar)
                 Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y + .01f,
@@ -34,8 +38,8 @@ void TestLayout()
         Layout compact(480, 320, nav);
         const Layout end(480, 320, nav, static_cast<float>(compact.maxScroll));
         Check(std::abs(end.items[1].rect.X - end.panel.X -
-            (end.panel.GetBottom() - end.items.back().rect.GetBottom())) < .01f,
-            "The final settings row has the same bottom margin as the left edge");
+            (end.panel.GetBottom() - end.viewport.GetBottom())) < .01f,
+            "The viewport has the same bottom margin as the left edge");
         for (const auto& item : compact.items)
         {
             const auto rect = item.rect;
@@ -43,7 +47,7 @@ void TestLayout()
             const float y = (std::max)(rect.Y, compact.viewport.Y) +
                 ((std::min)(rect.GetBottom(), compact.viewport.GetBottom()) - (std::max)(rect.Y, compact.viewport.Y)) / 2;
             const int index = compact.Hit(rect.X + rect.Width / 2, item.control == Avatar ? rect.Y + rect.Height / 2 : y);
-            if (item.control == OpenKey || item.control == CloseKeys)
+            if (item.control == CloseKeys)
                 Check(index == -1, "fixed shortcuts are read-only");
             else
                 Check(index >= 0 && Controls(page)[index] == item.control, "hit test matches displayed control");
@@ -51,7 +55,9 @@ void TestLayout()
     }
     nav.Show(Page::General);
     nav.Move(0, 1);
-    Check(nav.Selected() == BlurStrength, "keyboard navigation skips the fixed key labels");
+    Check(nav.Selected() == OpenKey, "keyboard navigation reaches the editable opening shortcut");
+    nav.Move(0, 1);
+    Check(nav.Selected() == BlurStrength, "keyboard navigation skips the fixed closing label");
     const Layout general(640, 360, nav);
     const auto row = general.items.back().rect;
     const auto track = Layout::BlurTrack(row);
@@ -74,7 +80,8 @@ void TestLayout()
     nav.index = 8;
     Layout focused(320, 200, nav, static_cast<float>(first.ScrollToIndex(nav.index)));
     Check(std::any_of(focused.items.begin(), focused.items.end(), [&](const Item& item) {
-        return item.control == nav.Selected() && focused.viewport.Contains(item.rect);
+        return item.control == nav.Selected() && item.rect.Y >= focused.viewport.Y - .001f &&
+            item.rect.GetBottom() <= focused.viewport.GetBottom() + .001f;
     }), "keyboard focus scrolls into view");
     nav.Show(Page::Home);
     Check(nav.OpenSettings() && nav.page == Page::Zoom, "open Zoom settings");
@@ -98,6 +105,7 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
         return int(pixel.GetA());
     };
     Check(alpha(bottom) > alpha(top) + 35, "the drop shadow darkens the lower edge");
+    Check(alpha(bottom + 2) > 160, "the solid shadow extends below the panel");
     for (const int step : {-1, 1})
     {
         int y = step < 0 ? top : bottom;
@@ -107,18 +115,51 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
         {
             y += step;
             int current = alpha(y);
-            Check(current <= previous && previous - current <= 24, "the edge fades smoothly outwards");
+            Check(current <= previous && (step > 0 || previous - current <= 24), "the glow fades smoothly outwards");
             if (current != previous) ++levels;
             previous = current;
         }
-        Check(levels >= 8, "the falloff resolves more than a handful of bands");
+        if (step < 0) Check(levels >= 8, "the glow resolves more than a handful of bands");
     }
 }
 
-void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
+void CheckTitles(const Layout& layout, int width, const std::vector<BYTE>& pixels)
+{
+    for (const auto& item : layout.items)
+    {
+        if (item.control == Avatar) continue;
+        const auto bounds = item.rect;
+        int left = width, top = int(bounds.GetBottom()), right = 0, bottom = 0, lines = 0;
+        bool inLine = false;
+        for (int y = int(bounds.Y); y < bounds.GetBottom(); ++y)
+        {
+            bool visible = false;
+            for (int x = int(bounds.X); x < bounds.GetRight(); ++x)
+            {
+                if (pixels[(y * width + x) * 4 + 3] < 235) continue;
+                visible = true;
+                left = (std::min)(left, x);
+                right = (std::max)(right, x);
+                top = (std::min)(top, y);
+                bottom = (std::max)(bottom, y);
+            }
+            if (visible && !inLine) ++lines;
+            inLine = visible;
+        }
+        Check(lines == (item.control == MenuBright ? 2 : 1), "only Full Bright has two lines");
+        Check(left > bounds.X && right < bounds.GetRight() && top > bounds.Y && bottom < bounds.GetBottom(),
+            "Home title fits inside its tile");
+        Check(std::abs(left + right + 1 - bounds.X - bounds.GetRight()) < 3 &&
+            std::abs(top + bottom + 1 - bounds.Y - bounds.GetBottom()) < 3,
+            "Home title is centered by its ink");
+        Check(bottom - top + 1 >= 2 * layout.fontSize, "all six Minecraft Ten headings use the larger scale");
+    }
+}
+
+void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar_t* titlePath)
 {
     Painter painter;
-    Check(painter.Start(avatarPath, fontPath), "load avatar and game font");
+    Check(painter.Start(avatarPath, fontPath, titlePath), "load avatar and game font");
     for (const auto [width, height] : {std::pair{320, 200}, {480, 320}, {320, 720}, {1280, 320}})
     {
         View view;
@@ -149,11 +190,29 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
         Gdiplus::Bitmap bitmap(width, height, width * 4, PixelFormat32bppPARGB, pixels.data());
         Check(bitmap.SetResolution(dpi, dpi) == Gdiplus::Ok, "set surface DPI");
         View view;
+        view.navigation.Show(Page::Zoom);
+        const Layout zoom(width, height, view.navigation);
         for (Page page : {Page::Home, Page::Zoom, Page::Nametag, Page::Fps, Page::General})
         {
             view.navigation.Show(page);
             const Layout layout(width, height, view.navigation);
+            if (page != Page::Home)
+            {
+                Check(layout.panel.Equals(zoom.panel) && layout.viewport.Equals(zoom.viewport) &&
+                    layout.maxScroll % WHEEL_DELTA == 0, "all Settings use the same whole-row viewport");
+                for (int step = 0; step <= layout.maxScroll; step += WHEEL_DELTA)
+                {
+                    const Layout atRow(width, height, view.navigation, static_cast<float>(step));
+                    for (const auto& item : atRow.items)
+                        if (item.control != Avatar)
+                            Check(item.rect.Width == zoom.items[1].rect.Width && item.rect.Height == zoom.rowHeight &&
+                                item.rect.Y >= layout.viewport.Y - .001f &&
+                                item.rect.GetBottom() <= layout.viewport.GetBottom() + .001f,
+                                "each settled wheel step displays only complete, equally sized rows");
+                }
+            }
             Check(painter.Draw(bitmap, layout, view), "draw menu");
+            if (page == Page::Home && *titlePath) CheckTitles(layout, width, pixels);
             const auto baseline = pixels;
             if (page == Page::Zoom || page == Page::Fps)
             {
@@ -182,8 +241,8 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
             }
             view.navigation.Move(1, 0);
             if (page == Page::General)
-                Check(view.navigation.Selected() == BlurStrength && layout.items.back().control == BlurStrength,
-                    "the selection comparison exercises the visible blur slider");
+                Check(view.navigation.Selected() == OpenKey && layout.items.back().control == BlurStrength,
+                    "the selection comparison exercises the visible menu shortcut");
             Check(painter.Draw(bitmap, layout, view) && pixels == baseline,
                 "changing selection adds no outlines or other marks");
             const auto panel = layout.panel;
@@ -197,9 +256,9 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath)
                 fill.GetA() == 32 && fill.GetR() == 255 && fill.GetG() == 255 && fill.GetB() == 255,
                 "the panel is white at 12.5 percent opacity");
             Check(bitmap.GetPixel(static_cast<int>(row.X + 2), static_cast<int>(row.Y + row.Height / 2),
-                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 213) <= 1 &&
-                control.GetR() <= 9 && control.GetG() <= 9 && control.GetB() <= 9,
-                "the black control at 81 percent opacity is composited over the panel");
+                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 202) <= 1 &&
+                control.GetR() <= 11 && control.GetG() <= 11 && control.GetB() <= 11,
+                "the black control at 76 percent opacity is composited over the panel");
             const auto portrait = layout.items.front().rect;
             int blended = 0;
             for (int x = int(portrait.X); x < portrait.GetRight(); ++x)
@@ -237,8 +296,8 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         TestLayout();
-        if (argc == 3) TestSurface(argv[1], argv[2]);
-        std::puts(argc == 3 ? "Client Menu layout and bitmap rendering tests passed." :
+        if (argc >= 3) TestSurface(argv[1], argv[2], argc == 4 ? argv[3] : L"");
+        std::puts(argc >= 3 ? "Client Menu layout and bitmap rendering tests passed." :
             "Client Menu layout tests passed. Bitmap rendering skipped (game font unavailable).");
         return 0;
     }

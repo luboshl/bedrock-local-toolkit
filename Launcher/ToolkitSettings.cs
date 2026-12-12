@@ -9,7 +9,7 @@ internal sealed class ToolkitSettings
     internal static string FilePath { get; } = Path.Combine(AppContext.BaseDirectory, "bedrock-toolkit.ini");
     internal const string ShortcutHelp =
         "Use A–Z, 0–9, F1–F24, Space, Tab, Insert, Home, End, PageUp, PageDown, Delete or Backspace. " +
-        "Each binding must be unique. K is reserved for Client Menu.";
+        "Each binding must be unique.";
 
     private const string Zoom = "Zoom";
     private const string Shortcuts = "Shortcuts";
@@ -25,6 +25,7 @@ internal sealed class ToolkitSettings
         DiagnosticsEnabled = bool.TryParse(document.Get("Diagnostics", "Enabled"), out var diagnostics) && diagnostics;
 
         AddShortcut("Zoom (hold)", "Zoom", "T");
+        AddShortcut("Open Client Menu Key", "ClientMenu", "K");
         AddShortcut("Nametag", "Nametag", "F7");
         AddShortcut("Always day", "AlwaysDay", "F6");
         AddShortcut("Full Bright", "FullBright", "F8");
@@ -39,9 +40,13 @@ internal sealed class ToolkitSettings
         Add(Zoom, "ThirdPersonFov", "Third-person FOV (0.5–140°)", legacyFov ?? "29", fov);
         Add(Zoom, "TransitionDurationMs", "Transition time (1–10,000 ms)", "75", IntegerInRange(1, 10_000));
         Add(Zoom, "ZoomOutDurationAtFov1Ms", "Zoom-out time at FOV 1 (1-10,000 ms)", "500", IntegerInRange(1, 10_000));
-        Add(Zoom, "SensitivityAtFov100", "Mouse turn at FOV 100 (0-100%)", "25", NumberInRange(0, 100));
-        Add(Zoom, "SensitivityAtFov25", "Mouse turn at FOV 25 (0-100%)", "25", NumberInRange(0, 100));
-        Add(Zoom, "SensitivityAtFov1", "Maximum zoom sensitivity (0–100%)", "0.5", NumberInRange(0, 100));
+        var percentage = NumberInRange(0, 100);
+        var middle = document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25") ?? "25";
+        var deepDefault = percentage(middle) is { } valid && float.Parse(valid, CultureInfo.InvariantCulture) < 6
+            ? valid : "6";
+        Add(Zoom, "SensitivityAtFov100", "Mouse turn at FOV 100 (0-100%)", "80", percentage);
+        Add(Zoom, "SensitivityAtFov45", "Mouse turn at FOV 45 (0-100%)", middle, percentage);
+        Add(Zoom, "SensitivityAtFov1", "Maximum zoom sensitivity (0–100%)", deepDefault, percentage);
         Add(Zoom, "CameraSmoothingEnabled", "Smooth mouse rotation during Zoom", "false", NormalizeBoolean, toggle: true);
         Add(Zoom, "CameraSmoothingStrength", "Camera smoothing strength (1–10)", "5", NumberInRange(1, 10));
         Add("nametag", "show_when_hud_hidden", "Show your nametag when the HUD is hidden", "true",
@@ -86,20 +91,17 @@ internal sealed class ToolkitSettings
                 "Enter a number in the indicated range. Use a decimal point for fractions.";
         }
 
-        var at25 = ZoomFields.Single(field => field.Key == "SensitivityAtFov25");
+        var at45 = ZoomFields.Single(field => field.Key == "SensitivityAtFov45");
         var at1 = ZoomFields.Single(field => field.Key == "SensitivityAtFov1");
-        if (at1.Normalized is { } deep && at25.Normalized is { } regular &&
+        if (at1.Normalized is { } deep && at45.Normalized is { } regular &&
             float.Parse(deep, CultureInfo.InvariantCulture) > float.Parse(regular, CultureInfo.InvariantCulture))
-            at1.Error = "Use a value at or below the FOV 25 sensitivity.";
+            at1.Error = "Use a value at or below the FOV 45 sensitivity.";
 
         var duplicates = ShortcutsFields.Where(field => field.Normalized is not null)
             .GroupBy(field => field.Normalized).Where(group => group.Count() > 1);
         foreach (var group in duplicates)
             foreach (var field in group)
                 field.Error = $"{group.Key} is also used by {string.Join(", ", group.Where(other => other != field).Select(other => other.Label))}.";
-
-        foreach (var field in ShortcutsFields.Where(field => field.Normalized == "K"))
-            field.Error = "K is reserved for Client Menu. Choose another key.";
 
         return fields.All(field => field.Error.Length == 0);
     }

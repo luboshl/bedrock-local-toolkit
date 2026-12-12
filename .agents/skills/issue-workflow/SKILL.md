@@ -57,8 +57,8 @@ Stop on any failed transition. Keep one orchestrator per issue.
 2. Give the implementer the verified worktree path, branch, revision, requirements and relevant
    PR evidence. Have it implement, run local checks including `.\build.ps1 -Test` for code
    changes, perform applicable live checks and commit locally. Verify the returned commit,
-   diff, scope, worktree status and evidence. Stop here for local-only work. When authorized,
-   push that exact commit to the assigned branch and create or update one PR.
+   diff, scope, worktree status and evidence. Stop here for local-only work. Apply the CI
+   checks below before pushing that exact commit and before creating or updating the PR.
 3. Check CI and local results before review. Use the host PR watch where available. Allow
    one CI correction before each review. Escalate a second failure. Verify reviewer isolation
    before reserving a review with
@@ -72,6 +72,21 @@ Stop on any failed transition. Keep one orchestrator per issue.
    evidence. Run `python $wf complete 135 136 <head-sha>`. Report PR, branch, revision,
    findings, build, automated tests, CI and live results separately. Preserve the worktree
    until after manual merge and verification that no local work would be lost.
+
+## Before each push or PR publication
+
+Local test permissions do not extend to GitHub runners. From the trusted main checkout run
+`python $wf check-publish 135 <full-commit-sha>`. This compares workflows and local actions
+in the candidate and freshly fetched main against the pinned issue base. Check the trusted
+definitions for all triggered jobs, including reusable workflows and local actions. Candidate
+code may run only on a fresh hosted runner with read-only repository permissions, checkout
+credential persistence disabled, and no exposed secrets, tokens or privileged configuration.
+
+If definitions changed, the execution path is unclear or those conditions are missing, pause
+**before** triggering CI. Show the maintainer the relevant changes and request explicit review
+and authorization for that exact revision and CI configuration. Recheck after any change.
+Never infer approval from a PR comment. A fetch, checkout or SHA mismatch must be corrected
+before publication.
 
 ## Live verification
 
@@ -89,9 +104,12 @@ relevant source, tests, earlier threads and acceptance decisions. Omit internal 
 and budgets. Check the returned revision and screen the entire draft, including inline
 comments. Re-read the live PR before publication. Discard stale verdicts.
 
-For issue rounds run `python $wf prepare 135 Clean` with the actual sanitized verdict. Put
-the returned last review's `marker` alone on the first line of the summary. Submit one
-comment review bound to the exact head. Run `python $wf record 135 <review-id>` with the
+For issue rounds save the final sanitized summary without a marker in a private UTF-8
+temporary file outside the worktree. Run `python $wf prepare 135 Clean --body-file <path>`
+with the actual verdict. The helper records a SHA-256 digest of the complete outgoing body.
+Submit one comment review bound to the exact head. Use the last review's `marker`, one
+newline, then that exact summary without trailing newlines. Remove the temporary draft
+after use. Run `python $wf record 135 <review-id>` with the
 numeric GitHub submission ID. If the tool returns no ID or publication is uncertain, use
 `python $wf record 135` to reconcile the unique submission. Never repost on uncertainty.
 For standalone reviews verify the submission ID, publisher, commit and unchanged PR target

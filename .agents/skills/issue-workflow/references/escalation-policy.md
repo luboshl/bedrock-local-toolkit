@@ -42,6 +42,9 @@ brief a replacement from the reconciled evidence. Preserve local changes and all
 - `review`: resume the reserved assessment without a second charge. No verdict is verified yet.
 - `publishing`: use `record` with the original submission ID, or without it to reconcile a
   unique matching submission. Check the actual publisher, PR, marker, timestamp and commit.
+  The full review body must match the digest prepared before publication. If the summary
+  has been edited or the ledger lacks its digest, stop for maintainer reconciliation. Never
+  authorize a fix or completion from the old verdict or recompute the digest from GitHub.
   Never infer a verdict from a comment or repost an uncertain review. If the submission cannot
   be identified, ask the maintainer to establish what was sent before continuing.
 - `verified`: use only the recorded verdict. For rebuttals verify the new submission follows
@@ -52,7 +55,8 @@ brief a replacement from the reconciled evidence. Preserve local changes and all
   reconciliation, pass `--decision-resolved` to a new `review` and require fresh verification.
 - `stale`: align the issue checkout with the verified remote revision without overwriting
   changes. Reserve a fresh review after a head or base change. The old reservation stays
-  charged. An identical tree may replace a stale assessment but never counts as a fix.
+  charged. This includes base or head changes during an evidence-only dispute. Preserve
+  the spent rebuttal. An identical tree may replace a stale assessment but never counts as a fix.
 - `fix` or `dispute`: finish only outstanding parts of that reservation. If already addressed,
   verify the replies and tests and proceed to review without charging another fix.
 - `complete`: report only after the helper revalidates the submission and current PR target.

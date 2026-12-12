@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from urllib.request import urlopen
 
 MAX_REVIEWS = 5
 MAX_FIXES = 2
+ASSESSMENT_PHASES = {"review", "publishing", "verified", "complete", "dispute"}
 REPO = "luboshl/bedrock-local-toolkit"
 ORIGINS = {prefix + REPO + suffix
            for prefix in ("https://github.com/", "git@github.com:", "ssh://git@github.com/")
@@ -35,7 +37,7 @@ def require(condition, message):
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
-    for action in ("start", "resume", "review", "prepare", "record", "fix", "complete"):
+    for action in ("start", "resume", "check-publish", "review", "prepare", "record", "fix", "complete"):
         command = modes.add_parser(action)
         command.add_argument("issue", type=int)
         if action == "start":
@@ -43,12 +45,15 @@ def parse_args():
             command.add_argument("--allow-dirty-main", action="store_true")
         if action in ("review", "complete"):
             command.add_argument("pr", type=int)
+        if action in ("check-publish", "review", "complete"):
             command.add_argument("sha")
         if action == "review":
             command.add_argument("--publisher", type=int, required=True)
             command.add_argument("--decision-resolved", action="store_true")
         if action == "prepare":
             command.add_argument("verdict", choices=VERDICTS)
+            command.add_argument("--body-file", type=Path, required=True,
+                                 help="UTF-8 file containing the sanitized summary without the marker.")
         if action == "record":
             command.add_argument("review_id", type=int, nargs="?")
         if action == "complete":
@@ -72,6 +77,26 @@ def check_branch(root, branch):
             "Branch already exists. Inspect the existing work instead.")
 
 
+def fetch_main(root):
+    git(root, "fetch", "origin", "--no-tags", "--refmap=",
+        "+refs/heads/main:refs/remotes/origin/main")
+    base = git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+    require(git(root, "ls-remote", "--refs", "origin", "refs/heads/main")
+            == f"{base}\trefs/heads/main", "Fetched main changed. Retry the fetch.")
+    return base
+
+
+def check_publish(root, path, state, sha):
+    require(git(path, "rev-parse", "HEAD") == sha, "Publication SHA differs from HEAD.")
+    require(not git(path, "status", "--porcelain", "--untracked-files=all"),
+            "Issue worktree is dirty. Reconcile it before publication.")
+    main = fetch_main(root)
+    for revision in {sha, main}:
+        changes = git(root, "diff", "--no-ext-diff", "--no-renames", "--name-only",
+                      state["base"], revision, "--", ".github/workflows", ".github/actions")
+        require(not changes, "CI definitions changed. Request maintainer review before publication.")
+
+
 def start(root, path, args):
     branch = args.branch or f"feature/issue-{args.issue}"
     require(not path.exists() and not path.is_symlink(), "Issue directory already exists.")
@@ -80,11 +105,7 @@ def start(root, path, args):
     require(not dirty or args.allow_dirty_main, "Main checkout has local changes. Ask the user.")
     require(git(root, "check-ref-format", "--branch", branch) == branch,
             "Use a literal issue branch name.")
-    git(root, "fetch", "origin", "--no-tags", "--refmap=",
-        "+refs/heads/main:refs/remotes/origin/main")
-    base = git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
-    require(git(root, "ls-remote", "--refs", "origin", "refs/heads/main")
-            == f"{base}\trefs/heads/main", "Fetched main changed. Retry initialization.")
+    base = fetch_main(root)
     check_branch(root, branch)
     return dict(issue=args.issue, branch=branch, path=str(path), phase="initializing", base=base,
                 pr=None, reviews=[], attempts={}, disputes=[])
@@ -143,7 +164,7 @@ def reserve_review(state, path, args):
     if reviews:
         last = reviews[-1]
         changed = (last["sha"], last["base"]) != (args.sha, base)
-        stale = state["phase"] in ("review", "publishing", "verified", "complete", "stale") and changed
+        stale = changed and (state["phase"] in ASSESSMENT_PHASES or state["phase"] == "stale")
         rebuttal = state["phase"] == "dispute" and not changed
         decision = last.get("verdict") == "NeedsDecision"
         require(not decision or args.decision_resolved, "Awaiting maintainer reconciliation.")
@@ -178,13 +199,18 @@ def recover_id(pr, review):
     return matches[0]
 
 
+def body_digest(body):
+    # GitHub and Windows may use different line endings. Preserve Markdown whitespace.
+    return hashlib.sha256(body.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
 def verify_submission(state, review, review_id):
     require(review_id > 0, "Invalid review ID.")
     item = github(state["pr"], f"/reviews/{review_id}")
     require(item["id"] == review_id and item["state"] == "COMMENTED"
             and item["user"]["id"] == review["publisher"]
             and item["commit_id"] == review["sha"]
-            and (item["body"] or "").splitlines()[:1] == [review["marker"]]
+            and body_digest(item["body"] or "") == review.get("body_sha256")
             and item["submitted_at"]
             and datetime.fromisoformat(item["submitted_at"]) >= datetime.fromisoformat(review["prepared"]),
             "Review does not match the authorized submission.")
@@ -230,7 +256,10 @@ def advance(state, path, args):
     if args.action == "prepare":
         require(state["phase"] == "review", "No unpublished reservation.")
         marker = f"<!-- issue-workflow {review['nonce']} {args.verdict} -->"
-        review.update(prepared=now(), verdict=args.verdict, marker=marker)
+        summary = args.body_file.read_text(encoding="utf-8-sig").rstrip("\n")
+        require(summary.strip(), "The sanitized review summary must not be empty.")
+        review.update(prepared=now(), verdict=args.verdict, marker=marker,
+                      body_sha256=body_digest(f"{marker}\n{summary}"))
         state["phase"] = "publishing"
     elif args.action == "record":
         require(state["phase"] == "publishing", "No pending publication.")
@@ -288,10 +317,12 @@ def main(args):
         save(history, index, state)
     else:
         verify_checkout(path, common, state)
-        if args.action != "resume":
+        if args.action == "check-publish":
+            check_publish(root, path, state, args.sha)
+        elif args.action != "resume":
             advance(state, path, args)
             save(history, index, state)
-        elif state["phase"] in ("review", "publishing", "verified", "complete"):
+        elif state["phase"] in ASSESSMENT_PHASES:
             review = state["reviews"][-1]
             head = git(path, "rev-parse", "HEAD")
             base = live_base(state, head)
@@ -299,7 +330,7 @@ def main(args):
                 review["stale"] = True
                 state["phase"] = "stale"
                 save(history, index, state)
-            elif state["phase"] in ("verified", "complete"):
+            elif state["phase"] in ("verified", "complete", "dispute"):
                 verify_submission(state, review, review["id"])
     print(json.dumps(state, indent=2))
 

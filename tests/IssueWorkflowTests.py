@@ -75,10 +75,14 @@ class IssueWorkflowTests(unittest.TestCase):
         return json.loads(output.getvalue())
 
     def prepare(self, verdict):
-        review = self.workflow("prepare", verdict)["reviews"][-1]
+        summary = f"**{verdict}**\n\nChecked the current revision."
+        draft = self.history / "draft.md"
+        draft.write_text(summary + "\n", encoding="utf-8")
+        review = self.workflow("prepare", verdict, "--body-file", str(draft))["reviews"][-1]
+        body = review["marker"] + "\n" + summary
         number = len(self.reviews) + 1
         self.reviews[number] = dict(id=number, commit_id=review["sha"], user={"id": 123},
-                                    state="COMMENTED", submitted_at=wf.now(), body=review["marker"])
+                                    state="COMMENTED", submitted_at=wf.now(), body=body)
         return number
 
     def publish(self, verdict="ChangesRequested"):
@@ -184,6 +188,36 @@ class IssueWorkflowTests(unittest.TestCase):
         self.assertEqual(resumed["phase"], "stale")
         self.assertEqual(len(resumed["reviews"]), 5)
 
+    def test_base_advance_during_dispute_on_resume(self):
+        self.workflow("start")
+        head = commit(self.issue, "implementation")
+        self.workflow("review", "87", head)
+        self.publish()
+        self.workflow("fix", "--dispute", "R001")
+        self.pr["base"]["sha"] = commit(self.origin, "main advanced")
+        resumed = self.workflow("resume")
+        self.assertEqual(resumed["phase"], "stale")
+        self.assertTrue(resumed["reviews"][0]["stale"])
+        state = self.workflow("review", "87", head)
+        self.assertEqual(len(state["reviews"]), 2)
+        self.assertEqual(state["reviews"][-1]["base"], self.pr["base"]["sha"])
+        self.publish()
+        self.workflow("fix", "--dispute", "R001", error="remains disputed")
+
+    def test_replacement_head_during_dispute_without_resume(self):
+        self.workflow("start")
+        head = commit(self.issue, "implementation")
+        self.workflow("review", "87", head)
+        self.publish()
+        self.workflow("fix", "--dispute", "R001")
+        git(self.issue, "-c", "user.name=Tester", "-c", "user.email=test@example.com",
+            "commit", "--amend", "--no-gpg-sign", "-m", "new message")
+        replacement = git(self.issue, "rev-parse", "HEAD")
+        state = self.workflow("review", "87", replacement)
+        self.assertTrue(state["reviews"][0]["stale"])
+        self.assertEqual(len(state["reviews"]), 2)
+        self.assertEqual(state["disputes"], ["R001"])
+
     def test_pinned_main_despite_narrow_fetch_and_ambiguous_tag(self):
         git(self.main, "tag", "origin/main")
         git(self.main, "config", "remote.origin.fetch", "+refs/heads/topic:refs/remotes/origin/topic")
@@ -195,6 +229,26 @@ class IssueWorkflowTests(unittest.TestCase):
         git(self.main, "remote", "set-url", "--push", "origin", "wrong")
         self.workflow("start", error="Unexpected origin")
         self.assertFalse(self.issue.exists())
+
+    def test_publication_checks_exact_revision_and_ci_on_both_branches(self):
+        self.workflow("start")
+        head = commit(self.issue, "ordinary code")
+        self.workflow("check-publish", self.base, error="differs from HEAD")
+        self.workflow("check-publish", head)
+        for root, name in [(self.origin, ".github/actions/local/action.yml"),
+                           (self.issue, ".github/workflows/new.yml")]:
+            config = root / name
+            config.parent.mkdir(parents=True)
+            config.write_text("name: changed", encoding="utf-8")
+            git(root, "add", name)
+            changed = commit(root, "CI change")
+            if root == self.issue:
+                head = changed
+            self.workflow("check-publish", head, error="CI definitions changed")
+            if root == self.origin:
+                git(root, "rm", name)
+                commit(root, "restore CI")
+                self.workflow("check-publish", head)
 
     def interrupt_start(self):
         save = wf.save
@@ -275,6 +329,26 @@ class IssueWorkflowTests(unittest.TestCase):
         self.workflow("review", "87", self.base, "--decision-resolved")
         self.publish("Clean")
         self.workflow("complete", "87", self.base)
+
+    def test_edited_visible_summary_cannot_authorize_completion(self):
+        self.workflow("start")
+        self.workflow("review", "87", self.base)
+        item = self.reviews[self.prepare("Clean")]
+        original = item["body"]
+        item["body"] = original.replace("**Clean**", "**ChangesRequested**")
+        self.workflow("record", error="authorized submission")
+        item["body"] = original.replace("\n", "\r\n")
+        self.workflow("record", "1")
+        item["body"] += "\nNew blocker"
+        self.workflow("resume", error="authorized submission")
+        self.workflow("complete", "87", self.base, error="authorized submission")
+
+    def test_edited_visible_summary_cannot_authorize_fix(self):
+        self.workflow("start")
+        self.workflow("review", "87", self.base)
+        self.publish()
+        self.reviews[1]["body"] += "\nAdditional scope"
+        self.workflow("fix", "R001", error="authorized submission")
 
 
 if __name__ == "__main__":

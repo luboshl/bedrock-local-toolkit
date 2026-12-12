@@ -181,6 +181,7 @@ The repository includes MinHook source under [`GameMod/vendor/minhook/`](GameMod
 
 ## Project documentation
 
+- [`docs/`](docs/) - additional project documentation and guides.
 - [`AGENTS.md`](AGENTS.md) - repository guidelines for development.
 - [`SPECIFICATION.md`](SPECIFICATION.md) - project scope, security requirements, and verification limits.
 - [`FINDINGS.md`](FINDINGS.md) - technical findings and design rationale.

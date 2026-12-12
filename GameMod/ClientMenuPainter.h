@@ -41,7 +41,8 @@ namespace clientmenu
             panel = RectF((width - w) / 2, (height - h) / 2, w, h);
             const float gap = (std::min)(w / 65, h / 40);
             const float diameter = (std::min)(h / 4, w / 5);
-            items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + gap, diameter, diameter), 0});
+            const float avatarGap = nav.page == Page::Home ? gap * 1.5f : gap;
+            items.push_back({Avatar, RectF((width - diameter) / 2, panel.Y + avatarGap, diameter, diameter), 0});
             fontSize = (std::max)(9.f, (std::min)(w / 40, h / 24));
             // The footer occupies the bottom inset and the scroll thumb sits
             // inside the right inset. Neither changes the available grid width.

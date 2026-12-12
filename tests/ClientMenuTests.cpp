@@ -20,6 +20,10 @@ void TestLayout()
     for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {2566, 1440}})
     {
         Layout home(dimensions.first, dimensions.second, nav);
+        const auto avatar = home.items.front().rect;
+        Check(std::abs((avatar.Y - home.panel.Y) - (home.items[1].rect.Y - avatar.GetBottom())) < .01f &&
+            std::abs(avatar.X + avatar.Width / 2 - dimensions.first / 2.f) < .01f,
+            "Home portrait is centered between the panel top and the tiles");
         for (const auto& item : home.items)
             if (item.control != Avatar)
                 Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y + .01f,

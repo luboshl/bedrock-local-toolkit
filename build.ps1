@@ -171,6 +171,8 @@ if ($Test) {
                 $gameFont = Join-Path $installedGame.InstallLocation 'data/fonts/Mojangles.ttf'
                 if (Test-Path -LiteralPath $gameFont) {
                     $testInputs = @((Join-Path $repoRoot 'GameMod/menu-avatar.bmp'), $gameFont)
+                    $titleFont = Join-Path $installedGame.InstallLocation 'data/resource_packs/vanilla/font/minecraft-ten.ttf'
+                    if (Test-Path -LiteralPath $titleFont) { $testInputs += $titleFont }
                 }
             }
         }

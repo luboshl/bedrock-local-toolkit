@@ -39,19 +39,22 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Client Menu | K | Shows local status, module switches, and settings inside the game frame over blurred, live gameplay. |
 | Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
-Press **K** during windowed or borderless gameplay to open the menu over the lightly blurred world.
+Press the menu key (default **K**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
 Use the Windows mouse pointer to interact. Left-click a module to toggle it, right-click
 Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
 Scroll over a settings list to see more rows. One wheel notch moves one row while the hotbar keeps its slot. Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
 settings. Select the avatar and press **Enter** to return Home. In a settings page,
-press **Enter** to edit the selected value. **Esc** and **K** close the menu.
+press **Enter** to edit the selected value. **Esc** or the menu key closes the menu. While editing, **Esc** cancels the edit.
 The gameplay crosshair disappears while the menu is open. Closing restores it and Minecraft's mouse controls.
 Switch applications with **Alt+Tab** and return to the same page, selection, and scroll position.
 In **Settings**, drag **Background Blur Strength** or use the left and right arrows to adjust it
 from 0 to 8 pixels. The default is 3. The background updates immediately and the toolkit saves
 the value in its INI file.
-K is reserved for the menu. The launcher logs invalid feature settings, including conflicting shortcuts. The module uses validated startup defaults when the Zoom or shortcut configuration is invalid. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
+
+Choose **Settings → Open Client Menu Key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **K**. Once you change it, you can use **K** for another shortcut.
+
+All toolkit shortcuts must be distinct. The launcher logs invalid feature settings, including conflicting shortcuts. The module uses validated startup defaults when the Zoom or shortcut configuration is invalid. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 
 Zoom, Nametag, Always day, and Full Bright switches apply for the current
 session. The menu saves settings to `bedrock-toolkit.ini` and applies Zoom and
@@ -60,9 +63,11 @@ refresh. The menu preserves the BOM when saving UTF-8 configuration files.
 
 Use the in-game Client Menu for module settings, or edit `bedrock-toolkit.ini` next to the launcher. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Shortcuts and feature settings reload during gameplay. Experimental compatibility applies at the next module startup. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
 
-Under `[Zoom]`, `SensitivityAtFov100`, `SensitivityAtFov25` and `SensitivityAtFov1` set the percentage of normal mouse rotation while the Zoom key is held. The FOV 25 and FOV 1 defaults are 25% and 0.5%. FOV 100 uses the FOV 25 value until configured. Sensitivity interpolates linearly between the three settings and holds the configured endpoint outside the range. All three accept 0–100, including decimals. The FOV 1 setting must be at or below the FOV 25 setting. Releasing Zoom eases back to normal mouse rotation.
+Under `[Zoom]`, `SensitivityAtFov100`, `SensitivityAtFov45` and `SensitivityAtFov1` default to 80%, 25% and 6% of normal mouse rotation. Sensitivity interpolates linearly with displayed FOV and holds the endpoint outside the range. All three accept 0–100, including decimals. Releasing Zoom eases back to normal mouse rotation.
 
-`TransitionDurationMs` sets the zoom-in time and the zoom-out time from FOV 25 or wider. `ZoomOutDurationAtFov1Ms` sets the zoom-out time from FOV 1 and narrower. Both accept 1–10,000 ms. With the shipped values of 125 and 500 ms, releasing at FOV 13 takes 312.5 ms. Perspective settings and mouse-wheel adjustments support FOV 0.5 to 140 degrees. Scrolling outward uses the same calculation from the currently displayed FOV. Each transition starts on input and eases into its target.
+An existing `SensitivityAtFov25` value supplies the middle percentage until you set `SensitivityAtFov45`. The old entry stays in your INI. The FOV 1 percentage must not exceed the middle percentage. If the FOV 1 entry is missing, its default is capped at the middle percentage.
+
+`TransitionDurationMs` sets the zoom-in time and the zoom-out time from FOV 25 or wider. `ZoomOutDurationAtFov1Ms` sets the zoom-out time from FOV 1 and narrower. Both accept 1–10,000 ms. With the shipped values of 125 and 500 ms, releasing at FOV 13 takes 312.5 ms. Perspective settings and mouse-wheel adjustments support FOV 0.5 to 140 degrees. Scrolling outward uses the same calculation from the currently displayed FOV. Pressing or releasing Zoom eases into the target. Wheel adjustments ease in and out. Reversing direction cancels any remaining wheel motion and starts from the displayed FOV.
 
 Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. The Zoom log reports whether the supported game's camera input profile validated.
 

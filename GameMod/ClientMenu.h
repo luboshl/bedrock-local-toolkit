@@ -13,7 +13,7 @@ namespace clientmenu
     enum Control {
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition, MenuZoomOutDuration,
-        MenuSensitivity100, MenuSensitivity25, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuNametagHud, MenuFpsSize,
+        MenuSensitivity100, MenuSensitivity45, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuNametagHud, MenuFpsSize,
         OpenKey, CloseKeys, BlurStrength
     };
 
@@ -21,7 +21,7 @@ namespace clientmenu
     {
         static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov, MenuTransition,
-            MenuZoomOutDuration, MenuSensitivity100, MenuSensitivity25, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength};
+            MenuZoomOutDuration, MenuSensitivity100, MenuSensitivity45, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength};
         static const std::vector<Control> nametag{Avatar, MenuNametagHud};
         static const std::vector<Control> fps{Avatar, MenuFpsSize};
         static const std::vector<Control> general{Avatar, OpenKey, CloseKeys, BlurStrength};
@@ -61,11 +61,6 @@ namespace clientmenu
 
         void Move(int horizontal, int vertical)
         {
-            if (page == Page::General)
-            {
-                index = index == 0 ? 3 : 0;
-                return;
-            }
             const int last = static_cast<int>(Controls(page).size()) - 1;
             if (page == Page::Home && vertical)
             {
@@ -77,6 +72,7 @@ namespace clientmenu
             {
                 const int delta = horizontal + vertical;
                 index = (index + delta + last + 1) % (last + 1);
+                if (Selected() == CloseKeys) index += delta;
             }
         }
     };
@@ -86,8 +82,8 @@ namespace clientmenu
         static constexpr const wchar_t* labels[] = {
             L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV", L"In animation time",
-            L"Out animation time", L"100 FOV Sensivity (%)", L"25 FOV Sensivity (%)", L"1 FOV Sensivity (%)", L"Camera smoothing", L"Camera smoothing strength",
-            L"Show when HUD hidden", L"Font size (px)", L"Open key", L"Close keys", L"Background Blur Strength"
+            L"Out animation time", L"100 FOV Sensitivity (%)", L"45 FOV Sensitivity (%)", L"1 FOV Sensitivity (%)", L"Camera smoothing", L"Camera smoothing strength",
+            L"Show when HUD hidden", L"Font size (px)", L"Open Client Menu Key", L"Close keys", L"Background Blur Strength"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

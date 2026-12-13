@@ -5,6 +5,7 @@
 #include <cstring>
 #include <cwchar>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <sstream>
 #include <string>
@@ -67,10 +68,9 @@ namespace toolkitini
 
     // The Windows profile writer handles ANSI and UTF-16. UTF-8 BOM files need
     // a byte-preserving edit so unrelated Unicode text and line endings survive.
-    inline bool SaveValue(const std::wstring& path, const wchar_t* section, const wchar_t* key,
+    inline bool EditUtf8Value(std::string& bytes, const wchar_t* section, const wchar_t* key,
         const wchar_t* value)
     {
-        if (path.empty()) return false;
         auto toAscii = [](const wchar_t* text)
         {
             std::string result;
@@ -81,18 +81,6 @@ namespace toolkitini
             }
             return result;
         };
-        std::ifstream original(path, std::ios::binary);
-        char bom[3]{};
-        if (!original.read(bom, 3) || std::memcmp(bom, "\xEF\xBB\xBF", 3) != 0)
-        {
-            original.close();
-            return WritePrivateProfileStringW(section, key, value, path.c_str()) != FALSE;
-        }
-        std::string bytes{"\xEF\xBB\xBF"};
-        bytes.append(std::istreambuf_iterator<char>(original), std::istreambuf_iterator<char>());
-        if (original.bad()) return false;
-        original.close();
-        const std::string previous = bytes;
         const auto sectionName = toAscii(section), keyName = toAscii(key), newValue = toAscii(value);
         if (sectionName.empty() || keyName.empty() || newValue.empty()) return false;
         auto trim = [](const std::string& text)
@@ -139,6 +127,28 @@ namespace toolkitini
             }
             bytes.insert(insertion, keyName + "=" + newValue + newline);
         }
+        return true;
+    }
+
+    inline bool SaveValue(const std::wstring& path, const wchar_t* section, const wchar_t* key,
+        const wchar_t* value, const std::function<bool(const std::wstring&)>& validate = {})
+    {
+        if (path.empty()) return false;
+        const bool missing = GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            GetLastError() == ERROR_FILE_NOT_FOUND;
+        std::ifstream original(path, std::ios::binary);
+        if (!original && !missing) return false;
+        const std::string previous{std::istreambuf_iterator<char>(original), std::istreambuf_iterator<char>()};
+        if (original.bad()) return false;
+        original.close();
+        const bool utf8 = previous.compare(0, 3, "\xEF\xBB\xBF") == 0;
+        if (!utf8 && !validate)
+            return WritePrivateProfileStringW(section, key, value, path.c_str()) != FALSE;
+
+        // Validate the actual edited file before committing it. A background
+        // refresh may still be waiting to deliver other changes to the worker.
+        auto bytes = previous;
+        if (utf8 && !EditUtf8Value(bytes, section, key, value)) return false;
         const auto slash = path.find_last_of(L"\\/");
         if (slash == std::wstring::npos) return false;
         wchar_t temporary[MAX_PATH]{};
@@ -148,12 +158,19 @@ namespace toolkitini
             std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
             output.write(bytes.data(), bytes.size());
             output.close();
-            std::ifstream current(path, std::ios::binary);
-            const std::string latest{std::istreambuf_iterator<char>(current), std::istreambuf_iterator<char>()};
-            const bool matches = current.is_open() && !current.bad() && latest == previous;
-            current.close();
-            if (output && matches)
-                saved = ReplaceFileW(path.c_str(), temporary, nullptr, 0, nullptr, nullptr) != FALSE;
+            if (output && (utf8 || WritePrivateProfileStringW(section, key, value, temporary)) &&
+                (!validate || validate(temporary)))
+            {
+                if (missing) saved = MoveFileW(temporary, path.c_str()) != FALSE;
+                else
+                {
+                    std::ifstream current(path, std::ios::binary);
+                    const std::string latest{std::istreambuf_iterator<char>(current), std::istreambuf_iterator<char>()};
+                    const bool matches = current.is_open() && !current.bad() && latest == previous;
+                    current.close();
+                    if (matches) saved = ReplaceFileW(path.c_str(), temporary, nullptr, 0, nullptr, nullptr) != FALSE;
+                }
+            }
         }
         if (!saved) DeleteFileW(temporary);
         return saved;

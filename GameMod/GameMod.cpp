@@ -98,13 +98,14 @@ namespace
         float thirdPersonFov = kDefaultThirdPersonZoomFov;
         ULONGLONG transitionDurationMs = kDefaultZoomTransitionDurationMs;
         ULONGLONG zoomOutDurationAtFov1Ms = 500;
-        std::optional<float> sensitivityAtFov100;
-        float sensitivityAtFov25 = 25.0f;
-        float sensitivityAtFov1 = 0.5f;
+        float sensitivityAtFov100 = 80.0f;
+        float sensitivityAtFov45 = 25.0f;
+        float sensitivityAtFov1 = 6.0f;
         bool cameraSmoothingEnabled = false;
         float cameraSmoothingStrength = 5.0f;
         bool showNametagWhenHudHidden = true;
         int zoomKey = 'T';
+        int menuKey = 'K';
         int nametagKey = VK_F7;
         int alwaysDayKey = VK_F6;
         int fullBrightKey = VK_F8;
@@ -165,7 +166,6 @@ namespace
         bool active = false;
         float originalMinimumValue = 30.0f;
         float originalMaximumValue = fov::kNativeMaximumFov;
-        float currentZoomValue = kDefaultFirstPersonZoomFov;
         float displayedValue = 0.0f;
         float transitionStartValue = 0.0f;
         float transitionTargetValue = 0.0f;
@@ -173,11 +173,13 @@ namespace
         double transitionTargetProjection = 0.0;
         double transitionStartedAt = 0;
         double transitionDurationMs = 0;
+        double initialSlope = 0;
+        bool wheelTransition = false;
         bool transitionActive = false;
         bool restoring = false;
     };
 
-    enum class ZoomTransition { ZoomIn, WheelOut, Restore };
+    enum class ZoomTransition { ZoomIn, WheelIn, WheelOut, Restore };
 
     bool ZoomBoundsActive(const float* values)
     {
@@ -187,11 +189,11 @@ namespace
 
     float ZoomCameraScale(const FovZoomState& zoom, const ZoomConfig& config)
     {
-        const double wideFraction = std::clamp((zoom.displayedValue - 25.0) / 75.0, 0.0, 1.0);
-        const double wideSensitivity = config.sensitivityAtFov100.value_or(config.sensitivityAtFov25);
-        const double percent = zoom.displayedValue <= 25
-            ? InterpolateZoomSetting(zoom.displayedValue, config.sensitivityAtFov25, config.sensitivityAtFov1)
-            : config.sensitivityAtFov25 + (wideSensitivity - config.sensitivityAtFov25) * wideFraction;
+        const double fov = std::clamp<double>(zoom.displayedValue, 1, 100);
+        const double middle = config.sensitivityAtFov45;
+        const double percent = fov <= 45
+            ? middle + (config.sensitivityAtFov1 - middle) * ((45 - fov) / 44)
+            : middle + (config.sensitivityAtFov100 - middle) * ((fov - 45) / 55);
         const double scale = percent / 100.0;
         if (!zoom.restoring) return static_cast<float>(scale);
         const double projectionRange = zoom.transitionTargetProjection - zoom.transitionStartProjection;
@@ -204,6 +206,17 @@ namespace
     void StartZoomTransition(FovZoomState& zoom, float target, double startedAt,
         ZoomTransition transition = ZoomTransition::ZoomIn)
     {
+        // Cubic Hermite in log projection. Presets start promptly and ease
+        // out. Wheel motion starts at rest except during a continuous burst.
+        const bool wheel = transition == ZoomTransition::WheelIn || transition == ZoomTransition::WheelOut;
+        double velocity = 0;
+        if (wheel && zoom.wheelTransition && zoom.transitionActive && zoom.transitionDurationMs > 0)
+        {
+            const double t = std::clamp((startedAt - zoom.transitionStartedAt) / zoom.transitionDurationMs, 0., 1.);
+            const double slope = (1 - t) * (6 * t + zoom.initialSlope * (1 - 3 * t));
+            velocity = (zoom.transitionTargetProjection - zoom.transitionStartProjection) *
+                slope / zoom.transitionDurationMs;
+        }
         zoom.transitionStartValue = zoom.displayedValue;
         zoom.transitionTargetValue = target;
         zoom.transitionStartProjection = LogFovProjection(zoom.displayedValue);
@@ -212,8 +225,13 @@ namespace
         const double deepMs = static_cast<double>(g_zoomConfig.zoomOutDurationAtFov1Ms);
         zoom.transitionDurationMs = regularMs;
         if (target == zoom.displayedValue) zoom.transitionDurationMs = 0.0;
-        else if (transition != ZoomTransition::ZoomIn)
+        else if (transition == ZoomTransition::WheelOut || transition == ZoomTransition::Restore)
             zoom.transitionDurationMs = InterpolateZoomSetting(zoom.displayedValue, regularMs, deepMs);
+        const double range = zoom.transitionTargetProjection - zoom.transitionStartProjection;
+        // A nonnegative starting slope up to three keeps the cubic monotone.
+        zoom.initialSlope = !wheel ? 1.5 : range == 0 ? 0 :
+            std::clamp(velocity * zoom.transitionDurationMs / range, 0., 3.);
+        zoom.wheelTransition = wheel;
         zoom.transitionStartedAt = startedAt;
         zoom.transitionActive = true;
         zoom.restoring = transition == ZoomTransition::Restore;
@@ -225,7 +243,8 @@ namespace
         if (elapsedMs <= 0) return zoom.transitionStartValue;
 
         const double progress = elapsedMs / zoom.transitionDurationMs;
-        const double eased = progress * (2.0 - progress);
+        const double remaining = 1 - progress;
+        const double eased = progress * (progress * (3 - 2 * progress) + zoom.initialSlope * remaining * remaining);
         const double projection = zoom.transitionStartProjection +
             (zoom.transitionTargetProjection - zoom.transitionStartProjection) * eased;
         return static_cast<float>(std::atan(std::exp(projection)) / kFovHalfAngleRadians);
@@ -236,10 +255,13 @@ namespace
         if (steps == 0) return false;
         const float direction = steps < 0 ? 1.f : -1.f;
         const float limit = steps < 0 ? kZoomMaximumFov : kZoomMinimumFov;
-        // Continue a same-direction burst from its committed target. A reversal
-        // starts from the visible FOV so it can move immediately the other way.
-        float nextValue = (zoom.currentZoomValue - zoom.displayedValue) * direction < 0
-            ? zoom.displayedValue : zoom.currentZoomValue;
+        // Retarget from the last successful write. Only unspent travel from
+        // live wheel input in the same direction survives a new notch. Never
+        // inherit a preset, a completed step or motion in the other direction.
+        float nextValue = zoom.displayedValue;
+        if (zoom.transitionActive && zoom.wheelTransition &&
+            (zoom.transitionTargetValue - zoom.displayedValue) * direction > 0)
+            nextValue = zoom.transitionTargetValue;
         const double projectionStep = LogFovProjection(25.f) - LogFovProjection(25.f - kZoomWheelStep);
         for (LONG remaining = steps; remaining != 0 && nextValue != limit; remaining += steps < 0 ? 1 : -1)
         {
@@ -249,11 +271,16 @@ namespace
             nextValue = steps < 0 ? (std::min)({limit, projected, angular})
                 : (std::max)({limit, projected, angular});
         }
-        if (nextValue == zoom.currentZoomValue && (!zoom.transitionActive ||
-            (zoom.currentZoomValue - zoom.displayedValue) * direction >= 0)) return false;
-
-        zoom.currentZoomValue = nextValue;
-        StartZoomTransition(zoom, nextValue, startedAt, steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::ZoomIn);
+        if (nextValue == zoom.displayedValue)
+        {
+            // Cancel an unpainted step away from the limit on immediate reversal.
+            zoom.transitionActive = false;
+            zoom.transitionTargetValue = zoom.displayedValue;
+            return false;
+        }
+        if (zoom.transitionActive && zoom.wheelTransition && nextValue == zoom.transitionTargetValue)
+            return false; // Repeated input near a limit must not restart its ease-out.
+        StartZoomTransition(zoom, nextValue, startedAt, steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::WheelIn);
         return true;
     }
 
@@ -488,10 +515,20 @@ namespace
     volatile LONG g_workerStarted = 0;
     struct ZoomWheelInput
     {
-        LONG delta = 0;
+        LONG steps = 0;
         double receivedAt = 0;
+        bool reversed = false;
+
+        bool Schedule(FovZoomState& zoom) const
+        {
+            // A completed reversal cancels all unpainted travel, even when
+            // another reversal returns to the original direction before drain.
+            if (reversed) zoom.transitionActive = false;
+            return ScheduleZoomWheelTransition(zoom, steps, receivedAt);
+        }
     };
     ZoomWheelInput g_pendingZoomWheel;
+    LONG g_zoomWheelRemainder = 0;
     std::mutex g_zoomWheelMutex;
 
     ZoomWheelInput TakeZoomWheelInput()
@@ -499,7 +536,14 @@ namespace
         std::lock_guard lock(g_zoomWheelMutex);
         return std::exchange(g_pendingZoomWheel, {});
     }
-    LONG g_zoomWheelRemainder = 0;
+
+    void ClearZoomWheelInput()
+    {
+        std::lock_guard lock(g_zoomWheelMutex);
+        g_pendingZoomWheel = {};
+        g_zoomWheelRemainder = 0;
+    }
+
     volatile LONG g_rawWheelEventLogged = 0;
     volatile LONG g_pointerWheelEventLogged = 0;
     volatile LONG g_messageWheelEventLogged = 0;
@@ -1060,6 +1104,16 @@ namespace
         if (length > 0) g_diagnosticWriter.Submit(g_fullBrightLogPath.c_str(), line, static_cast<size_t>(length));
     }
 
+    bool DistinctShortcuts(const ZoomConfig& config)
+    {
+        const int keys[] = {config.zoomKey, config.nametagKey, config.alwaysDayKey,
+            config.fullBrightKey, config.menuKey, config.exitKey};
+        for (size_t i = 0; i < std::size(keys); ++i)
+            for (size_t j = i + 1; j < std::size(keys); ++j)
+                if (keys[i] == keys[j]) return false;
+        return true;
+    }
+
     bool ReadZoomConfig(const std::wstring& configPath, ZoomConfig& config)
     {
         std::wstring decoded;
@@ -1092,16 +1146,15 @@ namespace
         };
         if (!readZoomFloat(L"FirstPersonFov", kZoomMinimumFov, kZoomMaximumFov, loaded.firstPersonFov) ||
             !readZoomFloat(L"ThirdPersonFov", kZoomMinimumFov, kZoomMaximumFov, loaded.thirdPersonFov) ||
-            !readZoomFloat(L"SensitivityAtFov25", 0.0f, 100.0f, loaded.sensitivityAtFov25) ||
-            !readZoomFloat(L"SensitivityAtFov1", 0.0f, 100.0f, loaded.sensitivityAtFov1) ||
-            loaded.sensitivityAtFov1 > loaded.sensitivityAtFov25 ||
+            !readZoomFloat(L"SensitivityAtFov100", 0.0f, 100.0f, loaded.sensitivityAtFov100) ||
             !readZoomFloat(L"CameraSmoothingStrength", 1.0f, 10.0f, loaded.cameraSmoothingStrength)) return false;
-        if (readValue(L"Zoom", L"SensitivityAtFov100", value))
-        {
-            float sensitivity = 0;
-            if (!parseFloat(value, 0.0f, 100.0f, sensitivity)) return false;
-            loaded.sensitivityAtFov100 = sensitivity;
-        }
+        // An explicit new midpoint supersedes the legacy setting without rewriting the INI.
+        if ((readValue(L"Zoom", L"SensitivityAtFov45", value) ||
+             readValue(L"Zoom", L"SensitivityAtFov25", value)) &&
+            !parseFloat(value, 0.0f, 100.0f, loaded.sensitivityAtFov45)) return false;
+        loaded.sensitivityAtFov1 = (std::min)(loaded.sensitivityAtFov1, loaded.sensitivityAtFov45);
+        if (!readZoomFloat(L"SensitivityAtFov1", 0.0f, loaded.sensitivityAtFov45, loaded.sensitivityAtFov1))
+            return false;
         const auto readDuration = [&](const wchar_t* key, ULONGLONG& target)
         {
             if (!readValue(L"Zoom", key, value)) return true;
@@ -1140,12 +1193,8 @@ namespace
         }
         if (!readKey(L"Zoom", loaded.zoomKey) || !readKey(L"Nametag", loaded.nametagKey) ||
             !readKey(L"AlwaysDay", loaded.alwaysDayKey) || !readKey(L"FullBright", loaded.fullBrightKey) ||
-            !readKey(L"SafeDetach", loaded.exitKey)) return false;
-        const int keys[] = {loaded.zoomKey, loaded.nametagKey, loaded.alwaysDayKey, loaded.fullBrightKey,
-            'K', loaded.exitKey};
-        for (size_t i = 0; i < std::size(keys); ++i)
-            for (size_t j = i + 1; j < std::size(keys); ++j)
-                if (keys[i] == keys[j]) return false;
+            !readKey(L"ClientMenu", loaded.menuKey) || !readKey(L"SafeDetach", loaded.exitKey)) return false;
+        if (!DistinctShortcuts(loaded)) return false;
         config = loaded;
         return true;
     }
@@ -1632,7 +1681,6 @@ namespace
             if (g_zoom.restoring && fov::SameTarget(target, g_zoom.target) &&
                 ZoomBoundsActive(values) && SameFloatBits(values[2], g_zoom.displayedValue))
             {
-                g_zoom.currentZoomValue = zoomFov;
                 StartZoomTransition(g_zoom, zoomFov, pressedAt);
                 LogZoomStatus("zoom-restarted-during-restore");
                 FinishReleasedZoomPress(releasedAfterMs);
@@ -1657,7 +1705,6 @@ namespace
         g_zoom.originalMinimumValue = values[0];
         g_zoom.originalMaximumValue = values[1];
         g_zoom.originalValue = values[2];
-        g_zoom.currentZoomValue = zoomFov;
         g_zoom.displayedValue = values[2];
         g_zoom.transitionActive = true;
         g_zoom.restoring = false;
@@ -1680,8 +1727,7 @@ namespace
             std::fabs(verify[2] - values[2]) < kFovMatchTolerance)
         {
             g_zoomRestorePending = false;
-            TakeZoomWheelInput();
-            g_zoomWheelRemainder = 0;
+            ClearZoomWheelInput();
             StartZoomTransition(g_zoom, zoomFov, pressedAt);
             LogZoomStatus("zoom-started");
             SetOverlayMessage(L"Zooming; release Zoom key to restore", RGB(135, 255, 170));
@@ -1721,27 +1767,17 @@ namespace
         }
     }
 
-    void ClearZoomWheelInput()
-    {
-        std::lock_guard lock(g_zoomWheelMutex);
-        g_pendingZoomWheel = {};
-        g_zoomWheelRemainder = 0;
-    }
-
     void ApplyZoomWheel(HWND gameWindow, bool f6Down)
     {
-        const auto pending = TakeZoomWheelInput();
         if (!g_zoom.active || g_zoom.restoring || g_zoomRestorePending || !f6Down ||
             !ModuleShortcutsAllowed(gameWindow) || ShortcutNeedsRelease(g_zoomConfig.zoomKey))
         {
-            g_zoomWheelRemainder = 0;
+            ClearZoomWheelInput();
             return;
         }
 
-        const LONG accumulated = g_zoomWheelRemainder + pending.delta;
-        const LONG steps = accumulated / WHEEL_DELTA;
-        g_zoomWheelRemainder = accumulated - steps * WHEEL_DELTA;
-        if (steps == 0) return;
+        const auto pending = TakeZoomWheelInput();
+        if (!pending.steps) return;
 
         fov::Target current;
         float values[5]{};
@@ -1770,7 +1806,7 @@ namespace
             return;
         }
 
-        if (!ScheduleZoomWheelTransition(g_zoom, steps, pending.receivedAt)) return;
+        if (!pending.Schedule(g_zoom)) return;
         float verify[5]{};
         if (!ReadVerifiedTarget(g_zoom.target.options, current, verify) ||
             !fov::SameTarget(current, g_zoom.target) ||
@@ -1913,9 +1949,22 @@ namespace
     void QueueZoomWheel(SHORT delta)
     {
         std::lock_guard lock(g_zoomWheelMutex);
-        const bool wake = g_pendingZoomWheel.delta == 0;
-        g_pendingZoomWheel.delta += delta;
-        // A partial notch starts the clock when the completing input arrives.
+        // Discard only unfinished travel on reversal. Complete notches keep
+        // their order and completion time, even across worker drains.
+        if ((delta > 0 && g_zoomWheelRemainder < 0) || (delta < 0 && g_zoomWheelRemainder > 0))
+            g_zoomWheelRemainder = 0;
+        const LONG accumulated = g_zoomWheelRemainder + delta;
+        g_zoomWheelRemainder = accumulated % WHEEL_DELTA;
+        const LONG steps = accumulated / WHEEL_DELTA;
+        if (!steps) return;
+        const bool wake = !g_pendingZoomWheel.steps;
+        if (!wake && (steps < 0) != (g_pendingZoomWheel.steps < 0))
+        {
+            g_pendingZoomWheel.reversed = true;
+            g_pendingZoomWheel.steps = 0;
+        }
+        g_pendingZoomWheel.steps = static_cast<LONG>(std::clamp<long long>(
+            static_cast<long long>(g_pendingZoomWheel.steps) + steps, LONG_MIN, LONG_MAX));
         g_pendingZoomWheel.receivedAt = ZoomTimeMs();
         if (wake) WakeZoomWorker();
     }
@@ -3046,7 +3095,15 @@ namespace
 
     bool IsMenuShortcut(DWORD key)
     {
-        return key == 'K';
+        return key == static_cast<DWORD>(g_zoomConfig.menuKey);
+    }
+
+    void ReconcileMenuShortcut(int key, bool held)
+    {
+        // A passed-through key may have been released while the game was
+        // inactive. Suppressed presses do not reliably appear in async state,
+        // so only their actual hook release may clear them.
+        if (!g_menuKeysCaptured[key]) g_menuKeysDown[key] = held;
     }
 
     bool CaptureMenuKey(const KBDLLHOOKSTRUCT& key, bool down, bool up)
@@ -3066,7 +3123,9 @@ namespace
         if (!open && (!IsMenuShortcut(vk) || !MenuHostReady())) return false;
         const HWND game = g_trackedGameWindow;
         if (!IsGameActive(game) || !screens::AllowsShortcuts()) return false;
-        if (g_menuKeysPending.size() < 64) g_menuKeysPending.push_back(static_cast<int>(vk));
+        if (g_menuKeysPending.size() >= 64) return false;
+        g_menuKeysPending.push_back(static_cast<int>(vk));
+        WakeZoomWorker();
         captured = true;
         return true;
     }
@@ -3161,7 +3220,6 @@ namespace
         if (complete)
         {
             g_zoom.displayedValue = g_zoom.transitionTargetValue;
-            if (!g_zoom.restoring) g_zoom.currentZoomValue = g_zoom.transitionTargetValue;
             g_zoom.transitionActive = false;
             if (g_zoom.restoring)
             {
@@ -3475,6 +3533,8 @@ namespace
         // The build compatibility policy is determined once, during startup.
         next.allowUnsupportedGameVersion = g_zoomConfig.allowUnsupportedGameVersion;
         const bool changedKey = next.zoomKey != g_zoomConfig.zoomKey;
+        if (next.menuKey != g_zoomConfig.menuKey)
+            ReconcileMenuShortcut(next.menuKey, (GetAsyncKeyState(next.menuKey) & 0x8000) != 0);
         if (next.exitKey != g_zoomConfig.exitKey) g_pendingDetach = false;
         for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
             {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
@@ -3512,7 +3572,6 @@ namespace
         }
         else if (retarget)
         {
-            g_zoom.currentZoomValue = target;
             StartZoomTransition(g_zoom, target, ZoomTimeMs());
         }
     }
@@ -3544,9 +3603,9 @@ namespace
         case MenuTransition: return {L"Zoom", L"TransitionDurationMs", double(config.transitionDurationMs), 1, 10000, 25};
         case MenuZoomOutDuration: return {L"Zoom", L"ZoomOutDurationAtFov1Ms", double(config.zoomOutDurationAtFov1Ms), 1, 10000, 25};
         case MenuSensitivity100: return {L"Zoom", L"SensitivityAtFov100",
-            config.sensitivityAtFov100.value_or(config.sensitivityAtFov25), 0, 100, 1};
-        case MenuSensitivity25: return {L"Zoom", L"SensitivityAtFov25", config.sensitivityAtFov25, config.sensitivityAtFov1, 100, 1};
-        case MenuSensitivity1: return {L"Zoom", L"SensitivityAtFov1", config.sensitivityAtFov1, 0, config.sensitivityAtFov25, 0.1};
+            config.sensitivityAtFov100, 0, 100, 1};
+        case MenuSensitivity45: return {L"Zoom", L"SensitivityAtFov45", config.sensitivityAtFov45, config.sensitivityAtFov1, 100, 1};
+        case MenuSensitivity1: return {L"Zoom", L"SensitivityAtFov1", config.sensitivityAtFov1, 0, config.sensitivityAtFov45, 0.1};
         case MenuSmoothing: return {L"Zoom", L"CameraSmoothingEnabled", double(config.cameraSmoothingEnabled), 0, 1, 0};
         case MenuSmoothingStrength: return {L"Zoom", L"CameraSmoothingStrength", config.cameraSmoothingStrength, 1, 10, 1};
         case MenuNametagHud: return {L"nametag", L"show_when_hud_hidden", double(config.showNametagWhenHudHidden), 0, 1, 0};
@@ -3584,7 +3643,7 @@ namespace
         case MenuTransition: nextConfig.transitionDurationMs = static_cast<ULONGLONG>(next); break;
         case MenuZoomOutDuration: nextConfig.zoomOutDurationAtFov1Ms = static_cast<ULONGLONG>(next); break;
         case MenuSensitivity100: nextConfig.sensitivityAtFov100 = static_cast<float>(next); break;
-        case MenuSensitivity25: nextConfig.sensitivityAtFov25 = static_cast<float>(next); break;
+        case MenuSensitivity45: nextConfig.sensitivityAtFov45 = static_cast<float>(next); break;
         case MenuSensitivity1: nextConfig.sensitivityAtFov1 = static_cast<float>(next); break;
         case MenuSmoothing: nextConfig.cameraSmoothingEnabled = next != 0; break;
         case MenuSmoothingStrength: nextConfig.cameraSmoothingStrength = static_cast<float>(next); break;
@@ -3615,22 +3674,30 @@ namespace
 
     void EditMenuValue(Control row, int key)
     {
-        if (row == ActivationKey)
+        if (row == ActivationKey || row == OpenKey)
         {
             auto nextConfig = g_zoomConfig;
             const auto name = KeyName(key);
-            if (name.empty() || key == 'K' || key == nextConfig.nametagKey || key == nextConfig.alwaysDayKey ||
-                key == nextConfig.fullBrightKey || key == nextConfig.exitKey)
+            if (row == OpenKey) nextConfig.menuKey = key;
+            else nextConfig.zoomKey = key;
+            if (name.empty() || !DistinctShortcuts(nextConfig))
             {
                 g_menuFeedback = L"Choose a supported, unused shortcut.";
                 return;
             }
-            if (!toolkitini::SaveValue(g_toolkitConfigPath, L"Shortcuts", L"Zoom", name.c_str()))
+            bool valid = true;
+            const auto validate = [&](const std::wstring& candidate)
             {
-                g_menuFeedback = L"Could not save the shortcut.";
+                valid = ReadZoomConfig(candidate, nextConfig) &&
+                    (row == OpenKey ? nextConfig.menuKey : nextConfig.zoomKey) == key;
+                return valid;
+            };
+            if (!toolkitini::SaveValue(g_toolkitConfigPath, L"Shortcuts",
+                row == OpenKey ? L"ClientMenu" : L"Zoom", name.c_str(), validate))
+            {
+                g_menuFeedback = valid ? L"Could not save the shortcut." : L"Check the settings and shortcut conflicts.";
                 return;
             }
-            nextConfig.zoomKey = key;
             ++g_settingsRevision;
             ApplyLiveZoomConfig(nextConfig);
             g_menuEditing = false;
@@ -3640,7 +3707,7 @@ namespace
         if (key == VK_RETURN)
         {
             wchar_t* end = nullptr;
-            const double value = row == MenuSensitivity100 || row == MenuSensitivity25 || row == MenuSensitivity1 ?
+            const double value = row == MenuSensitivity100 || row == MenuSensitivity45 || row == MenuSensitivity1 ?
                 std::wcstof(g_menuEditValue.c_str(), &end) : std::wcstod(g_menuEditValue.c_str(), &end);
             if (end == g_menuEditValue.c_str() || *end)
                 g_menuFeedback = L"Enter a number.";
@@ -3691,11 +3758,11 @@ namespace
             break;
         case MenuNametagHud: case MenuSmoothing: SaveMenuNumber(control, !setting.value); break;
         default:
-            if (setting.key || control == ActivationKey)
+            if (setting.key || control == ActivationKey || control == OpenKey)
             {
                 g_menuEditing = true;
                 g_menuEditValue.clear();
-                g_menuFeedback = control == ActivationKey ? L"Press a new shortcut." : L"Type a value and press Enter.";
+                g_menuFeedback = !setting.key ? L"Press a new shortcut." : L"Type a value and press Enter.";
             }
         }
     }
@@ -3773,9 +3840,9 @@ namespace
             g_menuDirty = true;
             return;
         }
-        if (key == 'K' || key == VK_ESCAPE)
+        if (IsMenuShortcut(key) || key == VK_ESCAPE)
         {
-            const bool open = key == 'K' && !g_menuOpen.load() && MenuHostReady();
+            const bool open = IsMenuShortcut(key) && !g_menuOpen.load() && MenuHostReady();
             if (!open) { CloseMenu(); return; }
             if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                 GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000)
@@ -3866,8 +3933,8 @@ namespace
             }
         }
         view.values[ActivationKey] = KeyName(g_zoomConfig.zoomKey);
-        view.values[OpenKey] = L"K";
-        view.values[CloseKeys] = L"Esc / K";
+        view.values[OpenKey] = KeyName(g_zoomConfig.menuKey);
+        view.values[CloseKeys] = L"Esc / " + view.values[OpenKey];
         if (g_menuEditing) view.values[view.navigation.Selected()] = g_menuEditValue + L"_";
         return view;
     }
@@ -4104,6 +4171,7 @@ namespace
             }
             else
             {
+                ReconcileMenuShortcut(g_zoomConfig.menuKey, (GetAsyncKeyState(g_zoomConfig.menuKey) & 0x8000) != 0);
                 LogZoomStatus("zoom-keyboard-hooked");
             }
         }
@@ -4149,6 +4217,8 @@ namespace
                 detachWasDown = detachDown;
             }
             const bool gameplay = foreground && screens::AllowsShortcuts();
+            if (!gameplay || !shortcutsWereAllowed)
+                ReconcileMenuShortcut(g_zoomConfig.menuKey, (GetAsyncKeyState(g_zoomConfig.menuKey) & 0x8000) != 0);
             if (stopWhenRestored || !gameWindow)
             {
                 CloseMenu();

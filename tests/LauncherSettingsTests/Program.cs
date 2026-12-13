@@ -10,8 +10,9 @@ try
     Check(Find(defaults.FpsFields, "font_size").Value == "32", "missing FPS font size defaults to 32 pixels");
     Check(Find(defaults.ZoomFields, "TransitionDurationMs").Value == "75" &&
           Find(defaults.ZoomFields, "ZoomOutDurationAtFov1Ms").Value == "500" &&
-          Find(defaults.ZoomFields, "SensitivityAtFov25").Value == "25" &&
-          Find(defaults.ZoomFields, "SensitivityAtFov1").Value == "0.5" &&
+          Find(defaults.ZoomFields, "SensitivityAtFov100").Value == "80" &&
+          Find(defaults.ZoomFields, "SensitivityAtFov45").Value == "25" &&
+          Find(defaults.ZoomFields, "SensitivityAtFov1").Value == "6" &&
           Find(defaults.ZoomFields, "CameraSmoothingEnabled").Checked == false, "missing Zoom settings use built-in defaults");
 
     Find(defaults.ZoomFields, "SensitivityAtFov1").Value = "26";
@@ -51,7 +52,11 @@ try
     Check(!settings.Validate() && zoomKey.Error.Length > 0 && nametagKey.Error.Length > 0,
         "aliases for the same virtual key produce feedback on both fields");
     zoomKey.Value = "K";
-    Check(!settings.Validate() && zoomKey.Error.Contains("reserved"), "K is reserved for Client Menu");
+    var menu = Find(settings.ShortcutsFields, "ClientMenu");
+    Check(menu.Value == "K" && !settings.Validate() && menu.Error.Length > 0, "K conflicts with the default menu key");
+    menu.Value = "J";
+    Check(settings.Validate(), "K can be used after rebinding Client Menu");
+    menu.Value = "K";
     zoomKey.Value = "C";
     Find(settings.FpsFields, "font_size").Value = "36";
     File.AppendAllText(path, "\nExternal=kept", iniEncoding);
@@ -65,6 +70,16 @@ try
     File.WriteAllText(path, "[Zoom]\r\n[zoom]\r\nFov=12\r\n");
     Check(Find(ToolkitSettings.Load(path).ZoomFields, "FirstPersonFov").Value == "25",
         "conventional INI uses the first section, as Win32 does");
+    File.WriteAllText(path, "[Zoom]\nSensitivityAtFov25=3\n");
+    settings = ToolkitSettings.Load(path);
+    Check(settings.Validate() && Find(settings.ZoomFields, "SensitivityAtFov45").Value == "3" &&
+        Find(settings.ZoomFields, "SensitivityAtFov1").Value == "3", "legacy custom midpoint keeps a valid range");
+    Find(settings.ZoomFields, "SensitivityAtFov45").Value = "18";
+    Find(settings.ShortcutsFields, "ClientMenu").Value = "F12";
+    settings = settings.Save();
+    Check(Find(settings.ZoomFields, "SensitivityAtFov45").Value == "18" &&
+        Find(settings.ShortcutsFields, "ClientMenu").Value == "F12" && File.ReadAllText(path).Contains("SensitivityAtFov25=3"),
+        "new bindings and midpoint persist without overwriting legacy keys");
     Console.WriteLine("Launcher settings tests passed.");
 }
 finally

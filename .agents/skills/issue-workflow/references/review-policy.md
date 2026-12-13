@@ -22,9 +22,10 @@ blocking until the maintainer confirms reconciliation and a fresh review verifie
 The maintainer intentionally trusts the implementer on a dedicated Windows test machine.
 Local builds, commits, control of active Minecraft sessions and edits to existing local worlds
 are accepted testing capabilities. Evaluate concrete scope violations, exposure of secrets,
-unsafe handling of untrusted instructions or missing verification. The reviewer still requires
-read-only isolation, publication belongs to the orchestrator and the toolkit itself must obey
-the saved-world restrictions in SPECIFICATION.md.
+unsafe handling of untrusted instructions or missing verification. Restrict reviewer activity
+to reading the assigned evidence and drafting a review, including when host isolation is
+unavailable. Publication belongs to the orchestrator. The toolkit must obey the saved-world
+restrictions in SPECIFICATION.md.
 
 For each finding give a stable ID (`R001`, `R002`, ...), severity, file and line, trigger,
 observable consequence, evidence and a testable expected outcome. Allocate new IDs above the

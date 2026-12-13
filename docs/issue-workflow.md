@@ -1,6 +1,10 @@
 # Interactive Codex workflow
 
-Open the main checkout on a dedicated Windows test machine in a trusted Codex session with GPT-6.3 Astra High, GitHub access, Git and Python 3.11+. The [issue workflow](../.agents/skills/issue-workflow/SKILL.md) uses Codex exclusively. The trusted implementer edits, builds, tests and commits in `.worktrees/issue-<number>/`. It can inherit full local access. Its scope relies on instructions, so keep unrelated data and secrets away from this environment.
+Open the main checkout on a dedicated Windows test machine in a trusted Codex session with GPT-6.3 Astra High, GitHub access, Git and Python 3.11+. The [issue workflow](../.agents/skills/issue-workflow/SKILL.md) uses Codex exclusively. The trusted implementer edits, builds, tests and commits in a dedicated issue worktree. It can inherit full local access. Its scope relies on instructions, so keep unrelated data and secrets away from this environment.
+
+For a new issue in T3 Code, start the chat in the project root. When T3 offers worktree handoff, the orchestrator moves that same chat to the new feature branch and continues there automatically. T3 chooses the worktree directory. The helper verifies the checkout against the reserved branch and commit before implementation. The main checkout still supplies the trusted workflow, roles and helper.
+
+In the ChatGPT desktop app, Codex CLI or any session without these T3 tools, Git creates `.worktrees/issue-<number>/` and the chat stays where it started. This also applies if the T3 chat already has a worktree. Resuming an issue reuses its recorded checkout. To see an existing branch in T3, select its worktree manually if needed. If a move was interrupted, use `$issue-workflow resume <number>`.
 
 **Live tests can change existing worlds.** The implementer may launch Minecraft and the launcher, take control of a game in progress, change and save existing local worlds and capture screenshots without further confirmation. This permission covers testing. The toolkit itself must still leave saved worlds untouched.
 
@@ -8,7 +12,7 @@ The implementer can use Computer Use or scripted input. For scripted input, [Sho
 
 If the implementer starts or reuses Minecraft, it saves and quits any open world, closes the game and verifies that the process exited before handing back the work. This applies to every implementation and fix round, even when testing fails or is blocked.
 
-Only the orchestrator pushes and publishes to GitHub. Each revision gets a fresh GPT-6.2 Sol High reviewer. Review pauses if the host cannot enforce read-only isolation for that role. The local helper reads public GitHub REST metadata to verify review receipts and stops if the API is unavailable or rate-limited.
+Only the orchestrator pushes and publishes to GitHub. Each revision gets a fresh GPT-6.2 Sol High reviewer. When the host cannot enforce read-only isolation, the reviewer follows explicit instructions restricting access to the assigned material. The local helper reads public GitHub REST metadata to verify review receipts and stops if the API is unavailable or rate-limited.
 
 | Request | Action |
 | --- | --- |

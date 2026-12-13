@@ -49,13 +49,18 @@ Link the issue and PR in T3 when available.
 - `$issue-workflow resume 135` continues that **issue**. Check status in both checkouts where
   present and follow the [recovery rules](references/escalation-policy.md).
 
-For issue modes run the trusted helper from the main checkout. In PowerShell set
-`$wf = '.agents/skills/issue-workflow/scripts/workflow.py'`. Substitute actual arguments.
-Stop on any failed transition. Keep one orchestrator per issue.
+Locate the trusted main checkout on entry and again after a handoff. Use the parent of
+`git rev-parse --path-format=absolute --git-common-dir` and verify it against the main
+entry in `git worktree list` and the expected origin. Read this skill, its references
+and role definitions there, even when the thread opens in the issue checkout.
+Run **every** helper command with that main directory as the shell working directory.
+In PowerShell set `$wf = '.agents/skills/issue-workflow/scripts/workflow.py'`.
+Substitute actual arguments. Stop on any failed transition. Keep one orchestrator per issue.
 
-1. Run `python $wf start 135 --branch feature/135-short-description` for a new issue or
-   `python $wf resume 135` for existing work. Use `--allow-dirty-main` only with explicit
-   authorization. Verify the returned root, branch and base.
+1. For a new issue follow [worktree selection](#worktree-selection). For existing work
+   run `python $wf resume 135` and follow the recorded phase. Use `--allow-dirty-main`
+   only with explicit authorization. Verify the returned root, branch and base. Never
+   dispatch the implementer while the phase is `handoff`.
 2. Give the implementer the verified worktree path, branch, revision, requirements and relevant
    PR evidence. Have it implement, run local checks including `.\build.ps1 -Test` for code
    changes, perform applicable live checks and commit locally. Verify the returned commit,
@@ -75,6 +80,41 @@ Stop on any failed transition. Keep one orchestrator per issue.
    evidence. Run `python $wf complete 135 136 <head-sha>`. Report PR, branch, revision,
    findings, build, automated tests, CI and live results separately. Preserve the worktree
    until after manual merge and verification that no local work would be lost.
+
+## Worktree selection
+
+For a **new issue** discover `t3_worktree_status` and `t3_worktree_handoff` at runtime.
+If both are available, call `t3_worktree_status` first. Verify `projectWorkspaceRoot`
+matches the trusted main checkout. A failed status check or a different project needs
+reconciliation. Never use a handoff for a standalone review or an existing checkout.
+
+- **Git fallback.** If the tools are absent (including plain Codex sessions) or the
+  thread already has a worktree, run `python $wf start 135 --branch feature/135-short-description`.
+  This creates `.worktrees/issue-135/`. Use the returned path for the implementer and
+  report where the thread remains. Continue at step 2 without requiring a manual switch.
+- **T3 with an unattached thread.** Run
+  `python $wf start 135 --branch feature/135-short-description --t3-handoff`.
+  Verify phase `handoff`, the reserved branch and freshly fetched base SHA. This saves
+  the reservation without creating a branch. Call `t3_worktree_handoff` as the **last
+  action of the turn** with the returned `branch`, `baseRef: "origin/main"`,
+  `startFromOrigin: true`, `runSetupScript: false` and a nonempty `continuationPrompt`.
+  Keep the same orchestrator thread. Include the actual issue, trusted main path,
+  branch, base SHA and all user constraints (especially local-only limits) in the prompt.
+  Use the following continuation, substituting those values before sending it.
+
+  > Continue `$issue-workflow resume 135` from the trusted skill at `<main>`. The pending
+  > T3 handoff is for `<branch>` at `<base SHA>`. Preserve `<user constraints>`. Check
+  > `t3_worktree_status` and complete the handoff from the main checkout before step 2.
+  > Do not start a new issue or create another worktree.
+
+On continuation, if the handoff receipt is available, require `startedFromOrigin: true`
+and a skipped or absent setup script. Run
+`t3_worktree_status` again. Require `attached: true`, the same project root, the reserved
+branch and the current checkout at `worktreePath`. Check Git status in both checkouts.
+From trusted main run `python $wf resume 135 --worktree "<absolute worktreePath>"`.
+The helper checks registration, repository, branch, clean checkout and exact reserved
+SHA before it records the path. Verify phase `implement` and continue at step 2.
+For an interrupted move use the [recovery rules](references/escalation-policy.md).
 
 ## Before each push or PR publication
 

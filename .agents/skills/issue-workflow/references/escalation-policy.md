@@ -35,6 +35,16 @@ reserved SHA and IDs with Git status, remote head, review submissions, thread re
 and prior user decisions. Reuse an existing implementer when possible. After a lost session,
 brief a replacement from the reconciled evidence. Preserve local changes and all counters.
 
+- `handoff`: T3 may have moved the thread even if its response or continuation was lost.
+  Plain `resume` only reports the pending reservation. Compare T3 status with the reserved
+  branch, `git worktree list` and the local and remote refs. If attached to the expected
+  checkout, finish [worktree selection](../SKILL.md#worktree-selection) with
+  `resume <issue> --worktree "<absolute path>"`. If T3 is unavailable, the same command
+  can verify an existing checkout after matching its registered path, branch and base.
+  If the move definitely never started and both branch and worktree are absent, reuse
+  the existing reservation for the T3 call. On ambiguity or mismatch, pause for
+  reconciliation. Never repeat `start`, silently fall back to another checkout or reset
+  work. After binding, ordinary `resume` uses the recorded path on every host.
 - `initializing`: the helper saved the branch and exact fetched base before checkout. Resume
   validates the existing worktree or creates it if both branch and worktree are absent.
   Inspect any partial or mismatched checkout manually. Never reset or discard files.

@@ -23,6 +23,12 @@ as a tester. The shipped toolkit must still obey the specification's saved-world
 Check that the tested build is active. State which scenario and result you actually observed.
 If the session or tools cannot support a required check, report the specific missing evidence.
 
+Computer Use is allowed. For custom mouse or keyboard automation, wrap each complete
+input sequence in PowerShell 7 with `& $borderPath -Action { ... }`, using the trusted
+main checkout's .agents/skills/issue-workflow/scripts/Show-ControlBorder.ps1. Keep the
+blue border visible through the last input release. If it cannot start, use Computer
+Use or report the blocker. Keep checking the target window before sending input.
+
 Before returning from each implementation or fix round, close Minecraft if you started or
 reused it, even if testing failed or was blocked. Save and quit any open world, wait for
 saving to finish, then exit the game normally. F10 only detaches the module. Verify that

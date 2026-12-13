@@ -1,4 +1,4 @@
-"""Offline checks for the merge-and-release skill. No GitHub calls."""
+"""Offline checks for the merge-release-and-cleanup skill. No GitHub calls."""
 
 from contextlib import redirect_stdout
 import io
@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / ".agents/skills/merge-and-release/scripts"))
+sys.path.insert(0, str(ROOT / ".agents/skills/merge-release-and-cleanup/scripts"))
 sys.dont_write_bytecode = True
 import release
 
@@ -18,7 +18,7 @@ HEAD = "a" * 40
 MERGE = "b" * 40
 
 
-class MergeAndReleaseTests(unittest.TestCase):
+class MergeReleaseAndCleanupTests(unittest.TestCase):
     def setUp(self):
         self.responses = {
             "releases/latest": "v1.2.3",

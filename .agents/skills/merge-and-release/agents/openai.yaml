@@ -1,3 +1,0 @@
-interface:
-  display_name: "Merge and Release"
-  short_description: "Merge one PR into main and release the next patch"

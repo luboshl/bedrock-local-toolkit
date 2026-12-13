@@ -1,0 +1,3 @@
+interface:
+  display_name: "Merge, Release and Cleanup"
+  short_description: "Merge a PR, release a patch and clean up its branch and worktree"

@@ -100,6 +100,12 @@ These are test actions. All specification limits on the toolkit itself still app
 Verify that the current build was exercised and report the scenario, result and any gaps.
 Request manual help only for a required observation the implementer cannot obtain.
 
+The implementer may use Computer Use or custom automation. For scripted desktop input,
+pass the trusted main checkout's [Show-ControlBorder.ps1](scripts/Show-ControlBorder.ps1)
+path to the implementer. Run each sequence in PowerShell 7 with
+`& $borderPath -Action { ... }` so the blue screen border covers the entire sequence,
+including waits and input release. Computer Use uses its own indicators.
+
 Before handing back each implementation or fix round, the implementer must close any
 Minecraft session it started or reused, even if a check failed or was blocked. It must
 save and quit any open world, exit the game normally and verify that the game process

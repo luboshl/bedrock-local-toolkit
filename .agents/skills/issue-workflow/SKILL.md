@@ -59,8 +59,9 @@ Stop on any failed transition. Keep one orchestrator per issue.
 2. Give the implementer the verified worktree path, branch, revision, requirements and relevant
    PR evidence. Have it implement, run local checks including `.\build.ps1 -Test` for code
    changes, perform applicable live checks and commit locally. Verify the returned commit,
-   diff, scope, worktree status and evidence. Stop here for local-only work. Apply the CI
-   checks below before pushing that exact commit and before creating or updating the PR.
+   diff, scope, worktree status and evidence. After live checks, confirm that the implementer
+   reported whether Minecraft exited. Stop here for local-only work. Apply the CI checks
+   below before pushing that exact commit and before creating or updating the PR.
 3. Check CI and local results before review. Use the host PR watch where available. Allow
    one CI correction before each review. Escalate a second failure. Select the reviewer
    access mode before reserving a review with
@@ -98,6 +99,11 @@ the UI and take screenshots on the dedicated test machine without further confir
 These are test actions. All specification limits on the toolkit itself still apply.
 Verify that the current build was exercised and report the scenario, result and any gaps.
 Request manual help only for a required observation the implementer cannot obtain.
+
+Before handing back each implementation or fix round, the implementer must close any
+Minecraft session it started or reused, even if a check failed or was blocked. It must
+save and quit any open world, exit the game normally and verify that the game process
+exited. F10 alone leaves Minecraft running.
 
 ## Review and publication
 

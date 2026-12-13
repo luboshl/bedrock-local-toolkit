@@ -15,11 +15,15 @@ void TestLayout()
 {
     Navigation nav;
     Layout layout(2566, 1440, nav);
-    Check(layout.panel.Width > 1560 && layout.panel.Width < 1570 && std::abs(layout.items[0].rect.Width - 216.f) < .01f,
+    Check(layout.panel.Width > 1790 && layout.panel.Width < 1810 && std::abs(layout.items[0].rect.Width - 277.f) < 1.f,
         "reference proportions");
     for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {2566, 1440}})
     {
         Layout home(dimensions.first, dimensions.second, nav);
+        const auto& tile = home.items[1].rect;
+        Check(home.items.size() == 7 && tile.Width / tile.Height > 1.8f && tile.Width / tile.Height < 2.1f &&
+            std::abs(home.items[2].rect.X - tile.GetRight() - (home.items[4].rect.Y - tile.GetBottom())) < .01f,
+            "Home has a compact three-by-two grid with equal gaps");
         const auto& avatar = home.items.front().rect;
         Check(std::abs(avatar.Y - home.panel.Y - (home.viewport.Y - avatar.GetBottom())) < .01f &&
             std::abs(avatar.X * 2 + avatar.Width - dimensions.first) < .01f,
@@ -44,8 +48,18 @@ void TestLayout()
             const float left = end.items[1].rect.X - end.panel.X;
             Check(end.items.back().control == Controls(page).back() &&
                 std::abs(left - (end.panel.GetRight() - lastBox.GetRight())) < .01f &&
-                std::abs(left - (end.panel.GetBottom() - lastBox.GetBottom())) < .01f,
-                "The last visible box has equal left, right and bottom panel margins");
+                std::abs(left - (end.panel.GetBottom() - end.viewport.GetBottom())) < .01f &&
+                std::abs(start.items[1].rect.Y - start.viewport.Y) < .01f,
+                "equal viewport margins and short lists start below the header");
+            if (page != Page::Home)
+            {
+                const auto& avatar = start.items.front().rect;
+                Check(std::abs(avatar.Y - start.panel.Y - left) < .01f &&
+                    std::abs(avatar.X - start.panel.X - left) < .01f &&
+                    avatar.GetRight() < start.title.X && avatar.Width < start.panel.Height * .2f &&
+                    std::abs(start.title.X * 2 + start.title.Width - dimensions.first) < .01f,
+                    "small top-left portrait and centered title");
+            }
         }
         for (const auto& item : compact.items)
         {
@@ -67,9 +81,22 @@ void TestLayout()
     Check(nav.Selected() == BlurStrength, "keyboard navigation skips the fixed closing label");
     const Layout general(640, 360, nav);
     const auto row = general.items.back().rect;
-    const auto track = Layout::BlurTrack(row);
-    Check(Layout::BlurAt(row, row.X) == 0 && Layout::BlurAt(row, row.GetRight()) == kMaxBlur &&
-        Layout::BlurAt(row, track.X + track.Width / 2) == kMaxBlur / 2, "slider range and midpoint");
+    const RowParts parts(row, BlurStrength);
+    Check(parts.OnSlider(parts.track.X, parts.track.Y) && !parts.OnSlider(parts.value.X, parts.value.Y) &&
+        parts.label.GetRight() < parts.track.X && parts.track.GetRight() < parts.value.X,
+        "track, label and value use separate bounds");
+    HomeMotion motion;
+    Check(motion.Advance(MenuZoom, 100) && motion.scale[MenuZoom] > 0 && !motion.scale[MenuFps],
+        "hover expands only the pointed tile");
+    const auto& tile = layout.items[1].rect;
+    Check(layout.Hit(tile.X - 1, tile.Y + tile.Height / 2, &motion) == 1 &&
+        layout.Hit(tile.X - 1, tile.Y + tile.Height / 2) == -1, "expanded Home edges remain clickable");
+    motion.Press(MenuZoom, 100);
+    Check(motion.Advance(MenuZoom, 125) && motion.scale[MenuZoom] < 0, "press contracts the hovered tile");
+    for (int i = 0; i < 15; ++i) motion.Advance(MenuZoom, 200 + i * 25);
+    Check(motion.scale[MenuZoom] > 0, "release returns to the hover size");
+    for (int i = 0; i < 15; ++i) motion.Advance(-1, 600 + i * 25);
+    Check(!motion.scale[MenuZoom] && !motion.Advance(-1, 1000), "idle Home stops requesting frames");
     nav.Show(Page::Zoom);
     Layout first(320, 200, nav);
     Layout last(320, 200, nav, static_cast<float>(first.maxScroll));
@@ -153,13 +180,13 @@ void CheckTitles(const Layout& layout, int width, const std::vector<BYTE>& pixel
             if (visible && !inLine) ++lines;
             inLine = visible;
         }
-        Check(lines == (item.control == MenuBright ? 2 : 1), "only Full Bright has two lines");
+        Check(lines == (item.control == MenuBright || item.control == MenuDay ? 2 : 1), "two-line module titles");
         Check(left > bounds.X && right < bounds.GetRight() && top > bounds.Y && bottom < bounds.GetBottom(),
             "Home title fits inside its tile");
         Check(std::abs(left + right + 1 - bounds.X - bounds.GetRight()) < 3 &&
             std::abs(top + bottom + 1 - bounds.Y - bounds.GetBottom()) < 3,
             "Home title is centered by its ink");
-        Check(bottom - top + 1 >= 2 * layout.fontSize, "all six Minecraft Ten headings use the larger scale");
+        Check(bottom - top + 1 >= 1.25f * layout.fontSize, "all six Minecraft Ten headings use the reference scale");
     }
 }
 
@@ -218,7 +245,47 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                                 "each settled wheel step displays only complete, equally sized rows");
                 }
             }
+            view.values[ActivationKey] = L"T";
+            view.values[MenuFirstFov] = L"70";
+            view.progress[MenuFirstFov] = .5f;
             Check(painter.Draw(bitmap, layout, view), "draw menu");
+            if (page == Page::Zoom)
+            {
+                const RowParts parts(layout.Find(MenuFirstFov)->rect, MenuFirstFov);
+                const auto& track = parts.track;
+                const auto pixel = [&](float x, float y)
+                {
+                    Gdiplus::Color color;
+                    Check(bitmap.GetPixel(int(x), int(y), &color) == Gdiplus::Ok, "read settings pixel");
+                    return color.GetValue();
+                };
+                const auto at = [&](float fraction)
+                {
+                    return pixel(track.X + track.Width * fraction, track.Y + track.Height / 2);
+                };
+                Check(at(.2f) == 0xff00ccff && at(.8f) == 0xffa1a1a1 && at(.5f) == 0xffffffff,
+                    "opaque cyan progress, white thumb and grey remaining track");
+                const auto& value = parts.value;
+                const auto box = pixel(value.X + value.Width * .12f, value.Y + value.Height / 2);
+                Check((box >> 24) >= 211 && (box >> 24) <= 215, "20 percent value fill over the row");
+            }
+            if (page == Page::Nametag)
+            {
+                const auto toggle = RowParts(layout.items[1].rect, MenuNametagHud).toggle;
+                const int y = int(toggle.Y + toggle.Height / 2);
+                const int x = int(toggle.X + toggle.Height / 2);
+                const int other = int(toggle.GetRight() - toggle.Height / 2);
+                Gdiplus::Color left, right;
+                bitmap.GetPixel(x, y, &left);
+                bitmap.GetPixel(other, y, &right);
+                Check(left.GetR() > right.GetR() && left.GetA() < 255, "OFF indicator on the left");
+                view.enabled[MenuNametagHud] = true;
+                Check(painter.Draw(bitmap, layout, view), "draw enabled Nametag switch");
+                bitmap.GetPixel(x, y, &left);
+                bitmap.GetPixel(other, y, &right);
+                Check(left.GetValue() == 0xff00ccff && right.GetValue() == 0xffffffff,
+                    "ON indicator on the right over cyan");
+            }
             if (page == Page::Home && *titlePath) CheckTitles(layout, width, pixels);
             const auto baseline = pixels;
             if (page == Page::Zoom || page == Page::Fps)

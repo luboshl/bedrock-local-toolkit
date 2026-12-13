@@ -35,6 +35,38 @@ namespace clientmenu
         }
     }
 
+    struct HomeMotion
+    {
+        float scale[Settings + 1]{};
+        int pressed = -1;
+        double releaseAt = 0;
+        double lastFrame = 0;
+
+        void Press(Control control, double now)
+        {
+            pressed = control;
+            releaseAt = now + 85;
+        }
+
+        bool Advance(int hovered, double now)
+        {
+            if (now - lastFrame < 12) return false;
+            const float blend = static_cast<float>((std::min)(now - lastFrame, 25.0) / 55);
+            lastFrame = now;
+            if (now >= releaseAt) pressed = -1;
+            bool changed = false;
+            for (int i = MenuZoom; i <= Settings; ++i)
+            {
+                const float target = i == pressed ? -.065f : i == hovered ? .065f : 0;
+                const float delta = target - scale[i];
+                if (!delta) continue;
+                scale[i] = std::abs(delta) < .002f ? target : scale[i] + delta * blend;
+                changed = true;
+            }
+            return changed;
+        }
+    };
+
     struct Navigation
     {
         Page page = Page::Home;

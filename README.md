@@ -42,10 +42,15 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 Press the menu key (default **K**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
 Use the Windows mouse pointer to interact. Left-click a module to toggle it, right-click
 Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
-Scroll over a settings list to see more rows. One wheel notch moves one row while the hotbar keeps its slot. Use the arrows to navigate Home,
+Scroll over a settings list to see more rows. One wheel notch moves one row while the hotbar keeps its slot.
+Click a switch to toggle it, or click a track or drag its white thumb to change a number.
+The box on the right shows the saved value. Click it to type an exact number or change a key.
+The Camera smoothing switch and strength slider share one row and have separate keyboard selections.
+
+Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
 settings. Select the avatar and press **Enter** to return Home. In a settings page,
-press **Enter** to edit the selected value. **Esc** or the menu key closes the menu. While editing, **Esc** cancels the edit.
+use **Left** and **Right** to adjust a slider or **Enter** to edit the selected value or toggle a switch. **Esc** or the menu key closes the menu. While editing, **Esc** cancels the edit.
 The gameplay crosshair disappears while the menu is open. Closing restores it and Minecraft's mouse controls.
 Switch applications with **Alt+Tab** and return to the same page, selection, and scroll position.
 In **Settings**, drag **Background Blur Strength** or use the left and right arrows to adjust it

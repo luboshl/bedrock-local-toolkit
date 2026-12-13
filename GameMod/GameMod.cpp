@@ -3484,6 +3484,7 @@ namespace
         Control control;
         Gdiplus::RectF track;
         float offset;
+        float progress;
         std::optional<int> lastX;
         double releasedAt = 0;
     };
@@ -3635,14 +3636,14 @@ namespace
         }
     }
 
-    void SaveMenuNumber(Control row, double next)
+    bool SaveMenuNumber(Control row, double next)
     {
         const MenuSetting setting = SettingForRow(row);
         if (!setting.key || !std::isfinite(next) || next < setting.minimum || next > setting.maximum ||
             ((row == MenuTransition || row == MenuZoomOutDuration || row == MenuFpsSize || row == BlurStrength) && next != std::trunc(next)))
         {
             g_menuFeedback = L"Enter a value within the supported range.";
-            return;
+            return false;
         }
 
         wchar_t numeric[32]{};
@@ -3651,7 +3652,7 @@ namespace
         if (!toolkitini::SaveValue(g_toolkitConfigPath, setting.section, setting.key, value))
         {
             g_menuFeedback = L"Could not save bedrock-toolkit.ini";
-            return;
+            return false;
         }
 
         auto nextConfig = g_zoomConfig;
@@ -3678,6 +3679,7 @@ namespace
         ApplyLiveZoomConfig(nextConfig);
         LogZoomStatus("client-menu-setting-saved");
         g_menuFeedback = L"Setting saved";
+        return true;
     }
 
     std::wstring KeyName(int key)
@@ -3748,17 +3750,24 @@ namespace
         if (x == drag.lastX) return;
         drag.lastX = x;
         const auto setting = SettingForRow(drag.control);
-        const float fraction = (x - drag.offset - drag.track.X) / drag.track.Width;
+        if (setting.minimum == setting.maximum) return;
+
+        // Follow the pointer between legal values without saving fractional
+        // steps. A failed save leaves the control at its last accepted value.
+        const float fraction = std::clamp((x - drag.offset - drag.track.X) / drag.track.Width, 0.f, 1.f);
         const auto next = setting.SliderValue(fraction);
-        if (static_cast<float>(next) == static_cast<float>(setting.value)) return;
-        SaveMenuNumber(drag.control, next);
-        g_menuDirty = true;
+        const bool changed = static_cast<float>(next) != static_cast<float>(setting.value);
+        const float progress = changed && !SaveMenuNumber(drag.control, next) ? setting.Progress() : fraction;
+        g_menuDirty |= changed || progress != drag.progress;
+        drag.progress = progress;
     }
 
     void FinishSliderDrag(std::optional<int> releaseX = std::nullopt)
     {
-        if (g_menuDrag && releaseX) MoveSlider(*releaseX);
+        if (!g_menuDrag) return;
+        if (releaseX) MoveSlider(*releaseX);
         g_menuDrag.reset();
+        g_menuDirty = true; // Realign with the saved step even on a stationary release.
     }
 
     void ActivateMenuControl(Control control)
@@ -3959,7 +3968,8 @@ namespace
                 if (setting.step)
                 {
                     view.values[control] = numeric;
-                    view.progress[control] = setting.Progress();
+                    view.progress[control] = g_menuDrag && g_menuDrag->control == control && setting.maximum > setting.minimum
+                        ? g_menuDrag->progress : setting.Progress();
                 }
                 else view.enabled[control] = setting.value != 0;
             }
@@ -4022,7 +4032,7 @@ namespace
                         const float thumb = parts.track.X + parts.track.Width * setting.Progress();
                         const bool onThumb = std::abs(x - thumb) <= parts.thumb / 2;
                         // Keep the grab point and the exact typed value on a stationary click.
-                        g_menuDrag = SliderDrag{control, parts.track, onThumb ? x - thumb : 0,
+                        g_menuDrag = SliderDrag{control, parts.track, onThumb ? x - thumb : 0, setting.Progress(),
                             onThumb ? std::optional<int>(event.x) : std::nullopt};
                         MoveSlider(event.x);
                         g_menuDirty = true;

@@ -4,6 +4,8 @@ Open the main checkout on a dedicated Windows test machine in a trusted Codex se
 
 **Live tests can change existing worlds.** The implementer may launch Minecraft and the launcher, take control of a game in progress, change and save existing local worlds and capture screenshots without further confirmation. This permission covers testing. The toolkit itself must still leave saved worlds untouched.
 
+If the implementer starts or reuses Minecraft, it saves and quits any open world, closes the game and verifies that the process exited before handing back the work. This applies to every implementation and fix round, even when testing fails or is blocked.
+
 Only the orchestrator pushes and publishes to GitHub. Each revision gets a fresh GPT-6.2 Sol High reviewer. Review pauses if the host cannot enforce read-only isolation for that role. The local helper reads public GitHub REST metadata to verify review receipts and stops if the API is unavailable or rate-limited.
 
 | Request | Action |

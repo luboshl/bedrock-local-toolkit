@@ -25,7 +25,7 @@ VERDICTS = ("ChangesRequested", "Clean", "NeedsDecision", "AwaitingManualVerific
 
 def git(root, *args):
     return subprocess.run(
-        ["git", "-C", root, *args], check=True, text=True, stdout=subprocess.PIPE
+        ["git", "-C", root, *args], check=True, encoding="utf-8", stdout=subprocess.PIPE
     ).stdout.strip()
 
 
@@ -43,6 +43,11 @@ def parse_args():
         if action == "start":
             command.add_argument("--branch")
             command.add_argument("--allow-dirty-main", action="store_true")
+            command.add_argument("--t3-handoff", action="store_true",
+                                 help="Reserve the branch and base before T3 creates the worktree.")
+        if action == "resume":
+            command.add_argument("--worktree", type=Path,
+                                 help="Verify the absolute checkout path reported by T3 after handoff.")
         if action in ("review", "complete"):
             command.add_argument("pr", type=int)
         if action in ("check-publish", "review", "complete"):
@@ -107,8 +112,26 @@ def start(root, path, args):
             "Use a literal issue branch name.")
     base = fetch_main(root)
     check_branch(root, branch)
-    return dict(issue=args.issue, branch=branch, path=str(path), phase="initializing", base=base,
-                pr=None, reviews=[], attempts={}, disputes=[])
+    state = dict(issue=args.issue, branch=branch, path=str(path), phase="initializing", base=base,
+                 pr=None, reviews=[], attempts={}, disputes=[])
+    if args.t3_handoff:
+        # Only T3 can bind the existing conversation to the checkout it creates.
+        state.update(t3=True, phase="handoff", path=None)
+    return state
+
+
+def t3_checkout(root, state, reported):
+    # Check Git's registration before running any commands in a host-supplied path.
+    path = reported if state["phase"] == "handoff" else Path(state["path"])
+    require(path and path.is_absolute() and path != root and path.resolve() == path,
+            "Expected an absolute T3 worktree path without redirection.")
+    require(reported is None or reported == path, "T3 worktree differs from the recorded path.")
+    records = git(root, "worktree", "list", "--porcelain", "-z").split("\0\0")
+    branch = "branch refs/heads/" + state["branch"]
+    matches = [Path(record.split("\0", 1)[0].removeprefix("worktree "))
+               for record in records if branch in record.split("\0")]
+    require(matches == [path], "Expected one registered worktree for the reserved T3 branch.")
+    return path
 
 
 def verify_checkout(path, common, state):
@@ -117,9 +140,12 @@ def verify_checkout(path, common, state):
                          "--git-common-dir")).resolve() == common.resolve()
             and git(path, "symbolic-ref", "HEAD") == "refs/heads/" + state["branch"],
             "Unexpected repository or branch.")
-    if state["phase"] == "initializing":
+    if state["phase"] in ("initializing", "handoff"):
         require(git(path, "rev-parse", "HEAD") == state["base"],
                 "Interrupted checkout differs from the reserved base. Inspect manually.")
+    if state["phase"] == "handoff":
+        require(not git(path, "status", "--porcelain", "--untracked-files=all"),
+                "T3 worktree is dirty. Reconcile local changes before implementation.")
 
 
 def save(history, index, state):
@@ -303,16 +329,31 @@ def main(args):
     else:
         require(snapshots, "Missing local history. Reconcile GitHub and Git before continuing.")
         state = json.loads(snapshots[-1].read_text(encoding="utf-8"))
-        require(state["issue"] == args.issue and Path(state["path"]) == path and "base" in state,
+        require(state["issue"] == args.issue and "base" in state,
                 "Issue workspace or ledger version mismatch. Reconcile manually.")
 
-    if state["phase"] == "initializing":
+    reported = args.worktree if args.action == "resume" else None
+    if state.get("t3"):
+        if state["phase"] == "handoff":
+            require(args.action in ("start", "resume"), "Complete the T3 handoff first.")
+            if reported is None:
+                # The move ends the session. A plain resume may inspect a pending
+                # reservation but must never create a second worktree.
+                print(json.dumps(state, indent=2))
+                return
+        path = t3_checkout(root, state, reported)
+    else:
+        require(reported is None and Path(state["path"]) == path,
+                "Issue workspace or ledger version mismatch. Reconcile manually.")
+
+    if state["phase"] in ("initializing", "handoff"):
         require(args.action in ("start", "resume"), "Resume initialization first.")
-        if not path.exists():
+        if state["phase"] == "initializing" and not path.exists():
             if args.action == "resume":
                 check_branch(root, state["branch"])
             git(root, "worktree", "add", "--no-track", "-b", state["branch"], str(path), state["base"])
         verify_checkout(path, common, state)
+        state["path"] = str(path)
         state["phase"] = "implement"
         save(history, index, state)
     else:

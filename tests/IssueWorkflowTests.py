@@ -39,6 +39,7 @@ class IssueWorkflowTests(unittest.TestCase):
         self.origin = root / "origin"
         self.main = root / "main checkout"
         self.issue = self.main / ".worktrees" / "issue-42"
+        self.t3 = root / "T3 worktrees" / "issue 42"
         git(root, "init", "-b", "main", str(self.origin))
         (self.origin / ".gitignore").write_bytes((ROOT / ".gitignore").read_bytes())
         self.base = commit(self.origin, "base")
@@ -105,6 +106,69 @@ class IssueWorkflowTests(unittest.TestCase):
         self.assertEqual(self.workflow("resume"), state)
         git(self.issue, "switch", "-c", "different")
         self.workflow("resume", error="Unexpected repository or branch")
+
+    def test_t3_handoff_and_resume_through_completion(self):
+        latest = commit(self.origin, "updated main")
+        pending = self.workflow("start", "--t3-handoff")
+        self.assertEqual(pending["phase"], "handoff")
+        self.assertEqual(pending["base"], latest)
+        self.assertIsNone(pending["path"])
+        self.assertEqual(self.workflow("resume"), pending)
+        self.workflow("start", error="already started")
+        self.workflow("check-publish", latest, error="handoff first")
+        self.assertFalse(self.issue.exists())
+        self.assertFalse(git(self.main, "branch", "--list", pending["branch"]))
+
+        # Simulate the host creating its own checkout before the next turn.
+        git(self.main, "worktree", "add", "-b", pending["branch"], str(self.t3), latest)
+        self.assertEqual(self.workflow("resume"), pending)
+        ready = self.workflow("resume", "--worktree", str(self.t3))
+        self.assertEqual(ready["phase"], "implement")
+        self.assertEqual(Path(ready["path"]), self.t3)
+        self.assertEqual(self.workflow("resume", "--worktree", str(self.t3)), ready)
+        self.assertEqual(git(self.main, "branch", "--show-current"), "main")
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+        self.assertFalse(self.issue.exists())
+        head = commit(self.t3, "implementation")
+        self.assertEqual(self.workflow("resume"), ready)
+        self.workflow("check-publish", head)
+        self.workflow("review", "87", head)
+        self.publish("Clean")
+        self.assertEqual(self.workflow("complete", "87", head)["phase"], "complete")
+
+    def test_t3_rejects_mismatched_and_dirty_checkouts(self):
+        pending = self.workflow("start", "--t3-handoff", "--branch", "fix/42-test")
+        for path in (".", str(self.main)):
+            self.workflow("resume", "--worktree", path, error="absolute T3 worktree")
+        self.workflow("resume", "--worktree", str(self.origin), error="registered worktree")
+        git(self.main, "worktree", "add", "-b", "unrelated", str(self.t3), self.base)
+        self.workflow("resume", "--worktree", str(self.t3), error="registered worktree")
+        git(self.t3, "switch", "-c", pending["branch"])
+        local = self.t3 / "pending.txt"
+        local.write_text("pending", encoding="utf-8")
+        self.workflow("resume", "--worktree", str(self.t3), error="worktree is dirty")
+        self.assertEqual(local.read_text(encoding="utf-8"), "pending")
+        self.assertEqual(self.workflow("resume"), pending)
+        local.unlink()
+        self.workflow("resume", "--worktree", str(self.t3))
+        self.workflow("resume", "--worktree", str(self.origin), error="recorded path")
+        git(self.t3, "switch", "unrelated")
+        self.workflow("resume", error="registered worktree")
+
+    def test_t3_rejects_main_advancing_during_handoff(self):
+        pending = self.workflow("start", "--t3-handoff")
+        latest = commit(self.origin, "main changed during handoff")
+        git(self.main, "fetch", "origin")
+        git(self.main, "worktree", "add", "-b", pending["branch"], str(self.t3), latest)
+        self.workflow("resume", "--worktree", str(self.t3), error="reserved base")
+        self.assertEqual(self.workflow("resume"), pending)
+        self.assertEqual(git(self.t3, "rev-parse", "HEAD"), latest)
+        self.assertFalse(self.issue.exists())
+
+    def test_git_checkout_cannot_be_rebound_to_t3(self):
+        state = self.workflow("start")
+        self.workflow("resume", "--worktree", str(self.t3), error="workspace or ledger")
+        self.assertEqual(self.workflow("resume"), state)
 
     def test_failed_fetch(self):
         git(self.main, "remote", "set-url", "origin", str(self.main / "missing"))

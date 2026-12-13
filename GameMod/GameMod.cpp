@@ -3456,6 +3456,19 @@ namespace
         double minimum;
         double maximum;
         double step;
+
+        float Progress() const
+        {
+            return maximum > minimum ? static_cast<float>((value - minimum) / (maximum - minimum)) : 0;
+        }
+
+        double SliderValue(float fraction) const
+        {
+            if (fraction <= 0) return minimum;
+            if (fraction >= 1) return maximum;
+            const double next = minimum + fraction * (maximum - minimum);
+            return std::clamp(std::round(next / step) * step, minimum, maximum);
+        }
     };
 
     bool g_menuFpsEnabled = true;
@@ -3466,9 +3479,17 @@ namespace
     std::wstring g_menuFontPath;
 
     int g_menuBlur = kDefaultBlur;
-    bool g_menuBlurDragging = false;
-    int g_menuPressed = -1;
-    ULONGLONG g_menuPressUntil = 0;
+    struct SliderDrag
+    {
+        Control control;
+        Gdiplus::RectF track;
+        float offset;
+        float progress;
+        std::optional<int> lastX;
+        double releasedAt = 0;
+    };
+    std::optional<SliderDrag> g_menuDrag;
+    HomeMotion g_homeMotion;
     bool g_menuKeyboardSelection = false;
 
     int LoadMenuBlur(const std::wstring& path)
@@ -3588,7 +3609,7 @@ namespace
         if (settings->zoom) ApplyLiveZoomConfig(*settings->zoom);
         g_menuFpsEnabled = settings->fps.enabled;
         g_menuFpsSize = settings->fps.fontSize;
-        if (!g_menuBlurDragging) g_menuBlur = settings->blur;
+        g_menuBlur = settings->blur;
         g_menuDirty = true;
     }
 
@@ -3615,14 +3636,14 @@ namespace
         }
     }
 
-    void SaveMenuNumber(Control row, double next)
+    bool SaveMenuNumber(Control row, double next)
     {
         const MenuSetting setting = SettingForRow(row);
         if (!setting.key || !std::isfinite(next) || next < setting.minimum || next > setting.maximum ||
             ((row == MenuTransition || row == MenuZoomOutDuration || row == MenuFpsSize || row == BlurStrength) && next != std::trunc(next)))
         {
             g_menuFeedback = L"Enter a value within the supported range.";
-            return;
+            return false;
         }
 
         wchar_t numeric[32]{};
@@ -3631,7 +3652,7 @@ namespace
         if (!toolkitini::SaveValue(g_toolkitConfigPath, setting.section, setting.key, value))
         {
             g_menuFeedback = L"Could not save bedrock-toolkit.ini";
-            return;
+            return false;
         }
 
         auto nextConfig = g_zoomConfig;
@@ -3658,6 +3679,7 @@ namespace
         ApplyLiveZoomConfig(nextConfig);
         LogZoomStatus("client-menu-setting-saved");
         g_menuFeedback = L"Setting saved";
+        return true;
     }
 
     std::wstring KeyName(int key)
@@ -3722,29 +3744,39 @@ namespace
         }
     }
 
-    void FinishBlurDrag(std::optional<int> releaseX = std::nullopt)
+    void MoveSlider(int x)
     {
-        if (!std::exchange(g_menuBlurDragging, false)) return;
-        if (releaseX)
-        {
-            const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
-            const auto& row = layout.items.back();
-            if (row.control == BlurStrength)
-                g_menuBlur = Layout::BlurAt(row.rect, static_cast<float>(*releaseX));
-        }
-        SaveMenuNumber(BlurStrength, g_menuBlur);
-        g_menuBlur = LoadMenuBlur(g_toolkitConfigPath);
-        g_menuDirty = true;
+        auto& drag = *g_menuDrag;
+        if (x == drag.lastX) return;
+        drag.lastX = x;
+        const auto setting = SettingForRow(drag.control);
+        if (setting.minimum == setting.maximum) return;
+
+        // Follow the pointer between legal values without saving fractional
+        // steps. A failed save leaves the control at its last accepted value.
+        const float fraction = std::clamp((x - drag.offset - drag.track.X) / drag.track.Width, 0.f, 1.f);
+        const auto next = setting.SliderValue(fraction);
+        const bool changed = static_cast<float>(next) != static_cast<float>(setting.value);
+        const float progress = changed && !SaveMenuNumber(drag.control, next) ? setting.Progress() : fraction;
+        g_menuDirty |= changed || progress != drag.progress;
+        drag.progress = progress;
+    }
+
+    void FinishSliderDrag(std::optional<int> releaseX = std::nullopt)
+    {
+        if (!g_menuDrag) return;
+        if (releaseX) MoveSlider(*releaseX);
+        g_menuDrag.reset();
+        g_menuDirty = true; // Realign with the saved step even on a stationary release.
     }
 
     void ActivateMenuControl(Control control)
     {
-        g_menuPressed = control;
-        g_menuPressUntil = GetTickCount64() + 110;
+        if (g_menuNavigation.page == Page::Home && control != Avatar)
+            g_homeMotion.Press(control, ZoomTimeMs());
         const MenuSetting setting = SettingForRow(control);
         switch (control)
         {
-        case BlurStrength: g_menuFeedback = L"Use Left or Right to adjust the blur."; break;
         case Avatar: g_menuNavigation.Show(Page::Home); break;
         case Settings: g_menuNavigation.Show(Page::General); break;
         case MenuZoom:
@@ -3773,7 +3805,7 @@ namespace
         std::optional<int> releaseX;
         {
             std::lock_guard lock(g_menuMouseMutex);
-            if (g_menuBlurDragging)
+            if (g_menuDrag)
             {
                 for (size_t i = 0; i < g_menuMouseCount; ++i)
                 {
@@ -3786,7 +3818,7 @@ namespace
             }
             g_menuMouseCount = 0;
         }
-        FinishBlurDrag(releaseX);
+        FinishSliderDrag(releaseX);
     }
 
     bool StartMenuDrawing(HWND gameWindow)
@@ -3853,7 +3885,7 @@ namespace
             g_menuNavigation.Show(Page::Home);
             g_menuHasSelection = false;
             g_menuKeyboardSelection = false;
-            g_menuPressed = -1;
+            g_homeMotion = {};
             g_menuBlur = LoadMenuBlur(g_toolkitConfigPath);
             g_menuFpsReady = fpsReady;
             const auto fpsSettings = fpscounter::LoadSettings(g_toolkitConfigPath);
@@ -3867,6 +3899,7 @@ namespace
         else if (g_menuOpen.load() && (key == VK_RETURN || key == VK_APPS || key == VK_UP ||
             key == VK_DOWN || key == VK_LEFT || key == VK_RIGHT))
         {
+            if (g_menuDrag) return;
             g_menuKeyboardSelection = true;
             if (!g_menuHasSelection)
             {
@@ -3892,7 +3925,11 @@ namespace
                 else if (setting.step) SaveMenuNumber(control, std::clamp(setting.value +
                     (key == VK_RIGHT ? setting.step : -setting.step), setting.minimum, setting.maximum));
             }
-            if (page != g_menuNavigation.page) SetMenuScroll(0);
+            if (page != g_menuNavigation.page)
+            {
+                g_homeMotion = {};
+                SetMenuScroll(0);
+            }
             else
             {
                 const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
@@ -3906,8 +3943,7 @@ namespace
     {
         View view;
         view.navigation = g_menuNavigation;
-        view.pressed = g_menuPressed;
-        view.blur = g_menuBlur;
+        std::copy_n(g_homeMotion.scale, Settings + 1, view.scale);
         view.feedback = !g_menuFeedback.empty() ? g_menuFeedback :
             g_menuKeyboardSelection && g_menuHasSelection ? Label(view.navigation.Selected()) :
             view.navigation.page == Page::General ? kToolkitVersion : L"";
@@ -3929,7 +3965,13 @@ namespace
             {
                 wchar_t numeric[32]{};
                 swprintf_s(numeric, L"%.6g", setting.value);
-                view.values[control] = setting.step ? numeric : setting.value ? L"On" : L"Off";
+                if (setting.step)
+                {
+                    view.values[control] = numeric;
+                    view.progress[control] = g_menuDrag && g_menuDrag->control == control && setting.maximum > setting.minimum
+                        ? g_menuDrag->progress : setting.Progress();
+                }
+                else view.enabled[control] = setting.value != 0;
             }
         }
         view.values[ActivationKey] = KeyName(g_zoomConfig.zoomKey);
@@ -3944,15 +3986,19 @@ namespace
         if (g_menuEditing) return;
         if (event.kind == MenuMouseEvent::LeftUp)
         {
-            FinishBlurDrag(event.x);
+            FinishSliderDrag(event.x);
             return;
+        }
+        if (g_menuDrag)
+        {
+            if (event.kind != MenuMouseEvent::Left) return;
+            FinishSliderDrag();
         }
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
         const Layout layout(width, height, g_menuNavigation, g_menuScroll);
         const auto x = static_cast<float>(event.x), y = static_cast<float>(event.y);
         if (event.kind == MenuMouseEvent::Wheel)
         {
-            if (g_menuBlurDragging) return;
             const float target = layout.ScrollWheel(event.delta, x, y, g_menuScrollTarget);
             if (target != g_menuScrollTarget)
             {
@@ -3963,7 +4009,7 @@ namespace
         }
         else
         {
-            const int hit = layout.Hit(x, y);
+            const int hit = layout.Hit(x, y, &g_homeMotion);
             if (hit < 0) return;
 
             g_menuEditing = false;
@@ -3971,26 +4017,38 @@ namespace
             g_menuNavigation.index = hit;
             g_menuHasSelection = true;
             const auto page = g_menuNavigation.page;
-            if (event.kind == MenuMouseEvent::Left && g_menuNavigation.Selected() == BlurStrength)
-            {
-                const auto& row = layout.items.back().rect;
-                if (x >= Layout::BlurTrack(row).X - layout.fontSize)
-                {
-                    g_menuBlur = Layout::BlurAt(row, x);
-                    g_menuBlurDragging = true;
-                    g_menuDirty = true;
-                }
-                return;
-            }
             if (event.kind == MenuMouseEvent::Left)
             {
-                ActivateMenuControl(g_menuNavigation.Selected());
+                const auto control = g_menuNavigation.Selected();
+                const auto setting = SettingForRow(control);
+                if (page != Page::Home && setting.step)
+                {
+                    const auto* row = layout.Find(control);
+                    if (!row) return;
+                    const RowParts parts(row->rect, control);
+                    if (parts.OnSlider(x, y))
+                    {
+                        SetMenuScroll(static_cast<float>(layout.ScrollToIndex(hit)));
+                        const float thumb = parts.track.X + parts.track.Width * setting.Progress();
+                        const bool onThumb = std::abs(x - thumb) <= parts.thumb / 2;
+                        // Keep the grab point and the exact typed value on a stationary click.
+                        g_menuDrag = SliderDrag{control, parts.track, onThumb ? x - thumb : 0, setting.Progress(),
+                            onThumb ? std::optional<int>(event.x) : std::nullopt};
+                        MoveSlider(event.x);
+                        g_menuDirty = true;
+                        return;
+                    }
+                }
+                // Let the Home tile contract before replacing it with General.
+                if (control == Settings) g_homeMotion.Press(control, ZoomTimeMs());
+                else ActivateMenuControl(control);
                 if (g_menuEditing)
                     SetMenuScroll(static_cast<float>(layout.ScrollToIndex(hit)));
             }
             else if (g_menuNavigation.Selected() != Settings) g_menuNavigation.OpenSettings();
             if (page != g_menuNavigation.page)
             {
+                g_homeMotion = {};
                 g_menuHasSelection = false;
                 SetMenuScroll(0);
                 g_menuFeedback.clear();
@@ -4019,6 +4077,7 @@ namespace
         const int width = rect.right, height = rect.bottom;
         if (g_menuSize.cx != width || g_menuSize.cy != height)
         {
+            FinishSliderDrag();
             g_menuSize = {width, height};
             const Layout layout(width, height, g_menuNavigation, g_menuScroll);
             SetMenuScroll(g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection)
@@ -4034,25 +4093,39 @@ namespace
         }
         // Hit-test mouse events against the same position as the last published bitmap.
         for (size_t i = 0; i < count; ++i) UseMenuMouseEvent(events[i]);
-        g_menuDirty |= AdvanceMenuScroll(ZoomTimeMs());
-        if (g_menuBlurDragging)
+        const double now = ZoomTimeMs();
+        g_menuDirty |= AdvanceMenuScroll(now);
+        if (g_menuDrag || g_menuNavigation.page == Page::Home)
         {
             POINT point{};
-            const Layout layout(width, height, g_menuNavigation, g_menuScroll);
-            if (GetCursorPos(&point) && ScreenToClient(window, &point) && layout.items.back().control == BlurStrength)
+            const bool located = GetCursorPos(&point) && ScreenToClient(window, &point);
+            if (g_menuDrag)
             {
-                const int value = Layout::BlurAt(layout.items.back().rect, static_cast<float>(point.x));
-                g_menuDirty |= value != g_menuBlur;
-                g_menuBlur = value;
+                // The input thread can deliver WM_LBUTTONUP after the physical
+                // release. Never apply cursor motion sampled after button-up.
+                if (g_menuDrag->releasedAt || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+                {
+                    if (!g_menuDrag->releasedAt) g_menuDrag->releasedAt = now;
+                    // Releases outside the client can be absent from the queue.
+                    if (now - g_menuDrag->releasedAt >= 100) FinishSliderDrag();
+                }
+                else if (located) MoveSlider(point.x);
             }
-            // A release outside the client area does not enter the game window's message queue.
-            if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000) || layout.items.back().control != BlurStrength)
-                FinishBlurDrag();
-        }
-        if (g_menuPressed >= 0 && GetTickCount64() >= g_menuPressUntil)
-        {
-            g_menuPressed = -1;
-            g_menuDirty = true;
+            else if (g_homeMotion.pressed == Settings && now >= g_homeMotion.releaseAt)
+            {
+                g_menuNavigation.Show(Page::General);
+                g_homeMotion = {};
+                g_menuHasSelection = false;
+                g_menuFeedback.clear();
+                SetMenuScroll(0);
+                g_menuDirty = true;
+            }
+            else if (now - g_homeMotion.lastFrame >= 12)
+            {
+                const Layout layout(width, height, g_menuNavigation);
+                const int hovered = located ? layout.Hit(static_cast<float>(point.x), static_cast<float>(point.y), &g_homeMotion) : -1;
+                g_menuDirty |= g_homeMotion.Advance(hovered, now);
+            }
         }
         if (!g_menuDirty) return true;
 

@@ -607,29 +607,123 @@ namespace
         }
         g_menuNavigation.Show(Page::General);
         g_menuSize = {640, 360};
-        const auto track = Layout::BlurTrack(Layout(640, 360, g_menuNavigation).items.back().rect);
+        const auto track = RowParts(Layout(640, 360, g_menuNavigation).items.back().rect, BlurStrength).track;
         UseMenuMouseEvent({MenuMouseEvent::Left, int(track.X), int(track.Y)});
-        Check(g_menuBlurDragging && g_menuBlur == 0, "blur previews on pointer down");
+        Check(g_menuDrag && g_menuBlur == 0, "blur previews on pointer down");
         UseMenuMouseEvent({MenuMouseEvent::LeftUp, int(track.GetRight()), int(track.Y)});
-        Check(!g_menuBlurDragging && LoadMenuBlur(config.Path()) == kMaxBlur,
+        Check(!g_menuDrag && LoadMenuBlur(config.Path()) == kMaxBlur,
             "a drag completed between worker frames saves the release position");
+        const int right = int(track.GetRight());
+        UseMenuMouseEvent({MenuMouseEvent::Left, right, int(track.Y)});
+        const auto revision = g_settingsRevision.load();
+        for (int dx : {1, 2, 3})
+        {
+            g_menuDirty = false;
+            MoveSlider(right - dx);
+            const auto view = MenuView();
+            Check(g_menuDirty && std::abs(view.progress[BlurStrength] - (1 - dx / track.Width)) < .0001f &&
+                view.values[BlurStrength] == L"8" && g_menuBlur == 8 && g_settingsRevision.load() == revision,
+                "blur thumb and fill follow each pixel within the same discrete step without saving");
+        }
+        g_menuDirty = false;
+        UseMenuMouseEvent({MenuMouseEvent::LeftUp, right - 3, int(track.Y)});
+        Check(g_menuDirty && !g_menuDrag && MenuView().progress[BlurStrength] == 1 &&
+            LoadMenuBlur(config.Path()) == 8, "stationary release repaints the saved blur step");
+        g_toolkitConfigPath.clear();
+        UseMenuMouseEvent({MenuMouseEvent::Left, int(track.X), int(track.Y)});
+        Check(MenuView().progress[BlurStrength] == 1 && g_menuBlur == 8 &&
+            g_menuFeedback == L"Could not save bedrock-toolkit.ini", "failed saves retain the accepted position");
+        FinishSliderDrag();
+        g_toolkitConfigPath = config.Path();
         for (const auto interrupt : {CloseMenu, SuspendMenu})
         {
             config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"3");
             g_menuOpen.store(true);
             menupresent::drawing.store(true);
             UseMenuMouseEvent({MenuMouseEvent::Left, int(track.X), int(track.Y)});
+            MoveSlider(int(track.X) + 3);
+            Check(MenuView().progress[BlurStrength] > 0 && g_menuBlur == 0, "blur previews between steps");
             QueueMenuMouse({MenuMouseEvent::LeftUp, int(track.GetRight()), int(track.Y)});
             // A later click belongs to another gesture and must not supersede this release.
             QueueMenuMouse({MenuMouseEvent::Left, int(track.X), int(track.Y)});
             QueueMenuMouse({MenuMouseEvent::LeftUp, int(track.X), int(track.Y)});
             interrupt();
-            Check(!g_menuBlurDragging && g_menuMouseCount == 0 && LoadMenuBlur(config.Path()) == kMaxBlur,
+            Check(!g_menuDrag && g_menuMouseCount == 0 && LoadMenuBlur(config.Path()) == kMaxBlur &&
+                MenuView().progress[BlurStrength] == 1,
                 "closing or suspending before the next frame saves the active drag's queued release");
             CloseMenu();
         }
         g_toolkitConfigPath = previousPath;
         g_menuNavigation.Show(Page::Home);
+    }
+
+    void TestMenuSliders()
+    {
+        TemporaryToolkitConfig config;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        const auto previousConfig = g_zoomConfig;
+        g_zoomConfig = {};
+        g_menuSize = {1280, 720};
+        g_menuNavigation.Show(Page::Zoom);
+        SetMenuScroll(0);
+        const Layout zoom(1280, 720, g_menuNavigation);
+        const RowParts fov(zoom.Find(MenuFirstFov)->rect, MenuFirstFov);
+        const int center = int(fov.track.X + fov.track.Width / 2);
+        UseMenuMouseEvent({MenuMouseEvent::Left, center, int(fov.track.Y)});
+        Check(g_menuDrag && g_zoomConfig.firstPersonFov == 70 && MenuView().values[MenuFirstFov] == L"70",
+            "track click applies FOV and updates its value box");
+        MoveSlider(0);
+        Check(g_zoomConfig.firstPersonFov == kZoomMinimumFov && MenuView().progress[MenuFirstFov] == 0,
+            "a drag beyond the left end applies the minimum immediately");
+        UseMenuMouseEvent({MenuMouseEvent::LeftUp, 1280, 0});
+        ZoomConfig saved;
+        Check(!g_menuDrag && ReadZoomConfig(config.Path(), saved) && saved.firstPersonFov == kZoomMaximumFov &&
+            MenuView().progress[MenuFirstFov] == 1, "drag release saves the maximum");
+        UseMenuMouseEvent({MenuMouseEvent::Left, int(fov.value.X + 2), int(fov.value.Y + 2)});
+        Check(g_menuEditing && !g_menuDrag, "clicking the number retains precise editing");
+        g_menuEditing = false;
+
+        SetMenuScroll(static_cast<float>(zoom.maxScroll));
+        const Layout bottom(1280, 720, g_menuNavigation, g_menuScroll);
+        const RowParts smoothing(bottom.Find(MenuSmoothingStrength)->rect, MenuSmoothingStrength);
+        const bool original = g_zoomConfig.cameraSmoothingEnabled;
+        UseMenuMouseEvent({MenuMouseEvent::Left, int(smoothing.toggle.X + 3), int(smoothing.toggle.Y + 3)});
+        Check(!g_menuDrag && !g_menuEditing && g_menuNavigation.Selected() == MenuSmoothing &&
+            MenuView().enabled[MenuSmoothing] != original && ReadZoomConfig(config.Path(), saved) &&
+            saved.cameraSmoothingEnabled != original, "the switch saves and updates independently of its slider");
+        UseMenuMouseEvent({MenuMouseEvent::Left, int(smoothing.track.X), int(smoothing.track.Y)});
+        UseMenuMouseEvent({MenuMouseEvent::LeftUp, 1280, 0});
+        Check(g_menuNavigation.Selected() == MenuSmoothingStrength && ReadZoomConfig(config.Path(), saved) &&
+            saved.cameraSmoothingEnabled != original && saved.cameraSmoothingStrength == 10,
+            "the last scrolled slider saves without changing its switch");
+        const int x = int(smoothing.track.GetRight());
+        UseMenuMouseEvent({MenuMouseEvent::Left, x, int(smoothing.track.Y)});
+        MoveSlider(x - 5);
+        Check(MenuView().progress[MenuSmoothingStrength] < 1 && MenuView().values[MenuSmoothingStrength] == L"10" &&
+            ReadZoomConfig(config.Path(), saved) && saved.cameraSmoothingStrength == 10,
+            "smoothing moves within the saved step");
+        MoveSlider(int(smoothing.track.X + .8f * smoothing.track.Width));
+        Check(MenuView().values[MenuSmoothingStrength] == L"8" && ReadZoomConfig(config.Path(), saved) &&
+            saved.cameraSmoothingStrength == 8 && std::abs(MenuView().progress[MenuSmoothingStrength] - .8f) < .01f,
+            "crossing a step updates the value without snapping the drag");
+        FinishSliderDrag();
+        Check(std::abs(MenuView().progress[MenuSmoothingStrength] - 7.f / 9) < .0001f,
+            "interruption realigns the smoothing slider");
+        g_menuNavigation.Move(0, -1);
+        Check(g_menuNavigation.Selected() == MenuSmoothing, "keyboard can select both parts of the shared row");
+        Check(SettingForRow(MenuSensitivity45).SliderValue(0) == g_zoomConfig.sensitivityAtFov1 &&
+            SettingForRow(MenuSensitivity1).SliderValue(1) == g_zoomConfig.sensitivityAtFov45,
+            "sensitivity sliders cannot cross");
+        g_zoomConfig.sensitivityAtFov1 = g_zoomConfig.sensitivityAtFov45 = 0;
+        const auto locked = RowParts(bottom.Find(MenuSensitivity1)->rect, MenuSensitivity1).track;
+        UseMenuMouseEvent({MenuMouseEvent::Left, int(locked.GetRight()), int(locked.Y)});
+        Check(g_menuDrag && MenuView().progress[MenuSensitivity1] == 0 && g_zoomConfig.sensitivityAtFov1 == 0,
+            "a collapsed sensitivity range stays fixed during drag");
+        FinishSliderDrag();
+        ApplyLiveZoomConfig(previousConfig);
+        g_toolkitConfigPath = previousPath;
+        g_menuNavigation.Show(Page::Home);
+        SetMenuScroll(0);
     }
 
     void TestFpsCounterConfig()
@@ -1114,7 +1208,8 @@ namespace
         const auto clipped = moving.items[1].rect;
         Check(moving.items[1].control == MenuFirstFov && clipped.Y < moving.viewport.Y &&
             clipped.GetBottom() > moving.viewport.Y, "the numeric row is partially visible");
-        const int rowX = static_cast<int>(clipped.X + clipped.Width / 2);
+        const auto valueBox = RowParts(clipped, MenuFirstFov).value;
+        const int rowX = static_cast<int>(valueBox.X + valueBox.Width / 2);
         const int rowY = static_cast<int>(std::ceil(moving.viewport.Y));
         UseMenuMouseEvent({MenuMouseEvent::Wheel, rowX, rowY, -4 * WHEEL_DELTA});
         Check(g_menuScrollTarget > g_menuScroll, "a pending animation would move the row out of view");
@@ -1726,6 +1821,7 @@ int main()
         TestCameraHookRollback();
         TestDuplicateZoomSensitivityAtFov1();
         TestMenuBlur();
+        TestMenuSliders();
         TestFpsCounterConfig();
         TestFpsCounterPresentation();
         TestFpsCounterOverlayLifecycle();

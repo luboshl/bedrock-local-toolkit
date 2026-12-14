@@ -20,4 +20,6 @@ Only the orchestrator pushes and publishes to GitHub. Each revision gets a fresh
 | `$issue-workflow resume 135` | Continue the same issue on this machine with its existing branch and remaining attempts. |
 | `$issue-workflow review 136` | Publish one independent review of PR #136 without changing code. |
 
-These are example numbers. The workflow pauses for unresolved decisions, required live checks the implementer cannot complete or exhausted limits. It leaves merging and issue closure to the maintainer. Run `python tests/IssueWorkflowTests.py` to test the workflow locally with temporary repositories.
+These are example numbers. For issue #135, the workflow includes `Closes #135` in the PR description so GitHub closes the issue when the maintainer merges the PR into `main`. Standalone reviews leave the description unchanged.
+
+The workflow pauses for unresolved decisions, required live checks the implementer cannot complete or exhausted limits. Run `python tests/IssueWorkflowTests.py` to test the workflow locally with temporary repositories.

@@ -172,39 +172,62 @@ namespace
         Check(std::string(std::istreambuf_iterator<char>(file), {}) == expected, "menu edit preserves unrelated UTF-8 bytes");
     }
 
-    void TestMenuEditor()
+    void TestMenuHookRecovery()
     {
-        TemporaryToolkitConfig config;
+        const auto previousConfig = std::exchange(g_zoomConfig, ZoomConfig{});
+        auto& monitor = g_menuHookMonitor;
+        monitor = {};
         KBDLLHOOKSTRUCT openKey{};
         openKey.vkCode = 'K';
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
             "unavailable frame or input integration leaves the opening shortcut to the game");
-        ReconcileMenuShortcut('K', true);
-        Check(g_menuKeysDown['K'], "a key held across a blocked screen still needs release");
-        ReconcileMenuShortcut('K', false);
-        Check(!g_menuKeysDown['K'], "an unobserved background release clears on return to gameplay");
-        MenuHookMonitor monitor;
-        Check(monitor.MissedPress('K', true) && !monitor.MissedPress('K', false),
-            "an unobserved press signals keyboard hook loss");
-        ReconcileMenuShortcut('K', true);
-        Check(!monitor.MissedPress('K', true) && !CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
+        Check(!monitor.Poll('K', true, 10) && g_menuKeysDown['K'],
+            "a key held across a blocked screen still needs release");
+        Check(!monitor.Poll('K', false, 20) && !g_menuKeysDown['K'],
+            "an unobserved background release clears on return to gameplay");
+        Check(monitor.Poll('K', true, 30) && !monitor.Poll('K', true, 40),
+            "an unobserved press signals keyboard hook loss once");
+        Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
             "hook recovery neither replays a missed press nor accepts auto-repeat");
         Check(!CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['K'],
             "a passed-through press retains its native release");
+        monitor.Poll('K', false, 50);
+
         g_menuKeysCaptured['K'] = g_menuKeysDown['K'] = true;
         monitor.observed = true;
-        Check(!monitor.MissedPress('K', false) && monitor.MissedPress('K', true) &&
-            !monitor.MissedPress('K', true), "lost hook between captured down and up recovers once per press");
-        monitor.MissedPress('K', false);
-        monitor.observed = true;
-        Check(!monitor.MissedPress('K', true), "observed repeat never requests hook repair");
-        ReconcileMenuShortcut('K', false);
-        Check(g_menuKeysDown['K'] && CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['K'],
+        Check(!monitor.Poll('K', false, 60) && monitor.Poll('K', true, 70) &&
+            !monitor.Poll('K', true, 80), "lost hook between captured down and up recovers once per press");
+        ReconcileMenuShortcut('K', true); // Installation samples the newer native press.
+        Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty() &&
+            !CaptureMenuKey(openKey, false, true), "stale capture leaves native repeat and release untouched");
+        Check(ObserveMenuKey('K', true) == MenuKeyEvent::FreshPress,
+            "a fresh press can enter normal menu eligibility checks after recovery");
+        g_menuKeysCaptured['K'] = true;
+        Check(!monitor.Poll('K', false, 90) && CaptureMenuKey(openKey, true, false) &&
+            !monitor.Poll('K', true, 100), "observed repeat never requests hook repair");
+        Check(!monitor.Poll('K', false, 110) && g_menuKeysDown['K'] &&
+            CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['K'],
             "an intercepted press requires a real key-up even when async state reports released");
+
         g_zoom.active = true;
         g_zoom.originalValue = 70;
         g_zoom.displayedValue = 25;
         g_zoomKeyDown = 1;
+        QueueZoomWheel(WHEEL_DELTA);
+        openKey.flags = LLKHF_ALTDOWN;
+        Check(!CaptureMenuKey(openKey, true, false), "Alt plus menu key is forwarded during Zoom");
+        Check(!monitor.Poll('K', false, 120) && !monitor.Poll('K', false, 130) &&
+            g_menuKeysDown['K'] && !monitor.Poll('K', true, 140),
+            "delayed publication of a forwarded press never requests hook repair");
+        Check(!g_zoom.restoring && g_zoomKeyDown && TakeZoomWheelInput().steps == 1 &&
+            !ShortcutNeedsRelease(g_zoomConfig.zoomKey), "forwarded shortcut preserves held Zoom and wheel input");
+        Check(!CaptureMenuKey(openKey, false, true) && !monitor.Poll('K', false, 150) && !g_menuKeysDown['K'],
+            "forwarded release is available to Windows");
+        Check(!CaptureMenuKey(openKey, true, false) && !monitor.Poll('K', false, 160) &&
+            !monitor.Poll('K', false, 500) && !g_menuKeysDown['K'] && monitor.Poll('K', true, 510),
+            "missing publication and release cannot mask a later lost hook indefinitely");
+        monitor.Poll('K', false, 520);
+        monitor = {};
         QueueZoomWheel(WHEEL_DELTA);
         g_getAsyncKeyStateTarget = &g_zoom;
         g_originalGetAsyncKeyState = [](int) -> SHORT { return 0; };
@@ -222,6 +245,12 @@ namespace
         g_originalGetAsyncKeyState = nullptr;
         g_zoomKeyDown = 0;
         ObserveShortcut(g_zoomConfig.zoomKey, false, false);
+        g_zoomConfig = previousConfig;
+    }
+
+    void TestMenuEditor()
+    {
+        TemporaryToolkitConfig config;
         auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         auto previousConfig = g_zoomConfig;
         g_zoomConfig = ZoomConfig{};
@@ -1885,6 +1914,7 @@ int main()
         g_supportedBuild = true;
         TestToolkitConfig();
         TestMenuIniEdit();
+        TestMenuHookRecovery();
         TestMenuEditor();
         TestMenuShortcutBeforeRefresh();
         TestMenuKeyboardInput();

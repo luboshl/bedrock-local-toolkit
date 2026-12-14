@@ -3121,7 +3121,7 @@ namespace
     {
         // A passed-through key may have been released while the game was
         // inactive. Suppressed presses do not reliably appear in async state,
-        // so only their actual hook release may clear them.
+        // so a released sample alone cannot clear their capture.
         if (!g_menuKeysCaptured[key]) g_menuKeysDown[key] = held;
     }
 
@@ -3130,28 +3130,49 @@ namespace
         bool observed = false;
         bool wasHeld = false;
 
-        bool MissedPress(int key, bool held)
+        ULONGLONG pendingDownUntil = 0;
+
+        bool Poll(int key, bool held, ULONGLONG now)
         {
-            // The hook runs before Windows publishes async state. Even a
-            // captured key may have lost its release when the hook vanished.
-            // Detect a new async press without a hook event, never auto-repeat.
+            const bool sawEvent = std::exchange(observed, false);
             const bool edge = held && !wasHeld;
             wasHeld = held;
-            return !std::exchange(observed, false) && edge &&
+            // Windows publishes forwarded downs after the hook returns.
+            // Keep the repeat guard until publication or key-up, but expire
+            // it if both events went missing while the game was inactive.
+            if (held || !g_menuKeysDown[key] || g_menuKeysCaptured[key]) pendingDownUntil = 0;
+            else if (sawEvent) pendingDownUntil = now + 250;
+            if (now < pendingDownUntil) return false;
+
+            const bool missed = !sawEvent && edge &&
                 (!g_menuKeysDown[key] || g_menuKeysCaptured[key]);
+            // This new press reached Windows. A capture from before hook
+            // loss must not consume its repeats or matching release.
+            if (missed) g_menuKeysCaptured[key] = false;
+            ReconcileMenuShortcut(key, held);
+            return missed;
         }
     };
     MenuHookMonitor g_menuHookMonitor;
+
+    enum class MenuKeyEvent { Pass, Consume, FreshPress };
+
+    MenuKeyEvent ObserveMenuKey(DWORD vk, bool down)
+    {
+        if (IsMenuShortcut(vk)) g_menuHookMonitor.observed = true;
+        bool& captured = g_menuKeysCaptured[vk];
+        const bool alreadyDown = std::exchange(g_menuKeysDown[vk], down);
+        if (down && !alreadyDown) return MenuKeyEvent::FreshPress;
+        const bool consume = down ? captured : std::exchange(captured, false);
+        return consume ? MenuKeyEvent::Consume : MenuKeyEvent::Pass;
+    }
 
     bool CaptureMenuKey(const KBDLLHOOKSTRUCT& key, bool down, bool up)
     {
         const DWORD vk = key.vkCode;
         if (vk >= g_menuKeysDown.size() || (!down && !up)) return false;
-        if (IsMenuShortcut(vk)) g_menuHookMonitor.observed = true;
-        bool& captured = g_menuKeysCaptured[vk];
-        const bool alreadyDown = std::exchange(g_menuKeysDown[vk], down);
-        if (up) return std::exchange(captured, false);
-        if (alreadyDown) return captured;
+        const auto event = ObserveMenuKey(vk, down);
+        if (event != MenuKeyEvent::FreshPress) return event == MenuKeyEvent::Consume;
         // Leave Windows focus switching and system shortcuts available.
         if ((key.flags & LLKHF_ALTDOWN) || vk == VK_LMENU || vk == VK_RMENU ||
             vk == VK_LWIN || vk == VK_RWIN || (vk == VK_TAB &&
@@ -3164,7 +3185,7 @@ namespace
         if (g_menuKeysPending.size() >= 64) return false;
         g_menuKeysPending.push_back(static_cast<int>(vk));
         WakeZoomWorker();
-        captured = true;
+        g_menuKeysCaptured[vk] = true;
         return true;
     }
 
@@ -3624,7 +3645,10 @@ namespace
         next.allowUnsupportedGameVersion = g_zoomConfig.allowUnsupportedGameVersion;
         const bool changedKey = next.zoomKey != g_zoomConfig.zoomKey;
         if (next.menuKey != g_zoomConfig.menuKey)
+        {
+            g_menuHookMonitor = {};
             ReconcileMenuShortcut(next.menuKey, (GetAsyncKeyState(next.menuKey) & 0x8000) != 0);
+        }
         if (next.exitKey != g_zoomConfig.exitKey) g_pendingDetach = false;
         for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
             {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
@@ -4350,8 +4374,7 @@ namespace
             const bool gameplay = foreground && screens::AllowsShortcuts();
             const int menuKey = g_zoomConfig.menuKey;
             const bool menuHeld = (GetAsyncKeyState(menuKey) & 0x8000) != 0;
-            if (g_menuHookMonitor.MissedPress(menuKey, menuHeld) && foreground) keyboardRepairPending = true;
-            ReconcileMenuShortcut(menuKey, menuHeld);
+            if (g_menuHookMonitor.Poll(menuKey, menuHeld, loopTime) && foreground) keyboardRepairPending = true;
             if (g_supportedBuild && !stopWhenRestored && foreground && loopTime >= nextKeyboardRetryAt &&
                 (!g_zoomKeyboardHook || keyboardRepairPending))
             {

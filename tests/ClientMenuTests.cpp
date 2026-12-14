@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <utility>
 #include "../GameMod/ClientMenuPainter.h"
+#include "../GameMod/FpsCounter.h"
 
 using namespace clientmenu;
 
@@ -190,6 +191,62 @@ void CheckTitles(const Layout& layout, int width, const std::vector<BYTE>& pixel
     }
 }
 
+void TestFpsInk(const wchar_t* fontPath)
+{
+    Check(AddFontResourceExW(fontPath, FR_PRIVATE, nullptr) > 0, "load private FPS font");
+    const HDC dc = CreateCompatibleDC(nullptr);
+    Check(dc != nullptr, "create FPS test surface");
+    for (const int height : {12, 31, 32, 48})
+    {
+        const HFONT font = toolkitfont::Create(dc, height);
+        Check(font != nullptr, "select toolkit FPS font");
+        const auto oldFont = SelectObject(dc, font);
+        for (const auto text : {L"FPS: --", L"FPS: 60", L"FPS: 120", L"FPS: 240", L"FPS: 9", L"FPS: 1000"})
+        {
+            SIZE extent{};
+            Check(GetTextExtentPoint32W(dc, text, lstrlenW(text), &extent), "measure FPS glyphs");
+            const LONG width = extent.cx + 16, rows = extent.cy + 12;
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -rows;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            void* bits = nullptr;
+            const HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+            Check(bitmap != nullptr, "allocate FPS mask");
+            const auto oldBitmap = SelectObject(dc, bitmap);
+            PatBlt(dc, 0, 0, width, rows, BLACKNESS);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(255,255,255));
+            Check(TextOutW(dc, 8, 6, text, lstrlenW(text)) && GdiFlush(), "rasterize FPS glyphs");
+            SIZE panel{};
+            auto pixels = static_cast<uint32_t*>(bits);
+            Check(fpscounter::CenterText(pixels, width, rows, panel) &&
+                panel.cx <= width && panel.cx >= width - 1 && panel.cy <= rows && panel.cy >= rows - 1,
+                "retain FPS dimensions except a single spare pixel");
+            RECT ink{width, rows, 0, 0};
+            for (LONG y = 0; y < panel.cy; ++y)
+                for (LONG x = 0; x < panel.cx; ++x)
+                    if (pixels[y * width + x] & 255)
+                    {
+                        ink.left = (std::min)(ink.left, x);
+                        ink.right = (std::max)(ink.right, x + 1);
+                        ink.top = (std::min)(ink.top, y);
+                        ink.bottom = (std::max)(ink.bottom, y + 1);
+                    }
+            Check(!IsRectEmpty(&ink) && ink.left == panel.cx - ink.right && ink.top == panel.cy - ink.bottom,
+                "visible FPS ink has equal margins on both axes at each digit count");
+            SelectObject(dc, oldBitmap);
+            DeleteObject(bitmap);
+        }
+        SelectObject(dc, oldFont);
+        DeleteObject(font);
+    }
+    DeleteDC(dc);
+    RemoveFontResourceExW(fontPath, FR_PRIVATE, nullptr);
+}
+
 void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar_t* titlePath)
 {
     Painter painter;
@@ -267,7 +324,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                     "opaque cyan progress, white thumb and grey remaining track");
                 const auto& value = parts.value;
                 const auto box = pixel(value.X + value.Width * .12f, value.Y + value.Height / 2);
-                Check((box >> 24) >= 211 && (box >> 24) <= 215, "20 percent value fill over the row");
+                Check((box >> 24) >= 203 && (box >> 24) <= 207, "20 percent value fill over the row");
             }
             if (page == Page::Nametag)
             {
@@ -330,9 +387,9 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 fill.GetA() == 32 && fill.GetR() == 255 && fill.GetG() == 255 && fill.GetB() == 255,
                 "the panel is white at 12.5 percent opacity");
             Check(bitmap.GetPixel(static_cast<int>(row.X + 2), static_cast<int>(row.Y + row.Height / 2),
-                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 202) <= 1 &&
-                control.GetR() <= 11 && control.GetG() <= 11 && control.GetB() <= 11,
-                "the black control at 76 percent opacity is composited over the panel");
+                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 193) <= 1 &&
+                control.GetR() <= 13 && control.GetG() <= 13 && control.GetB() <= 13,
+                "the black control at 72 percent opacity is composited over the panel");
             const auto portrait = layout.items.front().rect;
             int blended = 0;
             for (int x = int(portrait.X); x < portrait.GetRight(); ++x)
@@ -370,7 +427,11 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         TestLayout();
-        if (argc >= 3) TestSurface(argv[1], argv[2], argc == 4 ? argv[3] : L"");
+        if (argc >= 3)
+        {
+            TestFpsInk(argv[2]);
+            TestSurface(argv[1], argv[2], argc == 4 ? argv[3] : L"");
+        }
         std::puts(argc >= 3 ? "Client Menu layout and bitmap rendering tests passed." :
             "Client Menu layout tests passed. Bitmap rendering skipped (game font unavailable).");
         return 0;

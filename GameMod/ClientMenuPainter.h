@@ -249,6 +249,7 @@ namespace clientmenu
             if (graphics.GetLastStatus() != Ok) return false;
             graphics.SetSmoothingMode(SmoothingModeAntiAlias);
             graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            const Color controlFill(184, 0, 0, 0);
             auto box = [&](RectF bounds, float r, Color fill)
             {
                 GraphicsPath path;
@@ -316,7 +317,7 @@ namespace clientmenu
                 {
                     const float scale = 1 + view.scale[item.control];
                     rect = item.Scaled(view.scale[item.control]);
-                    box(rect, radius * .62f, Color(194,0,0,0));
+                    box(rect, radius * .62f, controlFill);
                     rect.Inflate(-rect.Width * .07f, 0);
                     const auto& status = view.values[item.control];
                     // Center the visible glyph bounds, including any wrapped title lines.
@@ -360,7 +361,7 @@ namespace clientmenu
                 }
                 else
                 {
-                    box(rect, rect.Height * .28f, Color(194,0,0,0));
+                    box(rect, rect.Height * .28f, controlFill);
                     const RowParts parts(rect, item.control, view.values[item.control].size());
                     text(Label(item.control), parts.label, layout.fontSize, StringAlignmentNear, white);
                     if (!parts.toggle.IsEmptyArea())

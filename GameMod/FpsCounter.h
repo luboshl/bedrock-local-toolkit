@@ -123,7 +123,7 @@ namespace fpscounter
         return (alpha << 24) | (uint32_t(coverage) * 0x010101);
     }
 
-    inline bool CenterText(uint32_t* pixels, LONG width, LONG height)
+    inline bool CenterText(uint32_t* pixels, LONG width, LONG height, SIZE& panel)
     {
         RECT ink{width, height, 0, 0};
         for (LONG y = 0; y < height; ++y)
@@ -140,6 +140,9 @@ namespace fpscounter
         const LONG inkHeight = ink.bottom - ink.top;
         const LONG left = (width - inkWidth) / 2;
         const LONG top = (height - inkHeight) / 2;
+        // When the rasterized ink and the font extent have opposite parity,
+        // crop the single spare pixel on that axis. Keep the DIB stride intact.
+        panel = {inkWidth + 2 * left, inkHeight + 2 * top};
         for (LONG row = 0; row < inkHeight; ++row)
         {
             const LONG y = top > ink.top ? inkHeight - row - 1 : row;
@@ -246,12 +249,6 @@ namespace fpscounter
             }
             const LONG width = extent.cx + 16;
             const LONG height = extent.cy + 12;
-            const RECT panel = PanelRect(client, width, height);
-            if (panel.top < client.top || panel.right > client.right)
-            {
-                SelectObject(dc, oldFont);
-                return false;
-            }
             BITMAPINFO info{};
             info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             info.bmiHeader.biWidth = width;
@@ -271,13 +268,17 @@ namespace fpscounter
                 const bool textDrawn = TextOutW(dc, 8, 6, text, lstrlenW(text)) != FALSE;
                 GdiFlush();
                 auto* pixels = static_cast<uint32_t*>(bits);
-                POINT destination{panel.left, panel.top};
-                POINT source{};
-                SIZE size{width, height};
-                BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-                drawn = textDrawn && CenterText(pixels, width, height) &&
-                    UpdateLayeredWindow(window, nullptr, &destination, &size,
-                    dc, &source, 0, &blend, ULW_ALPHA) != FALSE;
+                SIZE size{};
+                if (textDrawn && CenterText(pixels, width, height, size))
+                {
+                    const RECT panel = PanelRect(client, size.cx, size.cy);
+                    POINT destination{panel.left, panel.top};
+                    POINT source{};
+                    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+                    drawn = panel.top >= client.top && panel.right <= client.right &&
+                        UpdateLayeredWindow(window, nullptr, &destination, &size,
+                            dc, &source, 0, &blend, ULW_ALPHA) != FALSE;
+                }
                 SelectObject(dc, oldBitmap);
                 DeleteObject(bitmap);
             }

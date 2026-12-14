@@ -203,19 +203,39 @@ namespace
         return static_cast<float>(scale + (1.0 - scale) * progress * progress);
     }
 
+    struct ZoomSample
+    {
+        double progress;
+        double slope;
+    };
+
+    ZoomSample SampleZoomCurve(const FovZoomState& zoom, double t)
+    {
+        const double remaining = 1 - t;
+        const double slope = zoom.initialSlope;
+        const double arc = t * remaining;
+        // Cubic Hermite with a zero terminal slope. For a wheel step, flatten
+        // the peak speed and get moving sooner without a discontinuity at rest.
+        // Fade that correction to zero as inherited speed reaches the monotone
+        // cubic limit. Differentiate the same curve when retargeting a burst.
+        const double correction = zoom.wheelTransition ? 2 * (1 - slope / 3) : 0;
+        return {
+            t * (t * (3 - 2 * t) + slope * remaining * remaining) +
+                correction * arc * arc * (1 - 2 * t),
+            remaining * (6 * t + slope * (1 - 3 * t)) + correction * arc * (2 - 10 * arc)
+        };
+    }
+
     void StartZoomTransition(FovZoomState& zoom, float target, double startedAt,
         ZoomTransition transition = ZoomTransition::ZoomIn)
     {
-        // Cubic Hermite in log projection. Presets start promptly and ease
-        // out. Wheel motion starts at rest except during a continuous burst.
         const bool wheel = transition == ZoomTransition::WheelIn || transition == ZoomTransition::WheelOut;
         double velocity = 0;
         if (wheel && zoom.wheelTransition && zoom.transitionActive && zoom.transitionDurationMs > 0)
         {
             const double t = std::clamp((startedAt - zoom.transitionStartedAt) / zoom.transitionDurationMs, 0., 1.);
-            const double slope = (1 - t) * (6 * t + zoom.initialSlope * (1 - 3 * t));
             velocity = (zoom.transitionTargetProjection - zoom.transitionStartProjection) *
-                slope / zoom.transitionDurationMs;
+                SampleZoomCurve(zoom, t).slope / zoom.transitionDurationMs;
         }
         zoom.transitionStartValue = zoom.displayedValue;
         zoom.transitionTargetValue = target;
@@ -228,8 +248,8 @@ namespace
         else if (transition == ZoomTransition::WheelOut || transition == ZoomTransition::Restore)
             zoom.transitionDurationMs = InterpolateZoomSetting(zoom.displayedValue, regularMs, deepMs);
         const double range = zoom.transitionTargetProjection - zoom.transitionStartProjection;
-        // A nonnegative starting slope up to three keeps the cubic monotone.
-        zoom.initialSlope = !wheel ? 1.5 : range == 0 ? 0 :
+        // Presets and releases decelerate immediately in log projection.
+        zoom.initialSlope = !wheel ? 2.25 : range == 0 ? 0 :
             std::clamp(velocity * zoom.transitionDurationMs / range, 0., 3.);
         zoom.wheelTransition = wheel;
         zoom.transitionStartedAt = startedAt;
@@ -242,9 +262,7 @@ namespace
         if (elapsedMs >= zoom.transitionDurationMs) return zoom.transitionTargetValue;
         if (elapsedMs <= 0) return zoom.transitionStartValue;
 
-        const double progress = elapsedMs / zoom.transitionDurationMs;
-        const double remaining = 1 - progress;
-        const double eased = progress * (progress * (3 - 2 * progress) + zoom.initialSlope * remaining * remaining);
+        const double eased = SampleZoomCurve(zoom, elapsedMs / zoom.transitionDurationMs).progress;
         const double projection = zoom.transitionStartProjection +
             (zoom.transitionTargetProjection - zoom.transitionStartProjection) * eased;
         return static_cast<float>(std::atan(std::exp(projection)) / kFovHalfAngleRadians);
@@ -311,7 +329,7 @@ namespace
     fpscounter::Counter g_fpsCounter;
     std::wstring g_toolkitConfigPath;
     HWND g_trackedGameWindow = nullptr;
-    HHOOK g_zoomKeyboardHook = nullptr;
+    std::atomic<HHOOK> g_zoomKeyboardHook{nullptr};
     volatile LONG g_zoomKeyDown = 0;
     // Both the low-level hook and the consumer run on the Zoom worker.
     struct ZoomPress
@@ -1963,9 +1981,10 @@ namespace
             g_pendingZoomWheel.reversed = true;
             g_pendingZoomWheel.steps = 0;
         }
+        // Coalescing more notches must not postpone motion already requested.
+        if (!g_pendingZoomWheel.steps) g_pendingZoomWheel.receivedAt = ZoomTimeMs();
         g_pendingZoomWheel.steps = static_cast<LONG>(std::clamp<long long>(
             static_cast<long long>(g_pendingZoomWheel.steps) + steps, LONG_MIN, LONG_MAX));
-        g_pendingZoomWheel.receivedAt = ZoomTimeMs();
         if (wake) WakeZoomWorker();
     }
 
@@ -3102,18 +3121,76 @@ namespace
     {
         // A passed-through key may have been released while the game was
         // inactive. Suppressed presses do not reliably appear in async state,
-        // so only their actual hook release may clear them.
+        // so a released sample alone cannot clear their capture.
         if (!g_menuKeysCaptured[key]) g_menuKeysDown[key] = held;
+    }
+
+    struct MenuHookMonitor
+    {
+        bool observed = false;
+        bool wasHeld = false;
+
+        ULONGLONG pendingDownUntil = 0;
+
+        bool Poll(int key, bool held, ULONGLONG now)
+        {
+            const bool sawEvent = std::exchange(observed, false);
+            const bool edge = held && !wasHeld;
+            wasHeld = held;
+            // Windows publishes forwarded downs after the hook returns.
+            // Keep the repeat guard until publication or key-up, but expire
+            // it if both events went missing while the game was inactive.
+            if (held || !g_menuKeysDown[key] || g_menuKeysCaptured[key]) pendingDownUntil = 0;
+            else if (sawEvent) pendingDownUntil = now + 250;
+            if (now < pendingDownUntil) return false;
+
+            const bool missed = !sawEvent && edge &&
+                (!g_menuKeysDown[key] || g_menuKeysCaptured[key]);
+            // This new press reached Windows. A capture from before hook
+            // loss must not consume its repeats or matching release.
+            if (missed) g_menuKeysCaptured[key] = false;
+            // After hook key-up, Windows may still report held for several
+            // polls. Only an unobserved down edge can establish a new press.
+            if (missed || !held) ReconcileMenuShortcut(key, held);
+            return missed;
+        }
+    };
+    MenuHookMonitor g_menuHookMonitor;
+
+    void ResetMenuInputAfterHookInstall(GetKeyboardKeyStateFunction readKey)
+    {
+        // The previous hook may have missed any menu key's release. Retire
+        // its captures, but guard against repeats even for suppressed keys
+        // whose physical hold is invisible to Windows. Their next down and
+        // up pass through without activating a control.
+        for (int key = 1; key < static_cast<int>(g_menuKeysDown.size()); ++key)
+        {
+            if (!g_menuKeysCaptured[key] && !g_menuKeysDown[key] && key != g_zoomConfig.menuKey) continue;
+            g_menuKeysDown[key] = g_menuKeysCaptured[key] || (readKey(key) & 0x8000) != 0;
+        }
+        g_menuKeysCaptured.fill(false);
+        g_menuHookMonitor = {};
+        g_menuHookMonitor.wasHeld = g_menuKeysDown[g_zoomConfig.menuKey];
+    }
+
+    enum class MenuKeyEvent { Pass, Consume, FreshPress };
+
+    MenuKeyEvent ObserveMenuKey(DWORD vk, bool down)
+    {
+        if (IsMenuShortcut(vk)) g_menuHookMonitor.observed = true;
+        bool& captured = g_menuKeysCaptured[vk];
+        const bool alreadyDown = std::exchange(g_menuKeysDown[vk], down);
+        if (down && !alreadyDown) return MenuKeyEvent::FreshPress;
+        const bool consume = down ? captured : std::exchange(captured, false);
+        return consume ? MenuKeyEvent::Consume : MenuKeyEvent::Pass;
     }
 
     bool CaptureMenuKey(const KBDLLHOOKSTRUCT& key, bool down, bool up)
     {
         const DWORD vk = key.vkCode;
         if (vk >= g_menuKeysDown.size() || (!down && !up)) return false;
-        bool& captured = g_menuKeysCaptured[vk];
-        const bool alreadyDown = std::exchange(g_menuKeysDown[vk], down);
-        if (up) return std::exchange(captured, false);
-        if (alreadyDown) return captured;
+        const auto event = ObserveMenuKey(vk, down);
+        if (event != MenuKeyEvent::FreshPress) return event == MenuKeyEvent::Consume;
         // Leave Windows focus switching and system shortcuts available.
         if ((key.flags & LLKHF_ALTDOWN) || vk == VK_LMENU || vk == VK_RMENU ||
             vk == VK_LWIN || vk == VK_RWIN || (vk == VK_TAB &&
@@ -3126,7 +3203,7 @@ namespace
         if (g_menuKeysPending.size() >= 64) return false;
         g_menuKeysPending.push_back(static_cast<int>(vk));
         WakeZoomWorker();
-        captured = true;
+        g_menuKeysCaptured[vk] = true;
         return true;
     }
 
@@ -3195,6 +3272,38 @@ namespace
     {
         if (!g_zoom.active || g_zoom.restoring || g_zoomRestorePending) return;
         StartZoomTransition(g_zoom, g_zoom.originalValue, releasedAt, ZoomTransition::Restore);
+    }
+
+    void RecoverZoomInput()
+    {
+        g_pendingZoomPress = {};
+        g_pendingZoomReleaseAt.reset();
+        ClearZoomWheelInput();
+        // The game's async key filter can hide a Zoom key that went down
+        // while the keyboard hook was absent. Only use this to require release.
+        const auto readKey = g_getAsyncKeyStateTarget && g_originalGetAsyncKeyState
+            ? g_originalGetAsyncKeyState : GetAsyncKeyState;
+        if (readKey(g_zoomConfig.zoomKey) & 0x8000) InterlockedExchange(&g_zoomKeyDown, 1);
+        ObserveShortcut(g_zoomConfig.zoomKey, IsZoomKeyDown(), false);
+        BeginZoomRestoreTransition();
+    }
+
+    void InstallKeyboardHook()
+    {
+        // Windows may silently discard a timed-out low-level hook. Do not
+        // leave two hooks installed if removal fails for another reason.
+        const HHOOK previous = g_zoomKeyboardHook.load();
+        if (previous && !UnhookWindowsHookEx(previous) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
+        {
+            LogZoomStatus("keyboard-hook-removal-failed", true);
+            return;
+        }
+        g_zoomKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, ZoomKeyboardHookProc, g_module, 0);
+        if (g_zoomKeyboardHook)
+            ResetMenuInputAfterHookInstall(g_getAsyncKeyStateTarget && g_originalGetAsyncKeyState
+                ? g_originalGetAsyncKeyState : GetAsyncKeyState);
+        if (g_zoomKeyboardHook) LogZoomStatus(previous ? "keyboard-hook-reinstalled" : "zoom-keyboard-hooked");
+        else LogZoomStatus("zoom-keyboard-hook-failed", true);
     }
 
     void AdvanceZoomTransition(double now = ZoomTimeMs())
@@ -3555,7 +3664,10 @@ namespace
         next.allowUnsupportedGameVersion = g_zoomConfig.allowUnsupportedGameVersion;
         const bool changedKey = next.zoomKey != g_zoomConfig.zoomKey;
         if (next.menuKey != g_zoomConfig.menuKey)
+        {
+            g_menuHookMonitor = {};
             ReconcileMenuShortcut(next.menuKey, (GetAsyncKeyState(next.menuKey) & 0x8000) != 0);
+        }
         if (next.exitKey != g_zoomConfig.exitKey) g_pendingDetach = false;
         for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
             {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
@@ -4234,20 +4346,9 @@ namespace
             LogZoomStatus("camera-rotation-rollback-pending", true);
             nextCameraRollbackAt = GetTickCount64() + cameraRollbackRetryMs;
         }
-        if (g_supportedBuild)
-        {
-            g_zoomKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL,
-                ZoomKeyboardHookProc, g_module, 0);
-            if (g_zoomKeyboardHook == nullptr)
-            {
-                LogZoomStatus("zoom-keyboard-hook-failed", true);
-            }
-            else
-            {
-                ReconcileMenuShortcut(g_zoomConfig.menuKey, (GetAsyncKeyState(g_zoomConfig.menuKey) & 0x8000) != 0);
-                LogZoomStatus("zoom-keyboard-hooked");
-            }
-        }
+        if (g_supportedBuild) InstallKeyboardHook();
+        ULONGLONG nextKeyboardRetryAt = g_zoomKeyboardHook ? 0 : GetTickCount64() + 2'000;
+        bool keyboardRepairPending = false;
 
         while (InterlockedCompareExchange(&g_stopRequested, 0, 0) == 0)
         {
@@ -4290,8 +4391,17 @@ namespace
                 detachWasDown = detachDown;
             }
             const bool gameplay = foreground && screens::AllowsShortcuts();
-            if (!gameplay || !shortcutsWereAllowed)
-                ReconcileMenuShortcut(g_zoomConfig.menuKey, (GetAsyncKeyState(g_zoomConfig.menuKey) & 0x8000) != 0);
+            const int menuKey = g_zoomConfig.menuKey;
+            const bool menuHeld = (GetAsyncKeyState(menuKey) & 0x8000) != 0;
+            if (g_menuHookMonitor.Poll(menuKey, menuHeld, loopTime) && foreground) keyboardRepairPending = true;
+            if (g_supportedBuild && !stopWhenRestored && foreground && loopTime >= nextKeyboardRetryAt &&
+                (!g_zoomKeyboardHook || keyboardRepairPending))
+            {
+                InstallKeyboardHook();
+                RecoverZoomInput();
+                keyboardRepairPending = false;
+                nextKeyboardRetryAt = loopTime + 2'000;
+            }
             if (stopWhenRestored || !gameWindow)
             {
                 CloseMenu();
@@ -4733,6 +4843,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
     g_menuKeysPending.clear();
     g_menuKeysDown.fill(false);
     g_menuKeysCaptured.fill(false);
+    g_menuHookMonitor = {};
     g_menuFeedback.clear();
     InterlockedExchange(&g_nativeMouseCallbacks, 0);
     std::fill(std::begin(g_nativeMouseHookStates), std::end(g_nativeMouseHookStates), NativeMouseHookState{});

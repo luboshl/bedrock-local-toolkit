@@ -183,10 +183,45 @@ namespace
         Check(g_menuKeysDown['K'], "a key held across a blocked screen still needs release");
         ReconcileMenuShortcut('K', false);
         Check(!g_menuKeysDown['K'], "an unobserved background release clears on return to gameplay");
+        MenuHookMonitor monitor;
+        Check(monitor.MissedPress('K', true) && !monitor.MissedPress('K', false),
+            "an unobserved press signals keyboard hook loss");
+        ReconcileMenuShortcut('K', true);
+        Check(!monitor.MissedPress('K', true) && !CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
+            "hook recovery neither replays a missed press nor accepts auto-repeat");
+        Check(!CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['K'],
+            "a passed-through press retains its native release");
         g_menuKeysCaptured['K'] = g_menuKeysDown['K'] = true;
+        monitor.observed = true;
+        Check(!monitor.MissedPress('K', false) && monitor.MissedPress('K', true) &&
+            !monitor.MissedPress('K', true), "lost hook between captured down and up recovers once per press");
+        monitor.MissedPress('K', false);
+        monitor.observed = true;
+        Check(!monitor.MissedPress('K', true), "observed repeat never requests hook repair");
         ReconcileMenuShortcut('K', false);
         Check(g_menuKeysDown['K'] && CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['K'],
             "an intercepted press requires a real key-up even when async state reports released");
+        g_zoom.active = true;
+        g_zoom.originalValue = 70;
+        g_zoom.displayedValue = 25;
+        g_zoomKeyDown = 1;
+        QueueZoomWheel(WHEEL_DELTA);
+        g_getAsyncKeyStateTarget = &g_zoom;
+        g_originalGetAsyncKeyState = [](int) -> SHORT { return 0; };
+        RecoverZoomInput();
+        Check(g_zoom.restoring && g_zoom.transitionTargetValue == 70 && !TakeZoomWheelInput().steps &&
+            ShortcutNeedsRelease(g_zoomConfig.zoomKey), "hook loss restores Zoom and requires release");
+        g_zoomKeyDown = 0;
+        ObserveShortcut(g_zoomConfig.zoomKey, false, false);
+        g_zoom = {};
+        g_originalGetAsyncKeyState = [](int key) -> SHORT { return key == g_zoomConfig.zoomKey ? SHRT_MIN : 0; };
+        RecoverZoomInput();
+        Check(g_zoomKeyDown && ShortcutNeedsRelease(g_zoomConfig.zoomKey) && !g_zoom.active,
+            "a newly held Zoom key during recovery is latched from native state without activation");
+        g_getAsyncKeyStateTarget = nullptr;
+        g_originalGetAsyncKeyState = nullptr;
+        g_zoomKeyDown = 0;
+        ObserveShortcut(g_zoomConfig.zoomKey, false, false);
         auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         auto previousConfig = g_zoomConfig;
         g_zoomConfig = ZoomConfig{};
@@ -785,7 +820,8 @@ namespace
         uint32_t mask[5 * 5]{};
         mask[0] = 128;
         mask[5] = 255;
-        Check(fpscounter::CenterText(mask, 5, 5) && mask[7] == pixel &&
+        SIZE size{};
+        Check(fpscounter::CenterText(mask, 5, 5, size) && size.cx == 5 && size.cy == 4 && mask[7] == pixel &&
             mask[12] == fpscounter::Pixel(255) && mask[0] == fpscounter::Pixel(0),
             "FPS ink is moved to the center of the display area");
     }
@@ -1054,7 +1090,7 @@ namespace
         Check(zoom.transitionDurationMs == 75 && InterpolateZoomFov(zoom, 0) == 70.0f &&
             InterpolateZoomFov(zoom, 75) == 25.0f, "regular Zoom takes the configured time");
 
-        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.3671875}, {0.5, 0.6875}, {0.75, 0.9140625}})
+        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.47265625}, {0.5, 0.78125}, {0.75, 0.94921875}})
         {
             const double start = LogFovProjection(70.0f);
             const double target = LogFovProjection(25.0f);
@@ -1075,6 +1111,24 @@ namespace
             "identical FOV endpoints complete immediately");
         Check(ScheduleZoomWheelTransition(zoom, 1, 0) && zoom.transitionDurationMs == 125,
             "a matching preset still allows a wheel transition at the configured duration");
+        for (float fov : {.5f, 1.f, 13.f, 25.f, 69.5f, 100.f, 140.f})
+            for (const bool release : {false, true})
+            {
+                zoom.displayedValue = release ? fov : 70.f;
+                const float end = release ? 70.f : fov;
+                StartZoomTransition(zoom, end, 0, release ? ZoomTransition::Restore : ZoomTransition::ZoomIn);
+                double last = zoom.transitionStartProjection;
+                double speed = 10;
+                for (int step = 1; step <= 20; ++step)
+                {
+                    const double sample = LogFovProjection(InterpolateZoomFov(zoom, step * zoom.transitionDurationMs / 20));
+                    const double delta = (sample - last) / (zoom.transitionTargetProjection - zoom.transitionStartProjection);
+                    Check(delta > 0 && delta < speed, "press and release decelerate throughout the FOV range");
+                    speed = delta;
+                    last = sample;
+                }
+                Check(InterpolateZoomFov(zoom, zoom.transitionDurationMs) == end, "exact endpoint after ease-out");
+            }
         g_zoomConfig.transitionDurationMs = originalDuration;
     }
 
@@ -1553,6 +1607,7 @@ namespace
             for (int i = 0; i < 8; ++i)
             {
                 const auto shown = burst.displayedValue;
+                const auto before = burst;
                 Check(ScheduleZoomWheelTransition(burst, direction, i * 20.) &&
                     burst.transitionStartValue == shown, "each new step starts from the displayed value");
                 if (!i)
@@ -1561,10 +1616,24 @@ namespace
                         return (LogFovProjection(InterpolateZoomFov(burst, t * burst.transitionDurationMs)) -
                             burst.transitionStartProjection) / (burst.transitionTargetProjection - burst.transitionStartProjection);
                     };
-                    Check(std::abs(projection(.25) - .15625) < .00001 && std::abs(projection(.75) - .84375) < .00001,
+                    Check(std::abs(projection(.25) - .19140625) < .00001 && std::abs(projection(.75) - .80859375) < .00001,
                         "both wheel directions accelerate and decelerate");
                 }
-                else Check(burst.initialSlope > 0, "a rapid burst retains forward velocity");
+                else
+                {
+                    // Measure the derivative independently on both sides of
+                    // the retarget so a stale slope formula cannot pass.
+                    const auto velocity = [](const FovZoomState& state, double ms) {
+                        const double t = ms / state.transitionDurationMs;
+                        const double dt = .000001;
+                        const double speed = (SampleZoomCurve(state, t + dt).progress -
+                            SampleZoomCurve(state, t).progress) / dt;
+                        return speed * (state.transitionTargetProjection - state.transitionStartProjection) /
+                            state.transitionDurationMs;
+                    };
+                    Check(burst.initialSlope > 0 && std::abs(velocity(before, 20) - velocity(burst, 0)) < 1e-7,
+                        "same-direction ticks retain the actual projection velocity");
+                }
                 burst.displayedValue = InterpolateZoomFov(burst, 20);
                 Check((shown - burst.displayedValue) * direction > 0, "rapid wheel motion advances between ticks");
             }
@@ -1579,6 +1648,10 @@ namespace
         }
         ClearZoomWheelInput();
         QueueZoomWheel(WHEEL_DELTA);
+        const double first = g_pendingZoomWheel.receivedAt;
+        QueueZoomWheel(WHEEL_DELTA);
+        Check(g_pendingZoomWheel.steps == 2 && g_pendingZoomWheel.receivedAt == first,
+            "a batch retains its first complete notch time");
         QueueZoomWheel(-WHEEL_DELTA);
         Check(TakeZoomWheelInput().steps == -1, "a reversal survives coalescing into one worker tick");
         g_zoomConfig = previous;
@@ -1729,7 +1802,7 @@ namespace
             "sub-millisecond samples advance instead of sharing a coarse clock tick");
         AdvanceZoomTransition(1090.0);
         Check(std::abs(LogFovProjection(fixture.Value()) -
-            (0.3125 * LogFovProjection(70.0f) + 0.6875 * LogFovProjection(15.0f))) < 0.000001,
+            (0.21875 * LogFovProjection(70.0f) + 0.78125 * LogFovProjection(15.0f))) < 0.000001,
             "delayed worker updates preserve elapsed-time easing");
         AdvanceZoomTransition(1180.0);
         Check(fixture.Value() == 15.0f && !g_zoom.transitionActive,

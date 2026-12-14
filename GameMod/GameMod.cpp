@@ -3149,11 +3149,29 @@ namespace
             // This new press reached Windows. A capture from before hook
             // loss must not consume its repeats or matching release.
             if (missed) g_menuKeysCaptured[key] = false;
-            ReconcileMenuShortcut(key, held);
+            // After hook key-up, Windows may still report held for several
+            // polls. Only an unobserved down edge can establish a new press.
+            if (missed || !held) ReconcileMenuShortcut(key, held);
             return missed;
         }
     };
     MenuHookMonitor g_menuHookMonitor;
+
+    void ResetMenuInputAfterHookInstall(GetKeyboardKeyStateFunction readKey)
+    {
+        // The previous hook may have missed any menu key's release. Retire
+        // its captures, but guard against repeats even for suppressed keys
+        // whose physical hold is invisible to Windows. Their next down and
+        // up pass through without activating a control.
+        for (int key = 1; key < static_cast<int>(g_menuKeysDown.size()); ++key)
+        {
+            if (!g_menuKeysCaptured[key] && !g_menuKeysDown[key] && key != g_zoomConfig.menuKey) continue;
+            g_menuKeysDown[key] = g_menuKeysCaptured[key] || (readKey(key) & 0x8000) != 0;
+        }
+        g_menuKeysCaptured.fill(false);
+        g_menuHookMonitor = {};
+        g_menuHookMonitor.wasHeld = g_menuKeysDown[g_zoomConfig.menuKey];
+    }
 
     enum class MenuKeyEvent { Pass, Consume, FreshPress };
 
@@ -3281,8 +3299,9 @@ namespace
             return;
         }
         g_zoomKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, ZoomKeyboardHookProc, g_module, 0);
-        const int key = g_zoomConfig.menuKey;
-        ReconcileMenuShortcut(key, (GetAsyncKeyState(key) & 0x8000) != 0);
+        if (g_zoomKeyboardHook)
+            ResetMenuInputAfterHookInstall(g_getAsyncKeyStateTarget && g_originalGetAsyncKeyState
+                ? g_originalGetAsyncKeyState : GetAsyncKeyState);
         if (g_zoomKeyboardHook) LogZoomStatus(previous ? "keyboard-hook-reinstalled" : "zoom-keyboard-hooked");
         else LogZoomStatus("zoom-keyboard-hook-failed", true);
     }

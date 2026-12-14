@@ -197,7 +197,28 @@ namespace
         monitor.observed = true;
         Check(!monitor.Poll('K', false, 60) && monitor.Poll('K', true, 70) &&
             !monitor.Poll('K', true, 80), "lost hook between captured down and up recovers once per press");
-        ReconcileMenuShortcut('K', true); // Installation samples the newer native press.
+        // The lost hook also captured menu controls and observed passed-through
+        // keys before disappearing. Only K and Tab are visible as held.
+        g_menuKeysCaptured[VK_SPACE] = g_menuKeysDown[VK_SPACE] = true;
+        g_menuKeysCaptured[VK_RETURN] = g_menuKeysDown[VK_RETURN] = true;
+        g_menuKeysDown[VK_TAB] = g_menuKeysDown['J'] = true;
+        ResetMenuInputAfterHookInstall([](int key) -> SHORT {
+            return key == 'K' || key == VK_TAB ? SHRT_MIN : 0;
+        });
+        KBDLLHOOKSTRUCT space{};
+        space.vkCode = VK_SPACE;
+        Check(!CaptureMenuKey(space, true, false) && !CaptureMenuKey(space, false, true) &&
+            !g_menuKeysDown[VK_SPACE] && g_menuKeysPending.empty(),
+            "after losing a captured Space release, fresh Space down and up reach a blocked screen");
+        for (const int held : {VK_RETURN, VK_TAB})
+        {
+            Check(ObserveMenuKey(held, true) == MenuKeyEvent::Pass &&
+                ObserveMenuKey(held, false) == MenuKeyEvent::Pass &&
+                ObserveMenuKey(held, true) == MenuKeyEvent::FreshPress,
+                "held native and suppressed menu keys require release before another action");
+            ObserveMenuKey(held, false);
+        }
+        Check(!g_menuKeysDown['J'], "recovery clears stale passed-through keys");
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty() &&
             !CaptureMenuKey(openKey, false, true), "stale capture leaves native repeat and release untouched");
         Check(ObserveMenuKey('K', true) == MenuKeyEvent::FreshPress,
@@ -221,8 +242,12 @@ namespace
             "delayed publication of a forwarded press never requests hook repair");
         Check(!g_zoom.restoring && g_zoomKeyDown && TakeZoomWheelInput().steps == 1 &&
             !ShortcutNeedsRelease(g_zoomConfig.zoomKey), "forwarded shortcut preserves held Zoom and wheel input");
-        Check(!CaptureMenuKey(openKey, false, true) && !monitor.Poll('K', false, 150) && !g_menuKeysDown['K'],
-            "forwarded release is available to Windows");
+        Check(!CaptureMenuKey(openKey, false, true) && !monitor.Poll('K', true, 145) &&
+            !monitor.Poll('K', true, 148) && ObserveMenuKey('K', true) == MenuKeyEvent::FreshPress,
+            "stale held samples after forwarded release cannot turn the next fresh press into a repeat");
+        Check(!monitor.Poll('K', true, 149) && !CaptureMenuKey(openKey, false, true) &&
+            !monitor.Poll('K', false, 150) && !g_menuKeysDown['K'],
+            "immediately published down and release leave the shortcut available");
         Check(!CaptureMenuKey(openKey, true, false) && !monitor.Poll('K', false, 160) &&
             !monitor.Poll('K', false, 500) && !g_menuKeysDown['K'] && monitor.Poll('K', true, 510),
             "missing publication and release cannot mask a later lost hook indefinitely");

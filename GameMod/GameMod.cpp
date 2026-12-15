@@ -551,6 +551,14 @@ namespace
     volatile LONG g_workerState = WorkerIdle;
     HANDLE g_workerActive = nullptr;
 
+    // Keep these fresh-start results in sync with ModuleStartup.ConfirmStart.
+    constexpr DWORD kWorkerStartFailed = 0, kBuildRejected = 4;
+
+    constexpr bool RejectedFreshStart(DWORD result)
+    {
+        return result == kWorkerStartFailed || result == kBuildRejected;
+    }
+
     DWORD ClaimWorker()
     {
         const auto previous = InterlockedCompareExchange(&g_workerState, WorkerActive, WorkerIdle);
@@ -4111,6 +4119,8 @@ namespace
         menupresent::drawing.store(false);
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuVisibility = {};
+        g_switchMotion = {};
+        g_switchesMoving = false;
         g_displayedPage.reset();
         g_outgoingPage.reset();
         g_pendingNavigation.reset();
@@ -4155,9 +4165,15 @@ namespace
 
     // Both layers describe the last published bitmap until its replacement
     // succeeds, even when several keyboard events arrive in one worker tick.
-    const std::optional<MenuPage>& OutgoingMenuPage()
+    std::optional<MenuPage>& OutgoingMenuPage()
     {
         return ChangingMenuPage() ? g_displayedPage : g_outgoingPage;
+    }
+
+    void SampleMenuSwitches(View& view, float offset, double now)
+    {
+        auto& previous = OutgoingMenuPage();
+        g_switchesMoving = g_switchMotion.Sample(view, now, offset && previous ? &previous->view : nullptr);
     }
 
     void CommitMenuPage(MenuPage page)
@@ -4188,7 +4204,6 @@ namespace
         const float offset = g_displayedPage ? g_displayedPage->offset + (ChangingMenuPage() ? direction : 0.f) : 0.f;
         g_pageSlide = {offset, 0, ZoomTimeMs(), 150 * std::abs(offset)};
         g_homeMotion = {};
-        g_switchMotion = {};
         SetMenuScroll(returning ? returning->scroll : 0.f);
     }
 
@@ -4207,6 +4222,8 @@ namespace
         // The closing bitmap kept the page stationary while opacity changed.
         const float offset = g_displayedPage->offset;
         g_pageSlide = {offset, 0, now, 150 * std::abs(offset)};
+        g_switchMotion.Resume(g_menuFrameTime, now);
+        g_menuFrameTime = now;
         g_menuOpen.store(true);
     }
 
@@ -4525,8 +4542,8 @@ namespace
         }
 
         auto view = MenuView();
-        g_switchesMoving = g_switchMotion.Sample(view, now);
         const float offset = g_pageSlide.At(now);
+        SampleMenuSwitches(view, offset, now);
         const auto& previous = OutgoingMenuPage();
         // Bound transient CPU rasterization and texture traffic on high-DPI
         // displays. Hit testing and the settled bitmap stay at native resolution.
@@ -5345,7 +5362,8 @@ static DWORD InitializeGameMod()
         LogZoomStatus("unsupported-build", true);
         SetOverlayMessage(L"Unsupported Minecraft build; Zoom will not change memory", RGB(255, 170, 110));
         InterlockedExchange(&g_workerState, WorkerIdle);
-        return 0; // No usable client. Let the launcher report the failure without starting a worker.
+        // The worker and its diagnostic writer never run on this path.
+        return kBuildRejected;
     }
     else if (g_versionMismatchBypassed)
     {
@@ -5373,7 +5391,7 @@ static DWORD InitializeGameMod()
         if (startup) CloseHandle(startup);
         if (g_workerActive) CloseHandle(std::exchange(g_workerActive, nullptr));
         InterlockedExchange(&g_workerState, WorkerIdle);
-        return 0;
+        return kWorkerStartFailed;
     }
 
     CloseHandle(worker);
@@ -5385,7 +5403,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
     const DWORD result = InitializeGameMod();
     // A rejected fresh start has no worker or installed hooks. Finish the
     // call and release that load together so a corrected launch can retry.
-    if (!result) FreeLibraryAndExitThread(g_module, 0);
+    if (RejectedFreshStart(result)) FreeLibraryAndExitThread(g_module, result);
     return result;
 }
 

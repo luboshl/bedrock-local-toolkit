@@ -187,7 +187,15 @@ try
         Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47.5" &&
         Find(settings.ShortcutsFields, "ClientMenu").Value == "F12" && File.ReadAllText(path).Contains("SensitivityAtFov25=3"),
         "new bindings and midpoint persist without overwriting legacy keys");
-    foreach (var failure in new Exception[] { new FileNotFoundException("Missing module"),
+    ModuleStartup.ConfirmStart(1, () => true);
+    var rejectedBuild = StartupRejection(4);
+    Check(rejectedBuild.Message.Contains("rejected this Minecraft build") &&
+        !rejectedBuild.Message.Contains("logs") && StartupRejection(0).Message.Contains("start the toolkit worker"),
+        "build validation and worker creation are distinct failures before feature logs exist");
+    foreach (var result in new uint[] { 1, 2, 3, 99 })
+        Check(StartupRejection(result).Message.Contains("did not confirm startup"),
+            "unconfirmed startup is never reported as a build rejection");
+    foreach (var failure in new Exception[] { rejectedBuild, new FileNotFoundException("Missing module"),
         new InvalidOperationException("Unsupported package"), new TimeoutException("Initialization timeout") })
     {
         var entries = new List<string>();
@@ -212,6 +220,16 @@ finally
 }
 
 static SettingField Find(IEnumerable<SettingField> fields, string key) => fields.Single(field => field.Key == key);
+
+static InvalidOperationException StartupRejection(uint result)
+{
+    try
+    {
+        ModuleStartup.ConfirmStart(result, () => result == 1 ? false : throw new Exception("unexpected worker check"));
+        throw new Exception("unconfirmed startup accepted");
+    }
+    catch (InvalidOperationException failure) { return failure; }
+}
 
 static void TestFreshStartup()
 {
@@ -292,7 +310,8 @@ static void TestFreshStartup()
         try { Start(_ => throw failure); }
         catch (Exception ex) when (ReferenceEquals(ex, failure)) { }
     }
-    Check(Start(_ => 0) == 0 && released == 2, "an uncertain or completed startup never gets launcher cleanup");
+    Check(Start(_ => 0) == 0 && Start(_ => 4) == 4 && released == 2,
+        "an uncertain or completed startup never gets launcher cleanup");
 
     foreach (var same in new[] { false, true })
     {

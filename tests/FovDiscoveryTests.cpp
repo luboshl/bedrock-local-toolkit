@@ -1036,6 +1036,75 @@ namespace
         g_pageSlide = {};
     }
 
+    void TestQueuedSwitchNavigation()
+    {
+        TemporaryToolkitConfig config;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        const auto previousConfig = g_zoomConfig;
+        const auto paint = [](double now, float offset = 0.f)
+        {
+            auto view = MenuView();
+            SampleMenuSwitches(view, offset, now);
+            CommitMenuPage({std::move(view), 0, offset});
+            g_menuFrameTime = now;
+        };
+        for (const bool target : {false, true})
+        {
+            for (const bool partialHome : {false, true})
+            {
+                ClearMenuFrame();
+                g_zoomConfig.showNametagWhenHudHidden = !target;
+                g_menuSize = {1280, 720};
+                g_menuVisibility = {1, 1};
+                g_menuOpen.store(true);
+                g_menuHasSelection = g_menuKeyboardSelection = true;
+                g_menuNavigation.Show(Page::Nametag);
+                std::atomic_store(&menupresent::pixels, std::make_shared<const MenuPixels>());
+                menupresent::drawing.store(true);
+                paint(100);
+                ApplyMenuKey(VK_RETURN, true);
+                paint(200);
+                paint(260);
+                Check(g_switchesMoving && g_displayedPage->view.switchPosition[MenuNametagHud] == .5f,
+                    "the Nametag HUD switch reaches its midpoint before navigation");
+                g_menuKeysPending = {VK_UP, VK_RETURN};
+                if (partialHome)
+                {
+                    DrainMenuKeys(true);
+                    paint(268, -.98f);
+                    const auto position = g_outgoingPage->view.switchPosition[MenuNametagHud];
+                    Check(position && *position > 0 && *position < 1 && (*position > .5f) == target,
+                        "the outgoing switch continues moving in its original direction");
+                }
+                g_menuKeysPending.push_back(VK_RIGHT);
+                g_menuKeysPending.push_back(VK_APPS);
+                DrainMenuKeys(true);
+                Check(g_menuNavigation.page == Page::Nametag && !g_pendingNavigation,
+                    "the queued context key reverses to the same settings page");
+                paint(276, g_pageSlide.from);
+                const auto position = g_displayedPage->view.switchPosition[MenuNametagHud];
+                Check(g_switchesMoving && position && *position == Motion{target ? 0.f : 1.f,
+                    target ? 1.f : 0.f, 200, 120}.At(276),
+                    "the reversed switch follows the original 120 ms curve without snapping");
+                ApplyMenuKey(VK_ESCAPE, true);
+                const auto reopen = g_menuVisibility.start + 80;
+                ReverseMenuClose(reopen);
+                paint(reopen, g_pageSlide.from);
+                Check(g_switchesMoving && g_displayedPage->view.switchPosition[MenuNametagHud] == position,
+                    "reopening the frozen frame preserves the switch position and tint");
+                paint(reopen + 44);
+                Check(!g_switchesMoving && g_displayedPage->view.switchPosition[MenuNametagHud] == float(target),
+                    "the switch finishes after only its remaining time");
+                CloseMenu();
+            }
+        }
+        ApplyLiveZoomConfig(previousConfig);
+        g_toolkitConfigPath = previousPath;
+        g_menuNavigation.Show(Page::Home);
+        menuOpacity.store(1);
+        g_pageSlide = {};
+    }
+
     void TestMenuSliders()
     {
         TemporaryToolkitConfig config;
@@ -2593,6 +2662,7 @@ int main()
         TestMenuSliders();
         TestScrolledPageReversal();
         TestQueuedMenuNavigation();
+        TestQueuedSwitchNavigation();
         TestFpsCounterConfig();
         TestFpsCounterPresentation();
         TestFpsCounterOverlayLifecycle();
@@ -2779,6 +2849,14 @@ int main()
         Check(!fov::ShouldRestoreZoom(true, true, false), "held Zoom key does not restore");
         Check(!fov::ShouldRestoreZoom(false, false, false), "inactive Zoom does not restore");
         Check(!fov::ShouldRestoreZoom(false, true, true), "already restoring Zoom does not restart restoration");
+        // This unpackaged test executable fails native build validation before
+        // any worker starts. Exercise the result without invoking the DLL export.
+        Check(InitializeGameMod() == 4 && g_workerState == WorkerIdle && !g_workerActive &&
+            InitializeGameMod() == 4 && g_workerState == WorkerIdle,
+            "native build rejection reports a distinct result and permits a corrected retry");
+        Check(RejectedFreshStart(4) && RejectedFreshStart(0) && !RejectedFreshStart(1) &&
+            !RejectedFreshStart(2) && !RejectedFreshStart(3) && !RejectedFreshStart(99),
+            "only a failed fresh initialization releases its own load");
         std::puts("FOV discovery tests passed: unique/multiple/missing/timeout, object identity, protected memory, CAS/restore, pending input and local wheel messages.");
         return 0;
     }

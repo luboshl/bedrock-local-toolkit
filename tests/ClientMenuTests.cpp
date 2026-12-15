@@ -37,6 +37,15 @@ void TestMotion()
         Check(switches.Sample(view, 210) && view.switchPosition[control] == .5f &&
             !switches.Sample(view, 270) && view.switchPosition[control] == 0.f,
             "reversed switches stay continuous and finish on the correct side");
+        View home;
+        view.enabled[control] = true;
+        Check(switches.Sample(view, 300) && switches.Sample(home, 360, &view) &&
+            view.switchPosition[control] == .5f, "a moving switch remains animated on the outgoing page");
+        switches.Resume(360, 460);
+        Check(switches.Sample(home, 460, &view) && view.switchPosition[control] == .5f,
+            "an outgoing switch resumes from its displayed position after a frozen close");
+        Check(!switches.Sample(home, 470) && !switches.Sample(view, 480) && view.switchPosition[control] == 1.f,
+            "a fully hidden page discards stale switch motion");
     }
 
     Notification banner;
@@ -472,15 +481,20 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 bitmap.GetPixel(x, y, &left);
                 bitmap.GetPixel(other, y, &right);
                 Check(left.GetR() > right.GetR() && left.GetA() < 255, "OFF indicator on the left");
-                view.switchPosition[MenuNametagHud] = .5f;
+                SwitchMotion switches;
+                View home;
+                switches.Sample(view, 100);
+                view.enabled[MenuNametagHud] = true;
+                switches.Sample(view, 110);
+                switches.Sample(home, 160, &view);
+                switches.Sample(view, 170, &home);
                 Check(painter.Draw(bitmap, layout, view), "draw moving Nametag switch");
                 Gdiplus::Color middle;
                 bitmap.GetPixel((x + other) / 2, y, &middle);
                 bitmap.GetPixel(x, y, &left);
                 Check(middle.GetR() > 175 && left.GetR() < middle.GetR() && left.GetB() > left.GetR() &&
                     left.GetA() < 255, "moving switch shows a centered indicator and intermediate tint together");
-                view.switchPosition[MenuNametagHud].reset();
-                view.enabled[MenuNametagHud] = true;
+                switches.Sample(view, 230);
                 Check(painter.Draw(bitmap, layout, view), "draw enabled Nametag switch");
                 bitmap.GetPixel(x, y, &left);
                 bitmap.GetPixel(other, y, &right);

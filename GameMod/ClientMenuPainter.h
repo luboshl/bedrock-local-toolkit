@@ -220,19 +220,33 @@ namespace clientmenu
     {
         std::optional<Motion> positions[BlurStrength + 1];
 
-        bool Sample(View& view, double now)
+        // A closing bitmap holds the last sampled position. On reversal,
+        // resume the same easing curve without spending time behind the fade.
+        void Resume(double sampledAt, double now)
+        {
+            for (auto& position : positions)
+                if (position && position->At(sampledAt) != position->to)
+                    position->start += now - sampledAt;
+        }
+
+        bool Sample(View& view, double now, View* outgoing = nullptr)
         {
             bool moving = false;
             for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud})
             {
-                if (view.navigation.page != (control == MenuNametagHud ? Page::Nametag : Page::Zoom))
-                    continue;
-                const float target = view.enabled[control] ? 1.f : 0.f;
+                const auto page = control == MenuNametagHud ? Page::Nametag : Page::Zoom;
+                auto* layer = view.navigation.page == page ? &view : outgoing;
                 auto& position = positions[control];
+                if (!layer || layer->navigation.page != page)
+                {
+                    position.reset();
+                    continue;
+                }
+                const float target = layer->enabled[control] ? 1.f : 0.f;
                 if (!position) position = Motion{target, target};
                 position->Animate(target, now, 120);
-                view.switchPosition[control] = position->At(now);
-                moving |= view.switchPosition[control] != target;
+                layer->switchPosition[control] = position->At(now);
+                moving |= layer->switchPosition[control] != target;
             }
             return moving;
         }

@@ -303,8 +303,7 @@ internal static class GameModuleLauncher
                 () => RelocateAddress(targetProcess, localStart),
                 entry => RunRemoteThread(game, entry, IntPtr.Zero, "StartGameMod"),
                 ReleaseUnused, log);
-            if (result != 1 || !ModuleStartup.Active(targetProcess.Id, 5000))
-                throw new InvalidOperationException("Toolkit initialization failed. Check the module logs.");
+            ModuleStartup.ConfirmStart(result, () => ModuleStartup.Active(targetProcess.Id, 5000));
             log("The worker started. Check Client Menu or the feature logs for readiness.");
         }
         finally

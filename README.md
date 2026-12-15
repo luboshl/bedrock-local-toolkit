@@ -42,10 +42,10 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 Press the menu key (default **K**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
 Use the Windows mouse pointer to interact. Left-click a module to toggle it, right-click
 Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
-Scroll over a settings list to see more rows. One wheel notch moves one row while the hotbar keeps its slot.
+Click the gear above the modules to open general Settings. The list scrolls smoothly and can stop between rows. The hotbar keeps its slot.
 Click a switch to toggle it, or click a track or drag its white thumb to change a number.
 The box on the right shows the saved value. Click it to type an exact number or change a key.
-The Camera smoothing switch and strength slider share one row and have separate keyboard selections.
+Camera smoothing and each animation time have separate keyboard selections for the switch and slider. Changes save silently.
 
 Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
@@ -68,11 +68,17 @@ refresh. The menu preserves the BOM when saving UTF-8 configuration files.
 
 Use the in-game Client Menu for module settings, or edit `bedrock-toolkit.ini` next to the launcher. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Shortcuts and feature settings reload during gameplay. Experimental compatibility applies at the next module startup. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
 
-Under `[Zoom]`, `SensitivityAtFov100`, `SensitivityAtFov45` and `SensitivityAtFov1` default to 80%, 25% and 6% of normal mouse rotation. Sensitivity interpolates linearly with displayed FOV and holds the endpoint outside the range. All three accept 0–100, including decimals. Releasing Zoom eases back to normal mouse rotation.
+Under `[Zoom]`, set mouse sensitivity at each displayed field of view. Each value accepts decimals from −50 to +50. Add 50 to obtain the percentage of normal rotation. Sensitivity interpolates linearly between these points, holds the nearest endpoint outside them, and eases back to normal on release.
 
-An existing `SensitivityAtFov25` value supplies the middle percentage until you set `SensitivityAtFov45`. The old entry stays in your INI. The FOV 1 percentage must not exceed the middle percentage. If the FOV 1 entry is missing, its default is capped at the middle percentage.
+| Setting | Default | Normal mouse rotation | Legacy percentage fallback |
+| --- | ---: | ---: | --- |
+| `SensitivityOffsetAtFov100` | 30 | 80% | `SensitivityAtFov100` |
+| `SensitivityOffsetAtFov30` | −20 | 30% | `SensitivityAtFov45`, then `SensitivityAtFov25` |
+| `SensitivityOffsetAtFov1` | −45 | 5% | `SensitivityAtFov1` |
 
-`TransitionDurationMs` sets the zoom-in time and the zoom-out time from FOV 25 or wider. `ZoomOutDurationAtFov1Ms` sets the zoom-out time from FOV 1 and narrower. Both accept 1–10,000 ms. With the shipped values of 125 and 500 ms, releasing at FOV 13 takes 312.5 ms. Perspective settings and mouse-wheel adjustments support FOV 0.5 to 140 degrees. Scrolling outward uses the same calculation from the currently displayed FOV. Pressing or releasing Zoom moves the view quickly at first and slows it down as it approaches the target. Wheel adjustments accelerate and decelerate smoothly. Scrolling again in the same direction carries the current speed and remaining travel into the next step. Reversing direction cancels any remaining wheel motion and starts from the displayed FOV.
+`ZoomInDurationMs` sets the duration for pressing Zoom and scrolling inward. `ZoomOutDurationMs` sets the duration for release and scrolling outward. Both accept whole milliseconds from 0 to 500. Use `ZoomInAnimationEnabled` and `ZoomOutAnimationEnabled` to turn either animation off without changing its duration. Zero or off makes that direction instant. The shipped durations are 125 and 500 ms. Older INIs supply `TransitionDurationMs` and `ZoomOutDurationAtFov1Ms` as fallbacks, capped at 500 ms. Editing an individual control leaves other settings and their legacy keys intact.
+
+Perspective settings and wheel adjustments support FOV 0.5 to 140 degrees. Press and release slow down as the view approaches its target. Wheel adjustments accelerate and decelerate smoothly. Additional scrolling into a limit has no effect. Reversing direction cancels any remaining wheel motion and starts from the displayed FOV.
 
 Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. The Zoom log reports whether the supported game's camera input profile validated.
 

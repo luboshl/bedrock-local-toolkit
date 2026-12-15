@@ -235,7 +235,7 @@ namespace fpscounter
             return DefWindowProcW(window, message, wParam, lParam);
         }
 
-        bool Draw(HWND window, HDC dc, HFONT font, const RECT& client, int value)
+        bool Draw(HWND window, HDC dc, HFONT font, const RECT& client, int value, RECT& panel)
         {
             wchar_t text[16]{};
             if (value < 0) wcscpy_s(text, L"FPS: --");
@@ -271,7 +271,7 @@ namespace fpscounter
                 SIZE size{};
                 if (textDrawn && CenterText(pixels, width, height, size))
                 {
-                    const RECT panel = PanelRect(client, size.cx, size.cy);
+                    panel = PanelRect(client, size.cx, size.cy);
                     POINT destination{panel.left, panel.top};
                     POINT source{};
                     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -354,6 +354,7 @@ namespace fpscounter
             int fontSize = kDefaultFontSize;
             bool fontConfigurationRead = false;
             RECT lastClient{};
+            RECT panel{};
             int lastValue = -1;
             int value = -1;
             bool fontStatusKnown = false;
@@ -433,9 +434,14 @@ namespace fpscounter
                 if (visible)
                 {
                     OffsetRect(&client, origin.x, origin.y);
-                    if (value != lastValue || !EqualRect(&client, &lastClient))
+                    // Windows can move or demote a visible layered popup during
+                    // display changes without changing the game's client rect.
+                    RECT actual{};
+                    const bool shown = IsWindowVisible(window) != FALSE;
+                    if (!shown || value != lastValue || !EqualRect(&client, &lastClient) ||
+                        !GetWindowRect(window, &actual) || !EqualRect(&actual, &panel))
                     {
-                        if (!Draw(window, dc, font, client, value))
+                        if (!Draw(window, dc, font, client, value, panel))
                         {
                             if (!drawFailureReported)
                             {
@@ -449,7 +455,7 @@ namespace fpscounter
                         lastValue = value;
                         lastClient = client;
                     }
-                    if (!IsWindowVisible(window))
+                    if (!shown || !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST))
                         SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 }

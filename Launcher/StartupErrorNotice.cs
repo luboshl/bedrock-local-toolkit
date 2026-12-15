@@ -98,9 +98,16 @@ internal static class StartupErrorNotice
                 throw new InvalidOperationException("Could not make the error notice click-through.");
 
             var source = HwndSource.FromHwnd(handle);
+            var artwork = new Viewbox();
+            var viewport = new Canvas { ClipToBounds = true };
+            viewport.Children.Add(artwork);
+            window.Content = viewport;
             void Position(double progress)
             {
                 var layout = Layout(game, source.CompositionTarget.TransformFromDevice, progress);
+                artwork.Width = layout.Width;
+                artwork.Height = layout.ArtworkHeight;
+                Canvas.SetTop(artwork, layout.ArtworkTop);
                 window.Width = layout.Width;
                 window.Height = layout.Height;
                 window.Left = layout.Left;
@@ -132,7 +139,7 @@ internal static class StartupErrorNotice
                 VerticalAlignment = VerticalAlignment.Center,
                 Effect = new DropShadowEffect { BlurRadius = h * .08, Opacity = .65, ShadowDepth = 0 }
             });
-            window.Content = new Viewbox { Child = panel };
+            artwork.Child = panel;
             window.Show();
             // Ask DWM for the transient window backdrop where available. The
             // rounded translucent panel and shadow also work without composition.

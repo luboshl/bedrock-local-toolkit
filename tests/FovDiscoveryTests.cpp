@@ -912,7 +912,7 @@ namespace
             const Layout zoom(1280, 720, g_menuNavigation, scroll);
             g_displayedPage = MenuPage{MenuView(), scroll, 0};
             click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
-            Check(g_menuNavigation.page == Page::Home && g_outgoingPage && g_outgoingPage->scroll == scroll,
+            Check(g_menuNavigation.page == Page::Home && OutgoingMenuPage() && OutgoingMenuPage()->scroll == scroll,
                 "returning by avatar preserves the scrolled outgoing Zoom view");
 
             ApplyMenuKey(VK_DOWN, true);
@@ -923,7 +923,7 @@ namespace
             g_displayedPage = MenuPage{MenuView(), scroll, 0};
             click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
             constexpr float homeOffset = -.1f;
-            g_displayedPage = MenuPage{MenuView(), 0, homeOffset};
+            CommitMenuPage({MenuView(), 0, homeOffset});
             const Layout home(1280, 720, g_menuNavigation, 0, homeOffset);
             click(home.Find(MenuZoom)->rect, MenuMouseEvent::Right);
             const Layout reversed(1280, 720, g_menuNavigation, g_menuScroll, g_pageSlide.from);
@@ -934,15 +934,13 @@ namespace
                     zoom.Find(MenuSensitivity100)->rect.Y,
                 "right-clicking the incoming Zoom tile keeps the visible row and thumb positions");
 
-            g_displayedPage = MenuPage{MenuView(), scroll, 0};
-            g_outgoingPage.reset();
+            CommitMenuPage({MenuView(), scroll, 0});
             click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
-            g_displayedPage = MenuPage{MenuView(), 0, homeOffset};
+            CommitMenuPage({MenuView(), 0, homeOffset});
             click(home.Find(Settings)->rect, MenuMouseEvent::Left);
             Check(g_pendingNavigation && g_outgoingPage && g_outgoingPage->scroll == scroll,
                 "a different settings request preserves the outgoing rows while Home returns");
-            g_displayedPage->offset = 0;
-            g_outgoingPage.reset();
+            CommitMenuPage({MenuView(), 0, 0});
             ContinueNavigation();
             Check(g_menuNavigation.page == Page::General && g_menuScroll == 0,
                 "a different settings page starts at the top");
@@ -950,6 +948,91 @@ namespace
         }
         g_menuOpen.store(false);
         g_menuNavigation.Show(Page::Home);
+        g_pageSlide = {};
+    }
+
+    void TestQueuedMenuNavigation()
+    {
+        constexpr float scroll = 178.25f;
+        const auto bitmap = std::make_shared<const MenuPixels>();
+        const auto showZoom = [&](float offset)
+        {
+            ClearMenuFrame();
+            g_menuSize = {1280, 720};
+            g_menuOpen.store(true);
+            g_menuVisibility = {1, 1};
+            menuOpacity.store(1);
+            g_menuHasSelection = g_menuKeyboardSelection = true;
+            g_menuNavigation.Show(Page::Home);
+            CommitMenuPage({MenuView(), 0, 0});
+            g_menuNavigation.Show(Page::Zoom);
+            g_menuNavigation.index = 0;
+            SetMenuScroll(scroll);
+            CommitMenuPage({MenuView(), scroll, offset});
+            std::atomic_store(&menupresent::pixels, bitmap);
+            menupresent::drawing.store(true);
+        };
+        for (const float offset : {0.f, .25f})
+        {
+            showZoom(offset);
+            g_menuKeysPending = {VK_RETURN, VK_RIGHT, VK_APPS};
+            DrainMenuKeys(true);
+            Check(g_pendingNavigation && g_pendingNavigation->page == Page::Nametag &&
+                g_menuNavigation.page == Page::Home && g_pageSlide.from == offset - 1 &&
+                OutgoingMenuPage()->view.navigation.page == Page::Zoom && OutgoingMenuPage()->scroll == scroll,
+                "queued Nametag request preserves Zoom until the first Home paint");
+            CommitMenuPage({MenuView(), 0, -.25f});
+            ContinueNavigation();
+            Check(g_menuNavigation.page == Page::Home && g_outgoingPage->view.navigation.page == Page::Zoom &&
+                g_outgoingPage->scroll == scroll && g_pendingNavigation,
+                "Zoom keeps sliding right while Home is still arriving");
+            CommitMenuPage({MenuView(), 0, 0});
+            ContinueNavigation();
+            Check(!g_pendingNavigation && g_menuNavigation.page == Page::Nametag &&
+                OutgoingMenuPage()->view.navigation.page == Page::Home && g_pageSlide.from == 1 &&
+                g_pageSlide.At(g_pageSlide.start + 75) == .5f,
+                "Nametag enters from the right only after Home settles");
+            CommitMenuPage({MenuView(), 0, 0});
+            Check(!g_outgoingPage && g_displayedPage->view.navigation.page == Page::Nametag,
+                "queued navigation finishes with only Nametag visible");
+
+            showZoom(offset);
+            g_menuKeysPending = {VK_RETURN, VK_ESCAPE, VK_RIGHT};
+            DrainMenuKeys(true);
+            const auto start = g_menuVisibility.start;
+            Check(!g_menuOpen && g_menuKeysPending.empty() && menupresent::drawing &&
+                std::atomic_load(&menupresent::pixels) == bitmap && g_menuVisibility.duration == 140 &&
+                g_menuNavigation.page == Page::Zoom && g_menuScroll == scroll &&
+                g_displayedPage->offset == offset && g_outgoingPage.has_value() == (offset != 0),
+                "closing before Home paints releases input and retains the exact published Zoom layers");
+            AdvanceMenuClose(start + 70);
+            Check(menuOpacity.load() == .125f && std::atomic_load(&menupresent::pixels) == bitmap,
+                "the last bitmap still fades and scales halfway through close");
+            ReverseMenuClose(start + 70);
+            Check(g_menuOpen && g_pageSlide.from == offset && g_menuNavigation.page == Page::Zoom &&
+                g_menuScroll == scroll && menuOpacity.load() == .125f &&
+                (!offset || g_outgoingPage->view.navigation.page == Page::Home),
+                "reopen resumes both layers at the published offset and scroll");
+            CloseMenu();
+            Check(!menupresent::drawing && !std::atomic_load(&menupresent::pixels) && !g_displayedPage &&
+                !g_outgoingPage, "forced dismissal during reopen releases both layers immediately");
+        }
+        showZoom(0);
+        g_menuKeysPending = {VK_RETURN, VK_RIGHT, VK_APPS, VK_ESCAPE};
+        DrainMenuKeys(true);
+        Check(!g_pendingNavigation && !g_menuOpen && menupresent::drawing,
+            "closing a queued settings change cancels the destination");
+        AdvanceMenuClose(g_menuVisibility.start + 140);
+        Check(!menupresent::drawing && !std::atomic_load(&menupresent::pixels) && !g_displayedPage,
+            "ordinary close clears the published frame at the end of the fade");
+        showZoom(0);
+        std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
+        DismissMenu(true);
+        Check(!menupresent::drawing && !g_displayedPage && !g_menuOpen,
+            "a missing bitmap cannot keep a failed renderer drawing");
+        g_menuNavigation.Show(Page::Home);
+        SetMenuScroll(0);
+        menuOpacity.store(1);
         g_pageSlide = {};
     }
 
@@ -1073,7 +1156,7 @@ namespace
         const auto gear = Layout(1280, 720, g_menuNavigation).Find(Settings)->rect;
         UseMenuMouseEvent({MenuMouseEvent::Left, int(gear.X + gear.Width / 2), int(gear.Y + gear.Height / 2)});
         Check(g_menuNavigation.page == Page::General, "clicking the gear opens General immediately");
-        Check(g_outgoingPage && g_outgoingPage->view.navigation.page == Page::Home &&
+        Check(OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
             g_pageSlide.At(g_pageSlide.start + 75) == .5f, "Home exits left as General arrives");
         g_menuNavigation.Show(Page::Home);
         AnimatePageChange();
@@ -1084,7 +1167,7 @@ namespace
         g_menuNavigation.Show(Page::Home);
         AnimatePageChange();
         Check(g_pageSlide.from == -.75f && g_pageSlide.to == 0, "return animation starts at the displayed offset");
-        g_displayedPage = MenuPage{MenuView(), 0, -.3f};
+        CommitMenuPage({MenuView(), 0, -.3f});
         const auto shownGear = Layout(1280, 720, g_menuNavigation, 0, -.3f).Find(Settings)->rect;
         g_outgoingPage->view.navigation.Show(Page::Zoom);
         UseMenuMouseEvent({MenuMouseEvent::Left, int(shownGear.X + shownGear.Width / 2),
@@ -1092,13 +1175,12 @@ namespace
         Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
             g_menuNavigation.page == Page::Home && g_outgoingPage->view.navigation.page == Page::Zoom,
             "a visible gear click keeps the outgoing Zoom page until Home settles");
-        g_displayedPage->offset = 0;
-        g_outgoingPage.reset();
+        CommitMenuPage({MenuView(), 0, 0});
         ContinueNavigation();
         Check(!g_pendingNavigation && g_menuNavigation.page == Page::General &&
-            g_outgoingPage->view.navigation.page == Page::Home && g_pageSlide.from == 1,
+            OutgoingMenuPage()->view.navigation.page == Page::Home && g_pageSlide.from == 1,
             "General arrives from the edge after Zoom has left");
-        g_displayedPage = MenuPage{MenuView(), 0, .35f};
+        CommitMenuPage({MenuView(), 0, .35f});
         g_menuVisibility = {1, 0, 100, 140};
         const float before = g_menuVisibility.At(160, true);
         ReverseMenuClose(160);
@@ -2510,6 +2592,7 @@ int main()
         TestMenuBlur();
         TestMenuSliders();
         TestScrolledPageReversal();
+        TestQueuedMenuNavigation();
         TestFpsCounterConfig();
         TestFpsCounterPresentation();
         TestFpsCounterOverlayLifecycle();

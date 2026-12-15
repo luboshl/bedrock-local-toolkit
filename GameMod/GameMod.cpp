@@ -4121,8 +4121,15 @@ namespace
         const bool open = g_menuOpen.exchange(false);
         if (!open && !menupresent::drawing.load()) return;
         if (open) DropPendingMenuInput();
-        if (animate && open && !g_menuSuspended && g_displayedPage)
+        if (animate && open && !g_menuSuspended && g_displayedPage && std::atomic_load(&menupresent::pixels))
+        {
+            // A key burst may have requested another page since this bitmap.
+            // Freeze the published pair so reopening resumes the visible slide.
+            g_pendingNavigation.reset();
+            g_menuNavigation = g_displayedPage->view.navigation;
+            SetMenuScroll(g_displayedPage->scroll);
             g_menuVisibility.Animate(0, ZoomTimeMs(), 140, true);
+        }
         else ClearMenuFrame();
         if (!open) return;
         g_menuSuspended = false;
@@ -4134,41 +4141,55 @@ namespace
 
     void CloseMenu() { DismissMenu(false); }
 
+    void AdvanceMenuClose(double now)
+    {
+        const float opacity = g_menuVisibility.At(now, true);
+        menuOpacity.store(opacity);
+        if (!opacity) ClearMenuFrame();
+    }
+
+    bool ChangingMenuPage()
+    {
+        return g_displayedPage && g_displayedPage->view.navigation.page != g_menuNavigation.page;
+    }
+
+    // Both layers describe the last published bitmap until its replacement
+    // succeeds, even when several keyboard events arrive in one worker tick.
+    const std::optional<MenuPage>& OutgoingMenuPage()
+    {
+        return ChangingMenuPage() ? g_displayedPage : g_outgoingPage;
+    }
+
+    void CommitMenuPage(MenuPage page)
+    {
+        if (!page.offset) g_outgoingPage.reset();
+        else if (ChangingMenuPage()) g_outgoingPage = std::move(g_displayedPage);
+        g_displayedPage = std::move(page);
+    }
+
     void AnimatePageChange()
     {
         g_pendingNavigation.reset();
-        // A different settings page cannot take the place of a still-visible
-        // outgoing one. Finish returning to Home before sliding the new one in.
-        if (g_displayedPage && g_outgoingPage && g_displayedPage->offset != 0 &&
-            g_displayedPage->view.navigation.page == Page::Home &&
-            g_menuNavigation.page != Page::Home && g_menuNavigation.page != g_outgoingPage->view.navigation.page)
+        // Finish returning to Home before replacing a visible settings page.
+        // Before the first Home paint that page is still the primary layer.
+        const auto& settings = g_displayedPage && g_displayedPage->view.navigation.page != Page::Home
+            ? g_displayedPage : g_outgoingPage;
+        if (g_displayedPage && settings && g_menuNavigation.page != Page::Home &&
+            g_menuNavigation.page != settings->view.navigation.page)
         {
             g_pendingNavigation = g_menuNavigation;
-            g_menuNavigation = g_displayedPage->view.navigation;
+            if (g_displayedPage->view.navigation.page == Page::Home)
+                g_menuNavigation = g_displayedPage->view.navigation;
+            else g_menuNavigation.Show(Page::Home);
             return;
         }
-        // A reversal brings back the rows that are still on screen. Capture
-        // their exact scroll before replacing or dropping the outgoing view.
-        const bool reversing = g_outgoingPage && g_outgoingPage->view.navigation.page == g_menuNavigation.page;
-        const float scroll = reversing ? g_outgoingPage->scroll : 0.f;
-        // A second keyboard change may arrive before the first page was
-        // painted. Preserve the last visible page or cancel a round trip.
-        if (!g_displayedPage && reversing)
-        {
-            g_outgoingPage.reset();
-            g_pageSlide = {};
-        }
-        if (g_displayedPage && g_displayedPage->view.navigation.page != g_menuNavigation.page)
-        {
-            const float direction = g_menuNavigation.page == Page::Home ? -1.f : 1.f;
-            const float offset = g_displayedPage->offset + direction;
-            g_outgoingPage = std::move(g_displayedPage);
-            g_pageSlide = {offset, 0, ZoomTimeMs(), 150 * std::abs(offset)};
-        }
-        g_displayedPage.reset();
+        const auto& returning = ChangingMenuPage() ? g_outgoingPage : g_displayedPage;
+        const float direction = g_menuNavigation.page == Page::Home ? -1.f : 1.f;
+        const float offset = g_displayedPage ? g_displayedPage->offset + (ChangingMenuPage() ? direction : 0.f) : 0.f;
+        g_pageSlide = {offset, 0, ZoomTimeMs(), 150 * std::abs(offset)};
         g_homeMotion = {};
         g_switchMotion = {};
-        SetMenuScroll(scroll);
+        SetMenuScroll(returning ? returning->scroll : 0.f);
     }
 
     void ContinueNavigation()
@@ -4281,6 +4302,16 @@ namespace
             }
         }
         g_menuDirty = true;
+    }
+
+    void DrainMenuKeys(bool fpsReady)
+    {
+        while (!g_menuKeysPending.empty())
+        {
+            const int key = g_menuKeysPending.front();
+            g_menuKeysPending.pop_front();
+            ApplyMenuKey(key, fpsReady);
+        }
     }
 
     View MenuView()
@@ -4453,7 +4484,7 @@ namespace
             std::copy_n(g_menuMouseEvents.begin(), count, events.begin());
         }
         // Hit-test mouse events against the same position as the last published bitmap.
-        for (size_t i = 0; i < count && g_displayedPage; ++i) UseMenuMouseEvent(events[i]);
+        for (size_t i = 0; i < count && g_displayedPage && !ChangingMenuPage(); ++i) UseMenuMouseEvent(events[i]);
         const double now = ZoomTimeMs();
         const float opacity = g_menuVisibility.At(now, true);
         const bool resized = menuOpacity.exchange(opacity) != opacity;
@@ -4478,7 +4509,8 @@ namespace
             }
             else if (now - g_homeMotion.lastFrame >= 12)
             {
-                const Layout layout(width, height, g_menuNavigation, 0, g_displayedPage ? g_displayedPage->offset : 0);
+                const Layout layout(width, height, g_menuNavigation, 0,
+                    g_displayedPage && !ChangingMenuPage() ? g_displayedPage->offset : 0);
                 const int hovered = located ? layout.Hit(ToMenuCoordinate(point.x, width, opacity),
                     ToMenuCoordinate(point.y, height, opacity), &g_homeMotion) : -1;
                 g_menuDirty |= g_homeMotion.Advance(hovered, now);
@@ -4495,10 +4527,10 @@ namespace
         auto view = MenuView();
         g_switchesMoving = g_switchMotion.Sample(view, now);
         const float offset = g_pageSlide.At(now);
-        if (!offset) g_outgoingPage.reset();
+        const auto& previous = OutgoingMenuPage();
         // Bound transient CPU rasterization and texture traffic on high-DPI
         // displays. Hit testing and the settled bitmap stay at native resolution.
-        const float rasterScale = g_outgoingPage || g_switchesMoving
+        const float rasterScale = (offset && previous) || g_switchesMoving
             ? (std::min)(1.f, std::sqrt(1920.f * 1080 / (width * height))) : 1.f;
         const int rasterWidth = int(std::lround(width * rasterScale));
         const int rasterHeight = int(std::lround(height * rasterScale));
@@ -4519,14 +4551,14 @@ namespace
         if (canvas.GetLastStatus() != Gdiplus::Ok) return false;
         Layout layout(rasterWidth, rasterHeight, view.navigation, g_menuScroll, offset, rasterScale);
         std::optional<Layout> outgoing;
-        if (g_outgoingPage)
-            outgoing.emplace(rasterWidth, rasterHeight, g_outgoingPage->view.navigation, g_outgoingPage->scroll,
+        if (offset && previous)
+            outgoing.emplace(rasterWidth, rasterHeight, previous->view.navigation, previous->scroll,
                 offset + (view.navigation.page == Page::Home ? 1.f : -1.f), rasterScale);
         if (!g_menuPainter.Draw(canvas, layout, view, outgoing ? &*outgoing : nullptr,
-            g_outgoingPage ? &g_outgoingPage->view : nullptr))
+            outgoing ? &previous->view : nullptr))
             return false;
         if (rasterScale != 1) layout = Layout(width, height, view.navigation, g_menuScroll, offset);
-        g_displayedPage = MenuPage{std::move(view), g_menuScroll, offset};
+        CommitMenuPage({std::move(view), g_menuScroll, offset});
         g_menuFrameTime = now;
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>(std::move(menu)));
         g_menuPointer.Publish(std::move(layout), g_homeMotion, opacity, !g_menuEditing);
@@ -4829,12 +4861,7 @@ namespace
                 CloseMenu();
                 DropPendingMenuInput();
             }
-            else while (!g_menuKeysPending.empty())
-            {
-                const int key = g_menuKeysPending.front();
-                g_menuKeysPending.pop_front();
-                ApplyMenuKey(key, fpsFrameSourceReady);
-            }
+            else DrainMenuKeys(fpsFrameSourceReady);
             if (g_menuOpen.load() && !g_menuSuspended)
             {
                 if (!menuOpenedAt) menuOpenedAt = loopTime;
@@ -4863,11 +4890,7 @@ namespace
             {
                 menuOpenedAt = 0;
                 if (!g_menuOpen.load() && menupresent::drawing.load())
-                {
-                    const float opacity = g_menuVisibility.At(ZoomTimeMs(), true);
-                    menuOpacity.store(opacity);
-                    if (!opacity) ClearMenuFrame();
-                }
+                    AdvanceMenuClose(ZoomTimeMs());
             }
             g_fpsCounter.Publish(gameWindow, gameplay && !g_menuOpen.load() && !stopWhenRestored, fpsFrameSourceReady);
             const bool active = gameplay && !g_menuOpen.load();

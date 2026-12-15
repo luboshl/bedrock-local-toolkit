@@ -61,18 +61,25 @@ try
     Check(await inGame && StartupFailure.TryClaim(error), "ERROR follows the preceding notice");
     error.ReleaseMutex();
 
-    foreach (var scale in new[] { 1.0, 1.5, 2.0 })
+    foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0, 2.5 })
     {
         var banner = NoticeLayout.At(-960, 50, 960, 540, 1 / scale, 1 / scale, 1);
         Check(Math.Abs(banner.Height * scale / 1.32 - 36.72) < .001 &&
               Math.Abs((banner.Left + banner.Width / 2) * scale + 480) < .001 &&
               Math.Abs(banner.Top * scale - (50 + .24 * 36.72)) < .001,
             "ERROR matches the native 960x540 panel and top-center anchor at each DPI");
-        var moved = NoticeLayout.At(70, 90, 640, 360, 1 / scale, 1 / scale, 0);
-        Check(Math.Abs(moved.Width * scale / 4.32 - 36) < .001 &&
-              Math.Abs((moved.Top + moved.Height) * scale - 90) < .001 &&
-              Math.Abs((moved.Left + moved.Width / 2) * scale - 390) < .001,
-            "a moved and resized client uses the physical minimum and starts fully above the top edge");
+        foreach (var progress in new[] { 0, .005, .25, .6, .84, .85, 1, .7, .1, 0 })
+        {
+            var moved = NoticeLayout.At(70, -90, 640, 360, 1 / scale, 1 / scale, progress);
+            var artworkY = (-1.32 + 1.56 * progress) * 36;
+            Check(Math.Abs(moved.Width * scale / 4.32 - 36) < .001 &&
+                  Math.Abs((moved.Left + moved.Width / 2) * scale - 390) < .001 &&
+                  Math.Abs(moved.Top * scale - (-90 + Math.Max(0, artworkY))) < .001 &&
+                  Math.Abs(moved.Height * scale - Math.Max(1, 1.32 * 36 + Math.Min(0, artworkY))) < .001 &&
+                  Math.Abs((moved.Top + moved.ArtworkTop) * scale - (-90 + artworkY)) < .001 &&
+                  Math.Abs(moved.ArtworkHeight * scale - 1.32 * 36) < .001,
+                "ERROR slides both ways at full scale while its window and glow stay inside the moved client");
+        }
     }
     var path = Path.Combine(directory.FullName, "bedrock-toolkit.ini");
     var defaults = ToolkitSettings.Load(path);

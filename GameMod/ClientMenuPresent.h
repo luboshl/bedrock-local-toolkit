@@ -64,6 +64,23 @@ namespace clientmenu
         }
     };
 
+    struct MenuPage
+    {
+        View view;
+        float scroll;
+        float offset;
+    };
+
+    // Kept with the bitmap, separately from the geometry retained by input.
+    struct MenuState
+    {
+        MenuPage primary;
+        std::optional<MenuPage> outgoing;
+        SwitchMotion switches;
+        double sampledAt;
+        bool moving, selected, keyboard;
+    };
+
     // Built by the worker once per bitmap. A queued press retains the hit
     // geometry without keeping any raster pixels or graphics resources alive.
     struct MenuGeometry
@@ -183,6 +200,14 @@ namespace clientmenu
         inline std::shared_ptr<const MenuPixels> pixels;
         inline std::shared_ptr<const NoticePixels> noticePixels;
         inline DxgiPainter painter;
+        inline std::atomic<uint64_t> menuSerial{0};
+
+        struct MenuFrame
+        {
+            std::shared_ptr<const MenuPixels> bitmap;
+            float opacity = 0;
+            uint64_t serial = 0;
+        };
 
         class PresentedMenu
         {
@@ -191,7 +216,34 @@ namespace clientmenu
             {
                 std::lock_guard lock(mutex_);
                 visible_ = {};
+                shown_ = {};
                 return ++session_;
+            }
+
+            MenuFrame Begin()
+            {
+                std::lock_guard lock(mutex_);
+                return {drawing.load() ? std::atomic_load(&pixels) : nullptr, menuOpacity.load(), ++menuSerial};
+            }
+
+            MenuFrame Freeze(uint64_t& session)
+            {
+                std::lock_guard lock(mutex_);
+                // Discard pending input and any completion already in flight.
+                visible_ = {};
+                last_ = menuSerial.load();
+                session = ++session_;
+                std::atomic_store(&pixels, shown_.bitmap);
+                menuOpacity.store(shown_.opacity);
+                return shown_;
+            }
+
+            float Reopen()
+            {
+                std::lock_guard lock(mutex_);
+                last_ = menuSerial.load();
+                menuOpacity.store(shown_.opacity);
+                return shown_.opacity;
             }
 
             MenuInput Read()
@@ -202,13 +254,21 @@ namespace clientmenu
 
             // Callbacks can finish out of order. Neither a late completion
             // nor a presentation from a closed menu may replace newer input.
-            bool Complete(MenuInput input, uint64_t serial, HRESULT draw, HRESULT present, bool foreground)
+            bool Complete(const MenuFrame& rendered, HRESULT draw, HRESULT present, bool foreground)
             {
-                if (!foreground || present != S_OK || !input.geometry) return false;
+                if (!foreground || present != S_OK || !rendered.bitmap || !rendered.bitmap->geometry) return false;
                 std::lock_guard lock(mutex_);
-                if (input.geometry->session != session_ || serial <= last_) return false;
-                last_ = serial;
-                if (draw != S_OK || input.opacity <= 0) input = {};
+                const bool current = rendered.bitmap->geometry->session == session_;
+                if ((!current && rendered.bitmap != shown_.bitmap) || rendered.serial <= last_) return false;
+                last_ = rendered.serial;
+                MenuInput input;
+                if (draw == S_OK)
+                {
+                    shown_ = rendered.opacity > 0 ? rendered : MenuFrame{};
+                    // The frozen closing bitmap can update the displayed
+                    // opacity but cannot restore its expired input session.
+                    if (current && shown_.bitmap) input = {rendered.bitmap->geometry, rendered.opacity};
+                }
                 if (visible_.geometry == input.geometry && visible_.opacity == input.opacity) return false;
                 visible_ = std::move(input);
                 return true;
@@ -217,10 +277,10 @@ namespace clientmenu
         private:
             std::mutex mutex_;
             MenuInput visible_;
+            MenuFrame shown_;
             uint64_t session_ = 0, last_ = 0;
         };
         inline PresentedMenu presentedMenu;
-        inline uint64_t menuSerial = 0; // Assigned under graphicsMutex.
 
         struct Callback
         {
@@ -245,8 +305,7 @@ namespace clientmenu
             Callback callback;
             const HWND gameWindow = window.load();
             bool foregroundFrame = false;
-            MenuInput input;
-            uint64_t serial = 0;
+            MenuFrame menuFrame;
             std::shared_ptr<const NoticePixels> notice;
             HRESULT drawn = S_OK;
             float progress = 0;
@@ -267,18 +326,15 @@ namespace clientmenu
                         if (GetForegroundWindow() == gameWindow)
                         {
                             foregroundFrame = true;
-                            const auto menu = drawing.load() ? std::atomic_load(&pixels) : nullptr;
-                            notice = std::atomic_load(&noticePixels);
-                            if (menu || notice)
+                            if (drawing.load() || std::atomic_load(&noticePixels))
                             {
                                 std::lock_guard lock(graphicsMutex);
-                                drawn = painter.Draw(chain3.Get(), candidate.Get(), menu, notice, &progress, &input.opacity);
-                                if (menu)
-                                {
-                                    input.geometry = menu->geometry;
-                                    serial = ++menuSerial;
-                                    drawResult.store(drawn);
-                                }
+                                notice = std::atomic_load(&noticePixels);
+                                menuFrame = presentedMenu.Begin();
+                                if (menuFrame.bitmap || notice)
+                                    drawn = painter.Draw(chain3.Get(), candidate.Get(), menuFrame.bitmap, notice,
+                                        &progress, menuFrame.opacity);
+                                if (menuFrame.bitmap) drawResult.store(drawn);
                             }
                         }
                     }
@@ -287,10 +343,10 @@ namespace clientmenu
             const HRESULT result = originalPresent(chain, interval, flags);
             const bool foreground = foregroundFrame && gameWindow == window.load() && GetForegroundWindow() == gameWindow;
             const auto now = GetTickCount64();
-            if (presentedMenu.Complete(std::move(input), serial, drawn, result, foreground))
+            if (presentedMenu.Complete(menuFrame, drawn, result, foreground))
                 PostMessageW(gameWindow, WM_NULL, 0, 0);
-            if (serial && foreground && drawn == S_OK && result == S_OK) lastDraw.store(now);
-            if (notice) notice->Presented(progress, drawn, result, foreground, now);
+            if (menuFrame.bitmap && foreground && drawn == S_OK && result == S_OK) lastDraw.store(now);
+            if (notice) notice->Presented(progress, drawn, result, foreground, now, menuFrame.serial);
             if (foreground && result == S_OK)
             {
                 lastFrame.store(now);

@@ -350,12 +350,6 @@ namespace
     Motion g_menuVisibility;
     SwitchMotion g_switchMotion;
     bool g_switchesMoving = false;
-    struct MenuPage
-    {
-        View view;
-        float scroll;
-        float offset;
-    };
     std::optional<MenuPage> g_displayedPage, g_outgoingPage;
     std::optional<Navigation> g_pendingNavigation;
     Motion g_pageSlide;
@@ -4082,10 +4076,10 @@ namespace
         FinishSliderDrag(releaseX);
     }
 
-    bool StartMenuDrawing(HWND gameWindow)
+    bool StartMenuDrawing(HWND gameWindow, bool reopening = false)
     {
         if (!g_menuCursorClip.Release(gameWindow)) return false;
-        g_menuSession = menupresent::presentedMenu.Reset();
+        if (!reopening) g_menuSession = menupresent::presentedMenu.Reset();
         g_menuDirty = true;
         g_menuPainted = false;
         menupresent::lastDraw.store(0);
@@ -4122,22 +4116,38 @@ namespace
         g_pendingNavigation.reset();
     }
 
+    bool FreezeMenuFrame()
+    {
+        const auto frame = menupresent::presentedMenu.Freeze(g_menuSession);
+        if (!frame.bitmap || !frame.bitmap->state) return false;
+        const auto& state = *frame.bitmap->state;
+        try
+        {
+            g_displayedPage = state.primary;
+            g_outgoingPage = state.outgoing;
+        }
+        catch (const std::bad_alloc&) { return false; }
+        g_pendingNavigation.reset();
+        g_menuNavigation = state.primary.view.navigation;
+        g_menuHasSelection = state.selected;
+        g_menuKeyboardSelection = state.keyboard;
+        g_homeMotion = frame.bitmap->geometry->home;
+        g_switchMotion = state.switches;
+        g_switchesMoving = state.moving;
+        g_menuFrameTime = state.sampledAt;
+        SetMenuScroll(state.primary.scroll);
+        g_menuVisibility = {frame.opacity, frame.opacity};
+        g_menuVisibility.Animate(0, ZoomTimeMs(), 140, true);
+        return true;
+    }
+
     void DismissMenu(bool animate)
     {
         const bool open = g_menuOpen.exchange(false);
         if (!open && !menupresent::drawing.load()) return;
         if (open) DropPendingMenuInput();
-        if (animate && open && !g_menuSuspended && g_displayedPage && std::atomic_load(&menupresent::pixels))
-        {
-            // A key burst may have requested another page since this bitmap.
-            // Freeze the published pair so reopening resumes the visible slide.
-            g_menuSession = menupresent::presentedMenu.Reset();
-            g_pendingNavigation.reset();
-            g_menuNavigation = g_displayedPage->view.navigation;
-            SetMenuScroll(g_displayedPage->scroll);
-            g_menuVisibility.Animate(0, ZoomTimeMs(), 140, true);
-        }
-        else ClearMenuFrame();
+        if (!animate || !open || g_menuSuspended || !std::atomic_load(&menupresent::pixels) ||
+            !FreezeMenuFrame()) ClearMenuFrame();
         if (!open) return;
         g_menuSuspended = false;
         g_menuEditing = false;
@@ -4214,8 +4224,9 @@ namespace
 
     void ReverseMenuClose(double now)
     {
+        const float displayed = menupresent::presentedMenu.Reopen();
+        g_menuVisibility = {displayed, displayed};
         g_menuVisibility.Animate(1, now, 150, true);
-        menuOpacity.store(g_menuVisibility.At(now, true));
         // The closing bitmap kept the page stationary while opacity changed.
         const float offset = g_displayedPage->offset;
         g_pageSlide = {offset, 0, now, 150 * std::abs(offset)};
@@ -4247,7 +4258,7 @@ namespace
             const double now = ZoomTimeMs();
             if (g_displayedPage && g_menuVisibility.to == 0 && g_menuVisibility.At(now, true) > 0)
             {
-                if (!StartMenuDrawing(menupresent::window.load())) return;
+                if (!StartMenuDrawing(menupresent::window.load(), true)) return;
                 g_menuBlur = LoadMenuBlur(g_toolkitConfigPath);
                 ReverseMenuClose(now);
                 return;
@@ -4578,6 +4589,9 @@ namespace
             if (rasterScale != 1) layout = Layout(width, height, view.navigation, g_menuScroll, offset);
             menu->geometry = std::make_shared<MenuGeometry>(g_menuSession, width, height, view, std::move(layout),
                 g_homeMotion, offset, !g_menuEditing, outgoing ? &previous->view : nullptr);
+            menu->state = std::make_shared<MenuState>(MenuState{{view, g_menuScroll, offset},
+                outgoing ? previous : std::nullopt, g_switchMotion, now, g_switchesMoving,
+                g_menuHasSelection, g_menuKeyboardSelection});
         }
         catch (const std::bad_alloc&)
         {
@@ -4641,6 +4655,18 @@ namespace
                 Release();
         }
 
+        void BeginAnimation(NoticePixels& notice, bool closing,
+            const std::shared_ptr<const NoticePixels>& previous, double now)
+        {
+            Observe(previous);
+            // A stalled presenter may still be showing the leading edge even
+            // though the startup clock has advanced into its hold.
+            animation.Update(true, closing, now, previous ? previous->Displayed() : 0);
+            notice.animation = animation;
+            notice.presentationTimed = !closing;
+            if (animation.outgoing > 0) notice.outgoing = previous;
+        }
+
         bool Publish(bool closing)
         {
             if (!g_menuPainter.Ready() || !Acquire()) return false;
@@ -4651,12 +4677,7 @@ namespace
             if (canvas.GetLastStatus() != Gdiplus::Ok ||
                 !g_menuPainter.DrawNotice(canvas, closing ? Notice::Closing : Notice::Started)) return false;
             const auto previous = std::atomic_load(&menupresent::noticePixels);
-            Observe(previous);
-            const auto now = double(GetTickCount64());
-            animation.Update(true, closing, now, previous ? previous->Progress(now) : 0);
-            notice->animation = animation;
-            notice->presentationTimed = !closing;
-            if (animation.outgoing > 0) notice->outgoing = previous;
+            BeginAnimation(*notice, closing, previous, double(GetTickCount64()));
             std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(std::move(notice)));
             return true;
         }

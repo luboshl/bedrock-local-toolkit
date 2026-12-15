@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #pragma comment(lib, "d2d1.lib")
@@ -22,6 +23,7 @@ namespace clientmenu
     inline std::atomic<float> menuOpacity{1.f};
 
     struct MenuGeometry;
+    struct MenuState;
     struct MenuPixels
     {
         float blur;
@@ -29,6 +31,7 @@ namespace clientmenu
         UINT height;
         std::vector<BYTE> bgra;
         std::shared_ptr<const MenuGeometry> geometry;
+        std::shared_ptr<const MenuState> state;
     };
 
     struct NoticePixels
@@ -42,6 +45,9 @@ namespace clientmenu
         std::shared_ptr<const NoticePixels> outgoing;
         mutable std::atomic<ULONGLONG> firstPresented{0};
         mutable std::atomic<bool> failed{false};
+        mutable std::mutex presentationMutex;
+        mutable uint64_t lastAttempt = 0, lastShown = 0;
+        mutable float shownProgress = 0;
 
         float Progress(double now) const
         {
@@ -52,13 +58,28 @@ namespace clientmenu
             return animation.Progress(animation.start + (first ? (std::max)(16., now - first) : 16.));
         }
 
-        void Presented(float progress, HRESULT draw, HRESULT present, bool foreground, ULONGLONG now) const
+        float Displayed() const
         {
-            failed.store(draw != S_OK || present != S_OK);
+            std::lock_guard lock(presentationMutex);
+            return shownProgress;
+        }
+
+        void Presented(float progress, HRESULT draw, HRESULT present, bool foreground, ULONGLONG now,
+            uint64_t serial = 0) const
+        {
+            std::lock_guard lock(presentationMutex);
+            if (!serial) serial = now;
+            if (serial > lastAttempt)
+            {
+                lastAttempt = serial;
+                failed.store(draw != S_OK || present != S_OK);
+            }
+            if (!foreground || draw != S_OK || present != S_OK || serial <= lastShown) return;
+            lastShown = serial;
+            shownProgress = progress;
             // A successful submission can still be fully above the top edge.
             ULONGLONG expected = 0;
-            if (foreground && draw == S_OK && present == S_OK && progress >= .15f)
-                firstPresented.compare_exchange_strong(expected, now);
+            if (progress >= .15f) firstPresented.compare_exchange_strong(expected, now);
         }
     };
 
@@ -84,7 +105,7 @@ namespace clientmenu
     public:
         HRESULT Draw(IDXGISwapChain3* chain, ID3D12CommandQueue* queue,
             const std::shared_ptr<const MenuPixels>& menu, const std::shared_ptr<const NoticePixels>& notice,
-            float* drawnProgress = nullptr, float* drawnOpacity = nullptr)
+            float* drawnProgress = nullptr, float opacity = menuOpacity.load())
         {
             if (queue_.Get() != queue && !Initialize(queue)) return E_NOINTERFACE;
             Ptr<ID3D12Resource> buffer;
@@ -109,8 +130,7 @@ namespace clientmenu
                 D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, pixelFormat);
             result = canvas_->CreateBitmapFromDxgiSurface(surface.Get(), &targetProperties, &target);
             if (FAILED(result)) return result;
-            const float opacity = menu ? menuOpacity.load() : 0;
-            if (drawnOpacity) *drawnOpacity = opacity;
+            if (!menu) opacity = 0;
             const FrameBlur blur(menu.get(), opacity, notice != nullptr);
             const double now = double(GetTickCount64());
             const auto bitmap = notice && notice->outgoing && now < notice->animation.start ? notice->outgoing : notice;

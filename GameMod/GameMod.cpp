@@ -281,15 +281,7 @@ namespace
             nextValue = steps < 0 ? (std::min)({limit, projected, angular})
                 : (std::max)({limit, projected, angular});
         }
-        if (nextValue == zoom.displayedValue)
-        {
-            // Cancel an unpainted step away from the limit on immediate reversal.
-            zoom.transitionActive = false;
-            zoom.transitionTargetValue = zoom.transitionStartValue = zoom.displayedValue;
-            zoom.transitionTargetProjection = zoom.transitionStartProjection = LogFovProjection(zoom.displayedValue);
-            zoom.initialSlope = zoom.transitionDurationMs = 0;
-            return false;
-        }
+        if (nextValue == zoom.displayedValue) return false;
         if (zoom.transitionActive && zoom.wheelTransition && nextValue == zoom.transitionTargetValue)
             return false; // Repeated input near a limit must not restart its ease-out.
         StartZoomTransition(zoom, nextValue, startedAt, ZoomTransition::Wheel);
@@ -545,15 +537,27 @@ namespace
     bool g_approachingWheelLimit = false;
     std::mutex g_zoomWheelMutex;
 
+    LONG WheelLimitDirection(float fov)
+    {
+        return fov == kZoomMinimumFov ? 1 : fov == kZoomMaximumFov ? -1 : 0;
+    }
+
+    bool QueuedReversalLocked(LONG direction)
+    {
+        return g_pendingZoomWheel.reversed || static_cast<long long>(direction) * g_pendingZoomWheel.steps < 0;
+    }
+
     void PublishWheelLimitLocked(const FovZoomState& zoom)
     {
-        // A completed reversal cancels an unfinished approach, including a
-        // reversal queued while the worker was validating the previous batch.
-        const auto target = zoom.transitionActive ? zoom.transitionTargetValue : zoom.displayedValue;
-        const LONG blocked = target == kZoomMinimumFov ? 1 : target == kZoomMaximumFov ? -1 : 0;
-        g_approachingWheelLimit = blocked && target != zoom.displayedValue;
+        // A scheduled departure still displays the old stop until its first
+        // successful write. Only wheel travel can saturate an unfinished target.
+        const LONG reached = WheelLimitDirection(zoom.displayedValue);
+        const LONG approaching = zoom.transitionActive && zoom.wheelTransition
+            ? WheelLimitDirection(zoom.transitionTargetValue) : 0;
+        const LONG blocked = reached ? reached : approaching;
+        g_approachingWheelLimit = !reached && blocked;
         const auto pendingDirection = static_cast<long long>(blocked) * g_pendingZoomWheel.steps;
-        if (g_approachingWheelLimit && (pendingDirection < 0 || g_pendingZoomWheel.reversed))
+        if (g_approachingWheelLimit && QueuedReversalLocked(blocked))
         {
             g_blockedWheelDirection = 0;
             return;
@@ -575,12 +579,12 @@ namespace
         return std::exchange(g_pendingZoomWheel, {});
     }
 
-    void ClearZoomWheelInput()
+    void ClearZoomWheelInput(float displayedFov = 0)
     {
         std::lock_guard lock(g_zoomWheelMutex);
         g_pendingZoomWheel = {};
         g_zoomWheelRemainder = 0;
-        g_blockedWheelDirection = 0;
+        g_blockedWheelDirection = WheelLimitDirection(displayedFov);
         g_approachingWheelLimit = false;
     }
 
@@ -1706,6 +1710,12 @@ namespace
 
     void FinishReleasedZoomPress(std::optional<double> releasedAfterMs);
 
+    void StartZoomPreset(float target, double startedAt)
+    {
+        ClearZoomWheelInput(g_zoom.displayedValue);
+        StartZoomTransition(g_zoom, target, startedAt);
+    }
+
     void ApplyZoomAtTarget(HWND gameWindow, const fov::Target& target, double pressedAt, std::optional<double> releasedAfterMs)
     {
         if (g_zoomKeyboardHook == nullptr || g_nativeMouseWheelTarget == nullptr ||
@@ -1742,8 +1752,7 @@ namespace
             if (g_zoom.restoring && fov::SameTarget(target, g_zoom.target) &&
                 ZoomBoundsActive(values) && SameFloatBits(values[2], g_zoom.displayedValue))
             {
-                ClearZoomWheelInput();
-                StartZoomTransition(g_zoom, zoomFov, pressedAt);
+                StartZoomPreset(zoomFov, pressedAt);
                 LogZoomStatus("zoom-restarted-during-restore");
                 FinishReleasedZoomPress(releasedAfterMs);
             }
@@ -1789,8 +1798,7 @@ namespace
             std::fabs(verify[2] - values[2]) < kFovMatchTolerance)
         {
             g_zoomRestorePending = false;
-            ClearZoomWheelInput();
-            StartZoomTransition(g_zoom, zoomFov, pressedAt);
+            StartZoomPreset(zoomFov, pressedAt);
             LogZoomStatus("zoom-started");
             SetOverlayMessage(L"Zooming; release Zoom key to restore", RGB(135, 255, 170));
             FinishReleasedZoomPress(releasedAfterMs);
@@ -3368,10 +3376,16 @@ namespace
             const uintptr_t valueAddress = g_zoom.target.pattern + sizeof(float) * 2;
             const bool firstWrite = g_zoom.displayedValue == g_zoom.transitionStartValue;
             // A float sample can reach the limit before the timer expires.
-            // Serialize just that write and its publication with incoming notches.
+            // Serialize arrival and departure writes with incoming notches.
             std::unique_lock limitLock(g_zoomWheelMutex, std::defer_lock);
-            if (!g_zoom.restoring && (nextValue == kZoomMinimumFov || nextValue == kZoomMaximumFov))
+            const LONG arriving = WheelLimitDirection(nextValue);
+            if (!g_zoom.restoring && (arriving || WheelLimitDirection(g_zoom.displayedValue)))
+            {
                 limitLock.lock();
+                // A reversal queued since the last drain supersedes this endpoint.
+                // Leave the displayed FOV unchanged for the next validated drain.
+                if (arriving && QueuedReversalLocked(arriving)) return;
+            }
             if (!CompareExchangeFloat(valueAddress, g_zoom.displayedValue, nextValue))
             {
                 g_zoomRestorePending = true;
@@ -3767,8 +3781,7 @@ namespace
         }
         else if (retarget)
         {
-            ClearZoomWheelInput();
-            StartZoomTransition(g_zoom, target, ZoomTimeMs());
+            StartZoomPreset(target, ZoomTimeMs());
         }
     }
 

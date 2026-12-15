@@ -1845,6 +1845,30 @@ namespace
         {
             ClearZoomWheelInput();
             const auto stop = direction > 0 ? kZoomMinimumFov : kZoomMaximumFov;
+            // The input thread can complete a reversal after the worker's drain
+            // but before the worker gets to a delayed animation sample.
+            for (const bool turnBack : {false, true})
+            {
+                fixture.Value(60);
+                g_zoom.displayedValue = 60;
+                Check(ScheduleZoomWheelTransition(g_zoom, direction * 100, 0), "schedule a delayed approach");
+                PublishWheelLimit(g_zoom);
+                Check(!TakeZoomWheelInput().steps, "drain the queue before the endpoint write");
+                QueueZoomWheel(-direction * 60);
+                QueueZoomWheel(-direction * 60);
+                if (turnBack) QueueZoomWheel(direction * WHEEL_DELTA);
+                AdvanceZoomTransition(g_zoom.transitionDurationMs);
+                Check(fixture.Value() == 60 && g_zoom.displayedValue == 60,
+                    "a completed reversal prevents the stale endpoint write");
+                FovZoomState expected;
+                expected.displayedValue = 60;
+                Check(ScheduleZoomWheelTransition(expected, turnBack ? direction : -direction, 0) &&
+                    TakeZoomWheelInput().Schedule(g_zoom) && g_zoom.transitionTargetValue == expected.transitionTargetValue,
+                    "the last notch starts from the written FOV after a delayed drain");
+                PublishWheelLimit(g_zoom);
+                AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
+                Check(fixture.Value() == expected.transitionTargetValue, "the fresh target reaches the option");
+            }
             // The final sample can round to the exact float bound before the timer expires.
             g_zoom.displayedValue = direction > 0 ? .505f : 139.f;
             fixture.Value(g_zoom.displayedValue);
@@ -1890,19 +1914,25 @@ namespace
             PublishWheelLimit(g_zoom);
             Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
                 "reaching the target bound clears excess whole and partial travel");
+            QueueZoomWheel(-direction * 60);
             AdvanceZoomTransition(g_zoom.transitionDurationMs);
             Check(fixture.Value() == stop && g_zoom.displayedValue == stop && g_zoom.transitionTargetValue == stop,
                 "synthetic Minecraft option, displayed value and target agree at the limit");
             for (int repeat = 0; repeat < 20; ++repeat) QueueZoomWheel(direction * 150);
-            Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder, "further scrolling at the limit is inert");
-            QueueZoomWheel(-direction * 60);
+            Check(!TakeZoomWheelInput().steps && g_zoomWheelRemainder == -direction * 60,
+                "arrival and excess scrolling preserve an unfinished notch away from the limit");
             QueueZoomWheel(direction * WHEEL_DELTA);
             QueueZoomWheel(-direction * 60);
             Check(TakeZoomWheelInput().Schedule(g_zoom), "a reverse notch survives interleaved excess scroll");
             PublishWheelLimit(g_zoom);
+            QueueZoomWheel(direction * 150);
+            Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
+                "a scheduled departure keeps whole and fractional input into the actual stop inert");
             AdvanceZoomTransition(g_zoom.transitionStartedAt + 1);
             Check((fixture.Value() - stop) * direction > 0 && g_zoom.displayedValue == fixture.Value(),
                 "the first millisecond of the opposite notch moves the actual option away from the limit");
+            QueueZoomWheel(direction * WHEEL_DELTA);
+            Check(TakeZoomWheelInput().steps == direction, "the first interior write permits a return notch");
             AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
         }
         g_zoomConfig = previous;
@@ -1979,6 +2009,36 @@ namespace
         ApplyLiveZoomConfig(next);
         Check(g_zoom.transitionTargetValue == 50 && g_zoom.transitionDurationMs == 125,
             "a narrower live preset uses In independently of Out");
+        next.zoomOutEnabled = true;
+        for (const SHORT direction : {SHORT{-1}, SHORT{1}})
+        {
+            const auto stop = direction > 0 ? kZoomMinimumFov : kZoomMaximumFov;
+            fixture.Value(stop);
+            g_zoom.displayedValue = stop;
+            next.firstPersonFov = direction > 0 ? 20.f : 90.f;
+            ApplyLiveZoomConfig(next);
+            QueueZoomWheel(direction * 150);
+            Check(g_zoom.transitionTargetValue == next.firstPersonFov && !TakeZoomWheelInput().steps &&
+                !g_zoomWheelRemainder, "live preset edits respect the displayed stop before the first write");
+            BeginZoomRestoreTransition(0);
+            ClearZoomWheelInput();
+            StartZoomPreset(next.firstPersonFov, 0);
+            QueueZoomWheel(direction * 150);
+            Check(!g_zoom.restoring && !TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
+                "restart during restoration keeps the displayed stop blocked");
+            fixture.Value(60);
+            AdvanceZoomTransition(1);
+            QueueZoomWheel(direction * 150);
+            Check(g_zoomRestorePending && g_zoom.displayedValue == stop && fixture.Value() == 60 &&
+                !TakeZoomWheelInput().steps && !g_zoomWheelRemainder, "a failed departure write keeps the stop blocked");
+            g_zoomRestorePending = false;
+            fixture.Value(stop);
+            AdvanceZoomTransition(1);
+            QueueZoomWheel(direction * WHEEL_DELTA);
+            Check(g_zoom.displayedValue != stop && TakeZoomWheelInput().steps == direction,
+                "the first successful preset write unblocks a return notch");
+        }
+        ClearZoomWheelInput();
         g_zoom = {};
         ApplyLiveZoomConfig(previous);
         nametag::imageBase = previousBase;

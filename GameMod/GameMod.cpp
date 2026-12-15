@@ -4703,23 +4703,30 @@ namespace
 
     struct NoticeSession
     {
+        explicit NoticeSession(const wchar_t* name = L"Local\\BedrockLocalToolkit-Notice") : gateName(name) {}
+
         Notification animation;
+        const wchar_t* gateName;
         HANDLE gate = nullptr;
         ULONGLONG withdrawn = 0, retryAt = 0;
+        std::shared_ptr<NoticePixels> pendingClosing;
+        ULONGLONG closingDeadline = 0;
 
-        bool Acquire()
+        enum class Claim { Owned, Busy, Failed };
+
+        Claim Acquire()
         {
-            if (gate) return true;
-            auto mutex = CreateMutexW(nullptr, FALSE, L"Local\\BedrockLocalToolkit-Notice");
-            if (!mutex) return false;
+            if (gate) return Claim::Owned;
+            auto mutex = CreateMutexW(nullptr, FALSE, gateName);
+            if (!mutex) return Claim::Failed;
             const auto result = WaitForSingleObject(mutex, 0);
             if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED)
             {
                 gate = mutex;
-                return true;
+                return Claim::Owned;
             }
             CloseHandle(mutex);
-            return false;
+            return result == WAIT_TIMEOUT ? Claim::Busy : Claim::Failed;
         }
 
         void Release()
@@ -4758,23 +4765,43 @@ namespace
             if (animation.outgoing > 0) notice.outgoing = previous;
         }
 
+        void PublishClaimed(std::shared_ptr<NoticePixels> notice, bool closing, ULONGLONG now)
+        {
+            withdrawn = 0;
+            const auto previous = std::atomic_load(&menupresent::noticePixels);
+            BeginAnimation(*notice, closing, previous, double(now));
+            std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(std::move(notice)));
+        }
+
+        bool QueueClosing(std::shared_ptr<NoticePixels> notice, ULONGLONG now)
+        {
+            // Cover ERROR's 5440 ms lifetime while leaving time for Closing
+            // and the final clear frame within the launcher's ten seconds.
+            if (closingDeadline || !notice) return false;
+            closingDeadline = now + 6000;
+            pendingClosing = std::move(notice);
+            retryAt = now;
+            return AdvanceClosing(now, true);
+        }
+
         bool Publish(bool closing)
         {
-            if (!g_menuPainter.Ready() || !Acquire()) return false;
-            withdrawn = 0;
+            if (!g_menuPainter.Ready() || (!closing && Acquire() != Claim::Owned)) return false;
             auto notice = std::make_shared<NoticePixels>();
             Gdiplus::Bitmap canvas(notice->width, notice->height, notice->width * 4,
                 PixelFormat32bppPARGB, notice->bgra);
             if (canvas.GetLastStatus() != Gdiplus::Ok ||
                 !g_menuPainter.DrawNotice(canvas, closing ? Notice::Closing : Notice::Started)) return false;
-            const auto previous = std::atomic_load(&menupresent::noticePixels);
-            BeginAnimation(*notice, closing, previous, double(GetTickCount64()));
-            std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(std::move(notice)));
+            // Keep the backing store alive until canvas is destroyed even
+            // if the renderer has gone stale and the request is discarded.
+            if (closing) return QueueClosing(notice, GetTickCount64());
+            PublishClaimed(std::move(notice), false, GetTickCount64());
             return true;
         }
 
         bool TryPublish(bool closing)
         {
+            if (closingDeadline) return false;
             try { if (Publish(closing)) return true; }
             catch (const std::bad_alloc&) {}
             const auto now = GetTickCount64();
@@ -4820,6 +4847,23 @@ namespace
 
         bool AdvanceClosing(ULONGLONG now, bool foreground)
         {
+            if (pendingClosing)
+            {
+                if (!foreground || now >= closingDeadline || !FreshPresentation(now, menupresent::lastFrame.load()))
+                    pendingClosing.reset();
+                else
+                {
+                    if (now < retryAt) return true;
+                    const auto claim = Acquire();
+                    if (claim == Claim::Busy)
+                    {
+                        retryAt = now + 50;
+                        return true;
+                    }
+                    if (claim == Claim::Owned) PublishClaimed(std::move(pendingClosing), true, now);
+                    else pendingClosing.reset();
+                }
+            }
             if (!gate) return false;
             if (foreground && ClosingVisible(now)) return true;
             Withdraw(now);
@@ -5390,9 +5434,9 @@ namespace
         g_trackedGameWindow = nullptr;
         ClearZoomWheelInput();
 
-        // Only presentation is needed for the remainder of Closing. No new
-        // frame is required to begin restoration or to finish a stalled close.
-        while (notification.gate) waitForRestoration();
+        // Only the presenter remains while a healthy foreground can still
+        // show Closing. Gate contention never postpones the restores above.
+        while (notification.pendingClosing || notification.gate) waitForRestoration();
         while (!menupresent::Stop(g_module, moduleSize))
         {
             menuRestore.Report("client-menu-hook-restore-pending");

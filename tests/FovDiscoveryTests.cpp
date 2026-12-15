@@ -5,6 +5,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <stdexcept>
 #include <thread>
 
@@ -815,6 +816,72 @@ namespace
         std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>{});
         menupresent::lastClearFrame.store(0);
         menupresent::lastFrame.store(0);
+    }
+
+    void TestClosingGateContention()
+    {
+        using namespace menupresent;
+        const auto name = L"Local\\BedrockLocalToolkit-Test-Notice-" + std::to_wstring(GetCurrentProcessId());
+        const HANDLE owner = CreateMutexW(nullptr, TRUE, name.c_str());
+        Check(owner && GetLastError() != ERROR_ALREADY_EXISTS, "create a private ERROR gate");
+        NoticeSession session(name.c_str());
+        auto closing = std::make_shared<NoticePixels>();
+        // A Windows mutex is recursive for its owner. Run the competing
+        // requests on a different thread with a simulated presentation clock.
+        std::async(std::launch::async, [&]
+        {
+            lastFrame.store(1000);
+            Check(session.QueueClosing(closing, 1000) && session.pendingClosing && !session.gate &&
+                !std::atomic_load(&noticePixels), "Closing stays pending while ERROR owns the gate");
+            const auto deadline = session.closingDeadline;
+            Check(!session.QueueClosing(closing, 1020) && session.closingDeadline == deadline &&
+                session.AdvanceClosing(1040, true) && session.retryAt == 1050,
+                "repeated requests cannot restart the wait or defeat the retry interval");
+            for (ULONGLONG now = 1050; now <= 6400; now += 50)
+            {
+                lastFrame.store(now);
+                Check(session.AdvanceClosing(now, true) && session.pendingClosing && !session.gate &&
+                    !std::atomic_load(&noticePixels), "healthy frames wait without overlapping ERROR");
+            }
+            NoticeSession timeout(name.c_str());
+            Check(timeout.QueueClosing(closing, 6400), "queue against a permanently occupied gate");
+            lastFrame.store(12399);
+            Check(timeout.AdvanceClosing(12399, true) && !timeout.AdvanceClosing(12400, true) &&
+                !timeout.pendingClosing && !timeout.gate && !timeout.QueueClosing(closing, 12401),
+                "six seconds bounds contention even between retry ticks");
+            for (const bool foreground : {false, true})
+            {
+                NoticeSession stopped(name.c_str());
+                lastFrame.store(1000);
+                Check(stopped.QueueClosing(closing, 1000) &&
+                    !stopped.AdvanceClosing(foreground ? 1300 : 1010, foreground) &&
+                    !stopped.pendingClosing && !stopped.gate,
+                    "focus loss or a stale presenter cancels a pending close immediately");
+            }
+            lastFrame.store(0);
+            NoticeSession missing(name.c_str());
+            Check(!missing.QueueClosing(closing, 1000) && !missing.pendingClosing &&
+                !missing.gate && !std::atomic_load(&noticePixels), "a missing renderer never waits on ERROR");
+        }).get();
+        Check(ReleaseMutex(owner), "ERROR releases its gate after the full 5440 ms animation");
+        lastFrame.store(6440);
+        Check(session.AdvanceClosing(6440, true) && session.pendingClosing &&
+            session.AdvanceClosing(6450, true) && !session.pendingClosing && session.gate &&
+            std::atomic_load(&noticePixels) == closing && closing->animation.kind == Notice::Closing &&
+            closing->animation.start == 6450, "the first free retry starts one complete Closing timeline");
+        lastFrame.store(7480);
+        Check(session.AdvanceClosing(7480, true) && closing->Progress(6670) == 1 &&
+            closing->Progress(7270) == 1 && closing->Progress(7480) > 0 &&
+            !session.TryPublish(true) && closing->animation.start == 6450,
+            "gate contention consumes none of the slide, hold or dismissal");
+        Check(session.AdvanceClosing(7490, true) && session.gate && !std::atomic_load(&noticePixels),
+            "the last Closing frame still owns the gate");
+        lastClearFrame.store(7500);
+        Check(!session.AdvanceClosing(7500, true) && !session.gate && !session.pendingClosing,
+            "a clear presentation frees the gate for subsequent notices");
+        CloseHandle(owner);
+        lastFrame.store(0);
+        lastClearFrame.store(0);
     }
 
     void TestInterruptedStartup()
@@ -3189,6 +3256,7 @@ int main()
         TestDuplicateZoomSensitivityAtFov1();
         TestWorkerClosing();
         TestNoticePresentation();
+        TestClosingGateContention();
         TestInterruptedStartup();
         TestMenuBlur();
         TestPresentedMenuInput();

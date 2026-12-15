@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Launcher/IniDocument.cs" Link="IniDocument.cs" />
+    <Compile Include="../../Launcher/NoticeLayout.cs" Link="NoticeLayout.cs" />
+    <Compile Include="../../Launcher/ModuleStartup.cs" Link="ModuleStartup.cs" />
     <Compile Include="../../Launcher/StartupFailure.cs" Link="StartupFailure.cs" />
     <Compile Include="../../Launcher/ToolkitSettings.cs" Link="ToolkitSettings.cs" />
   </ItemGroup>

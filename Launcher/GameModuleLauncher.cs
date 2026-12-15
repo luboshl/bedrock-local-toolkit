@@ -62,17 +62,20 @@ internal static class GameModuleLauncher
             log("Saved pointer chain not found; using automatic FOV validation for the supported build.");
 
         using var targetProcess = Process.GetProcessById(processId);
-        var preloadedModule = FindModule(targetProcess, "GameMod.dll");
-        if (preloadedModule is not null &&
-            !string.Equals(Path.GetFullPath(preloadedModule.FileName), dllPath, StringComparison.OrdinalIgnoreCase))
+        ProcessModule? CurrentModule()
         {
-            throw new InvalidOperationException(
-                $"GameMod.dll from another toolkit folder is already loaded: {preloadedModule.FileName}. " +
-                "Save and restart Minecraft before using this copy.");
+            var module = FindModule(targetProcess, "GameMod.dll");
+            if (module is not null &&
+                !string.Equals(Path.GetFullPath(module.FileName), dllPath, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"GameMod.dll from another toolkit folder is already loaded: {module.FileName}. " +
+                    "Save and restart Minecraft before using this copy.");
+            }
+            return module;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        LoadAndStartModule(game, targetProcess, dllPath, preloadedModule, log);
+        LoadAndStartModule(game, targetProcess, dllPath, CurrentModule, allowUnsupportedGameVersion, log, cancellationToken);
         log("GameMod.dll is loaded and initialization has started.");
         foreach (var feature in new[] { "zoom", "nametag", "always-day", "full-bright" })
             log($"Module diagnostics: {Path.Combine(LauncherLog.DirectoryPath, $"{feature}-status-{processId}.log")}");
@@ -161,7 +164,8 @@ internal static class GameModuleLauncher
         return buffer.ToString();
     }
 
-    private static void LoadAndStartModule(SafeProcessHandle game, Process targetProcess, string dllPath, ProcessModule? preloadedModule, Action<string> log)
+    private static void LoadAndStartModule(SafeProcessHandle game, Process targetProcess, string dllPath,
+        Func<ProcessModule?> currentModule, bool allowUnsupportedGameVersion, Action<string> log, CancellationToken cancellationToken)
     {
         var localModule = NativeMethods.LoadLibraryW(dllPath);
         if (localModule == IntPtr.Zero)
@@ -169,26 +173,11 @@ internal static class GameModuleLauncher
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot load the local GameMod.dll to inspect its exports.");
         }
 
-        var started = false;
-        try
+        var reused = false;
+        bool TryStart(IntPtr localLoadLibrary, IntPtr localStart)
         {
-            var kernel32 = NativeMethods.GetModuleHandleW("kernel32.dll");
-            if (kernel32 == IntPtr.Zero)
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot find kernel32.dll.");
-            }
-
-            var localLoadLibrary = NativeMethods.GetProcAddress(kernel32, "LoadLibraryW");
-            var localStart = NativeMethods.GetProcAddress(localModule, "StartGameMod");
-            var localReadiness = NativeMethods.GetProcAddress(localModule, "GetZoomReadiness");
-            var localNametagReadiness = NativeMethods.GetProcAddress(localModule, "GetNametagReadiness");
-            var localDayReadiness = NativeMethods.GetProcAddress(localModule, "GetAlwaysDayReadiness");
-            var localBrightReadiness = NativeMethods.GetProcAddress(localModule, "GetFullBrightReadiness");
-            if (localStart == IntPtr.Zero || localReadiness == IntPtr.Zero || localNametagReadiness == IntPtr.Zero || localDayReadiness == IntPtr.Zero || localBrightReadiness == IntPtr.Zero || (preloadedModule is null && localLoadLibrary == IntPtr.Zero))
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "An expected export is missing from GameMod.dll or kernel32.dll.");
-            }
-
+            EnsureSupportedTarget(InspectProcess(game, targetProcess.Id), allowUnsupportedGameVersion);
+            var preloadedModule = currentModule();
             if (preloadedModule is null)
             {
                 var remoteLoadLibrary = RelocateAddress(targetProcess, localLoadLibrary);
@@ -295,8 +284,14 @@ internal static class GameModuleLauncher
                     "StartGameMod",
                     out startThreadCreated,
                     out startThreadFinished);
+                if (startExitCode == 3)
+                {
+                    log("The module is closing. Waiting for safe unload before restarting.");
+                    return false;
+                }
                 if (startExitCode == 2)
                 {
+                    reused = true;
                     log("The module is already running; Zoom preparation and state are preserved.");
                 }
                 else if (startExitCode != 1)
@@ -316,15 +311,48 @@ internal static class GameModuleLauncher
                 throw;
             }
 
+            return true;
+        }
+
+        var started = false;
+        try
+        {
+            var kernel32 = NativeMethods.GetModuleHandleW("kernel32.dll");
+            if (kernel32 == IntPtr.Zero)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot find kernel32.dll.");
+            }
+
+            var localLoadLibrary = NativeMethods.GetProcAddress(kernel32, "LoadLibraryW");
+            var localStart = NativeMethods.GetProcAddress(localModule, "StartGameMod");
+            var localReadiness = NativeMethods.GetProcAddress(localModule, "GetZoomReadiness");
+            var localNametagReadiness = NativeMethods.GetProcAddress(localModule, "GetNametagReadiness");
+            var localDayReadiness = NativeMethods.GetProcAddress(localModule, "GetAlwaysDayReadiness");
+            var localBrightReadiness = NativeMethods.GetProcAddress(localModule, "GetFullBrightReadiness");
+            if (localStart == IntPtr.Zero || localReadiness == IntPtr.Zero || localNametagReadiness == IntPtr.Zero || localDayReadiness == IntPtr.Zero || localBrightReadiness == IntPtr.Zero || localLoadLibrary == IntPtr.Zero)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "An expected export is missing from GameMod.dll or kernel32.dll.");
+            }
+
+            ModuleStartup.Run(targetProcess.Id, () => TryStart(localLoadLibrary, localStart), () => currentModule() is not null,
+                cancellationToken, TimeSpan.FromSeconds(10));
+            if (reused) return;
             started = true;
+            uint Readiness(IntPtr export, string name) => ModuleStartup.WithModule(targetProcess.Id, () =>
+            {
+                if (currentModule() is null)
+                    throw new InvalidOperationException("The module detached during readiness checks.");
+                return RunRemoteThread(game, RelocateAddress(targetProcess, export),
+                    IntPtr.Zero, name, out _, out _);
+            }, TimeSpan.FromSeconds(1));
+
             // Initialization is asynchronous. Report actual readiness, never
             // equate a successfully created worker with a verified FOV target.
-            var remoteReadiness = RelocateAddress(targetProcess, localReadiness);
             var preparation = Stopwatch.StartNew();
             uint readiness;
             do
             {
-                readiness = RunRemoteThread(game, remoteReadiness, IntPtr.Zero, "GetZoomReadiness", out _, out _);
+                readiness = Readiness(localReadiness, "GetZoomReadiness");
                 if (readiness is 2 or 3) break;
                 Thread.Sleep(100);
             } while (preparation.Elapsed < TimeSpan.FromSeconds(2));
@@ -335,24 +363,21 @@ internal static class GameModuleLauncher
                 3 => "Zoom is refusing writes for now: the target is not uniquely verified. See the diagnostic log for details; transient failures are retried automatically.",
                 _ => "Zoom is preparing automatically in the background. The Zoom key will work only after unique verification; check the Client Menu and diagnostic log for progress."
             });
-            var nametagReadiness = RunRemoteThread(game, RelocateAddress(targetProcess, localNametagReadiness),
-                IntPtr.Zero, "GetNametagReadiness", out _, out _);
+            var nametagReadiness = Readiness(localNametagReadiness, "GetNametagReadiness");
             log(nametagReadiness switch
             {
                 2 => "Nametag ready and enabled by default; its configured key toggles it.",
                 3 => "Nametag rejected: the native rendering profile was not safely verified or prepared. See the log for details.",
                 _ => "Nametag is preparing; its key will be available after the rendering profile and camera settings are verified."
             });
-            var dayReadiness = RunRemoteThread(game, RelocateAddress(targetProcess, localDayReadiness),
-                IntPtr.Zero, "GetAlwaysDayReadiness", out _, out _);
+            var dayReadiness = Readiness(localDayReadiness, "GetAlwaysDayReadiness");
             log(dayReadiness switch
             {
                 2 => "Always day: rendering profile ready and enabled by default. In-game behavior awaits verification.",
                 3 => "Always day rejected: profile validation or safe installation failed. See the log for details.",
                 _ => "Always day is preparing; check the Client Menu and diagnostic log for status."
             });
-            var brightReadiness = RunRemoteThread(game, RelocateAddress(targetProcess, localBrightReadiness),
-                IntPtr.Zero, "GetFullBrightReadiness", out _, out _);
+            var brightReadiness = Readiness(localBrightReadiness, "GetFullBrightReadiness");
             log(brightReadiness switch
             {
                 2 => "Full Bright: rendering profile ready and enabled by default. The result awaits in-game verification.",

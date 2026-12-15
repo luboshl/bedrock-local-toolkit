@@ -546,7 +546,22 @@ namespace
     std::array<bool, 256> g_menuKeysDown{};
     std::array<bool, 256> g_menuKeysCaptured{};
     std::wstring g_menuFeedback;
-    volatile LONG g_workerStarted = 0;
+    enum WorkerState : LONG { WorkerIdle, WorkerActive, WorkerClosing };
+    volatile LONG g_workerState = WorkerIdle;
+    HANDLE g_launchMutex = nullptr;
+
+    DWORD ClaimWorker()
+    {
+        const auto previous = InterlockedCompareExchange(&g_workerState, WorkerActive, WorkerIdle);
+        // StartGameMod returns 2 for reuse, 3 when the launcher must wait for
+        // unload. Closing remains latched even while restoration retries.
+        return previous == WorkerIdle ? 1 : previous == WorkerActive ? 2 : 3;
+    }
+
+    void MarkWorkerClosing()
+    {
+        InterlockedExchange(&g_workerState, WorkerClosing);
+    }
     struct ZoomWheelInput
     {
         LONG steps = 0;
@@ -3697,8 +3712,9 @@ namespace
     struct SliderDrag
     {
         Control control;
-        Gdiplus::RectF track;
-        float offset;
+        int pressedX;
+        float trackPixels;
+        float startProgress;
         float progress;
         std::optional<int> lastX;
         double releasedAt = 0;
@@ -3984,8 +4000,9 @@ namespace
 
         // Follow the pointer between legal values without saving fractional
         // steps. A failed save leaves the control at its last accepted value.
-        const float mapped = ToMenuCoordinate(x, g_menuSize.cx, menuOpacity.load());
-        const float fraction = std::clamp((mapped - drag.offset - drag.track.X) / drag.track.Width, 0.f, 1.f);
+        // A slide or scale can move the track under a held pointer. Only the
+        // pointer's displacement from the press may change the grabbed value.
+        const float fraction = std::clamp(drag.startProgress + (x - drag.pressedX) / drag.trackPixels, 0.f, 1.f);
         const auto next = setting.SliderValue(fraction);
         const bool changed = static_cast<float>(next) != static_cast<float>(setting.value);
         const float progress = changed && !SaveMenuNumber(drag.control, next) ? setting.Progress() : fraction;
@@ -3998,6 +4015,9 @@ namespace
         if (!g_menuDrag) return;
         if (releaseX) MoveSlider(*releaseX);
         g_menuDrag.reset();
+        const double now = ZoomTimeMs();
+        g_menuVisibility.Animate(1, now, 150, true);
+        g_pageSlide.Animate(0, now, 150);
         g_menuDirty = true; // Realign with the saved step even on a stationary release.
     }
 
@@ -4091,6 +4111,7 @@ namespace
     {
         const bool open = g_menuOpen.exchange(false);
         if (!open && !menupresent::drawing.load()) return;
+        if (open) DropPendingMenuInput();
         if (animate && open && !g_menuSuspended && g_displayedPage)
             g_menuVisibility.Animate(0, ZoomTimeMs(), 140, true);
         else ClearMenuFrame();
@@ -4099,7 +4120,6 @@ namespace
         g_menuEditing = false;
         g_menuPointer.Request(nullptr);
         g_menuCursorClip.Restore();
-        DropPendingMenuInput();
         LogZoomStatus("client-menu-closed");
     }
 
@@ -4309,8 +4329,14 @@ namespace
                         const float thumb = parts.track.X + parts.track.Width * setting.Progress();
                         const bool onThumb = std::abs(x - thumb) <= parts.thumb / 2;
                         // Keep the grab point and the exact typed value on a stationary click.
-                        g_menuDrag = SliderDrag{control, parts.track, onThumb ? x - thumb : 0, setting.Progress(),
-                            onThumb ? std::optional<int>(event.x) : std::nullopt};
+                        const float start = onThumb ? setting.Progress() : (x - parts.track.X) / parts.track.Width;
+                        // Freeze both transforms at the last displayed geometry
+                        // so the thumb stays under the grab point until release.
+                        const float offset = g_displayedPage ? g_displayedPage->offset : 0;
+                        g_menuVisibility = {opacity, opacity};
+                        g_pageSlide = {offset, offset};
+                        g_menuDrag = SliderDrag{control, event.x, parts.track.Width * MenuScale(opacity),
+                            start, setting.Progress(), onThumb ? std::optional<int>(event.x) : std::nullopt};
                         MoveSlider(event.x);
                         g_menuDirty = true;
                         return;
@@ -4381,7 +4407,7 @@ namespace
         const double now = ZoomTimeMs();
         const float opacity = g_menuVisibility.At(now, true);
         const bool resized = menuOpacity.exchange(opacity) != opacity;
-        const bool animate = now - g_menuFrameTime >= 8 && (g_outgoingPage || g_switchesMoving);
+        const bool animate = now - g_menuFrameTime >= 8 && ((g_outgoingPage && !g_menuDrag) || g_switchesMoving);
         g_menuDirty |= animate;
         g_menuDirty |= AdvanceMenuScroll(now);
         if (g_menuDrag || g_menuNavigation.page == Page::Home)
@@ -4450,11 +4476,6 @@ namespace
             g_outgoingPage ? &g_outgoingPage->view : nullptr))
             return false;
         if (rasterScale != 1) layout = Layout(width, height, view.navigation, g_menuScroll, offset);
-        if (g_menuDrag)
-        {
-            const auto* row = layout.Find(g_menuDrag->control);
-            if (row) g_menuDrag->track = RowParts(row->rect, row->control).track;
-        }
         g_displayedPage = MenuPage{std::move(view), g_menuScroll, offset};
         g_menuFrameTime = now;
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>(std::move(menu)));
@@ -4615,6 +4636,7 @@ namespace
                 if (MayDetachUnsupportedBuild(true, foreground, detachDown, detachWasDown))
                 {
                     LogZoomStatus("unsupported-build-diagnostic-detach-requested");
+                    MarkWorkerClosing();
                     InterlockedExchange(&g_stopRequested, 1);
                 }
                 detachWasDown = detachDown;
@@ -4799,6 +4821,7 @@ namespace
                 if ((detachPressed || (detachDown && !detachWasDown)) && !ShortcutNeedsRelease(g_zoomConfig.exitKey) &&
                     ModuleShortcutsAllowed(gameWindow))
                 {
+                    MarkWorkerClosing();
                     if (!stopWhenRestored && menuReady && g_menuPainter.Ready())
                         showClosing = PublishNotice(notification, false, true);
                     if (!g_zoom.active)
@@ -4992,7 +5015,7 @@ namespace
             UpdateZoomDiagnostics();
             WaitForWorkerInput(workerTimer, g_fovScan.result == FovScanResult::Running ||
                 (g_zoom.transitionActive && !g_zoomRestorePending) ? 1 :
-                menupresent::drawing.load() && (g_outgoingPage || g_switchesMoving ||
+                menupresent::drawing.load() && ((g_outgoingPage && !g_menuDrag) || g_switchesMoving ||
                     menuOpacity.load() != g_menuVisibility.to) ? 4 : 16);
         }
 
@@ -5082,19 +5105,21 @@ namespace
         }
         if (workerTimer != nullptr) CloseHandle(workerTimer);
 
-        InterlockedExchange(&g_workerStarted, 0);
         g_menuPainter.Stop();
         if (!g_menuFontPath.empty()) RemoveFontResourceExW(g_menuFontPath.c_str(), FR_PRIVATE, nullptr);
+        // Only this fully restored worker waits. An outstanding launcher
+        // call can still use its entry point, so keep the inert DLL mapped
+        // until the caller releases the gate or its thread exits.
+        const DWORD wait = WaitForSingleObject(g_launchMutex, INFINITE);
+        if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return 1;
         FreeLibraryAndExitThread(g_module, 0);
     }
 }
 
 extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
 {
-    if (InterlockedCompareExchange(&g_workerStarted, 1, 0) != 0)
-    {
-        return 2; // Already running: do not reset the discovery or active Zoom.
-    }
+    const DWORD claim = ClaimWorker();
+    if (claim != 1) return claim;
 
     InterlockedExchange(&g_stopRequested, 0);
     g_menuOpen.store(false);
@@ -5144,7 +5169,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
         InterlockedExchange(&g_zoomReadiness, 3);
         LogZoomStatus("unsupported-build", true);
         SetOverlayMessage(L"Unsupported Minecraft build; Zoom will not change memory", RGB(255, 170, 110));
-        InterlockedExchange(&g_workerStarted, 0);
+        InterlockedExchange(&g_workerState, WorkerIdle);
         return 0; // No usable client. Let the launcher report the failure without starting a worker.
     }
     else if (g_versionMismatchBypassed)
@@ -5163,10 +5188,14 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
         // The worker starts that scan after hook setup so it gets its own deadline.
         InterlockedExchange(&g_zoomReadiness, 1);
     }
-    const HANDLE worker = CreateThread(nullptr, 0, OverlayWorker, nullptr, 0, nullptr);
+    wchar_t mutexName[80];
+    swprintf_s(mutexName, L"Local\\BedrockLocalToolkit-Launch-%lu", GetCurrentProcessId());
+    g_launchMutex = CreateMutexW(nullptr, FALSE, mutexName);
+    const HANDLE worker = g_launchMutex ? CreateThread(nullptr, 0, OverlayWorker, nullptr, 0, nullptr) : nullptr;
     if (worker == nullptr)
     {
-        InterlockedExchange(&g_workerStarted, 0);
+        if (g_launchMutex) CloseHandle(std::exchange(g_launchMutex, nullptr));
+        InterlockedExchange(&g_workerState, WorkerIdle);
         return 0;
     }
 
@@ -5200,6 +5229,13 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
     {
         g_module = instance;
         // Nametag uses POD thread-local render context; allow CRT TLS handling.
+    }
+    else if (reason == DLL_PROCESS_DETACH && g_launchMutex)
+    {
+        // No waits under the loader lock. The unloading worker acquired the
+        // mutex only after all restoration and callback drains completed.
+        ReleaseMutex(g_launchMutex);
+        CloseHandle(g_launchMutex);
     }
 
     return TRUE;

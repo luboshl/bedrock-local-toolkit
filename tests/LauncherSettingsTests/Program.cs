@@ -4,6 +4,64 @@ using MinecraftClient.Launcher;
 var directory = Directory.CreateTempSubdirectory();
 try
 {
+    var attempts = 0;
+    var polls = 0;
+    using var held = new ManualResetEventSlim();
+    using var release = new ManualResetEventSlim();
+    var pendingCall = Task.Run(() => ModuleStartup.WithModule(Environment.ProcessId, () =>
+    {
+        held.Set();
+        return release.Wait(TimeSpan.FromSeconds(5));
+    }, TimeSpan.FromSeconds(2)));
+    try
+    {
+        Check(held.Wait(TimeSpan.FromSeconds(2)), "a simulated export holds the module gate");
+        ModuleStartup.WithModule(Environment.ProcessId, () => true, TimeSpan.FromMilliseconds(50));
+        throw new Exception("a pending export lost its module gate");
+    }
+    catch (TimeoutException) { }
+    finally { release.Set(); }
+    Check(await pendingCall, "the owner releases the gate after the call completes");
+    ModuleStartup.Run(Environment.ProcessId, () => ++attempts == 2 && polls == 2,
+        () => ++polls == 1, CancellationToken.None, TimeSpan.FromSeconds(2));
+    Check(attempts == 2 && polls == 2, "closing waits for actual unload, then makes one fresh start");
+    ModuleStartup.Run(Environment.ProcessId, () => true, () => throw new Exception("unexpected wait"),
+        CancellationToken.None, TimeSpan.FromSeconds(2));
+    attempts = 0;
+    try
+    {
+        ModuleStartup.Run(Environment.ProcessId, () => { ++attempts; return false; }, () => true,
+            CancellationToken.None, TimeSpan.FromMilliseconds(100));
+        throw new Exception("unresolved shutdown unexpectedly succeeded");
+    }
+    catch (TimeoutException)
+    {
+        Check(attempts == 1, "a blocked restoration fails without trying to start over a loaded worker");
+    }
+    attempts = 0;
+    try
+    {
+        ModuleStartup.Run(Environment.ProcessId, () => { ++attempts; return false; }, () => false,
+            CancellationToken.None, TimeSpan.FromSeconds(2));
+        throw new Exception("repeated shutdown unexpectedly succeeded");
+    }
+    catch (InvalidOperationException)
+    {
+        Check(attempts == 2, "a second closing response cannot cause another restart");
+    }
+    foreach (var scale in new[] { 1.0, 1.5, 2.0 })
+    {
+        var banner = NoticeLayout.At(-960, 50, 960, 540, 1 / scale, 1 / scale, 1);
+        Check(Math.Abs(banner.Height * scale / 1.32 - 36.72) < .001 &&
+              Math.Abs((banner.Left + banner.Width / 2) * scale + 480) < .001 &&
+              Math.Abs(banner.Top * scale - (50 + .24 * 36.72)) < .001,
+            "ERROR matches the native 960x540 panel and top-center anchor at each DPI");
+        var moved = NoticeLayout.At(70, 90, 640, 360, 1 / scale, 1 / scale, 0);
+        Check(Math.Abs(moved.Width * scale / 4.32 - 36) < .001 &&
+              Math.Abs((moved.Top + moved.Height) * scale - 90) < .001 &&
+              Math.Abs((moved.Left + moved.Width / 2) * scale - 390) < .001,
+            "a moved and resized client uses the physical minimum and starts fully above the top edge");
+    }
     var path = Path.Combine(directory.FullName, "bedrock-toolkit.ini");
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
@@ -127,7 +185,7 @@ try
             () => Task.FromException(new InvalidOperationException()), entries.Add);
         Check(entries.SequenceEqual([failure.Message]), "retain the original error when display fails");
     }
-    Console.WriteLine("Launcher settings and startup error tests passed.");
+    Console.WriteLine("Launcher settings, relaunch and startup error tests passed.");
 }
 finally
 {

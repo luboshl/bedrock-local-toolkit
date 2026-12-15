@@ -733,8 +733,31 @@ namespace
             "the first deep sensitivity entry takes precedence");
     }
 
+    void TestWorkerClosing()
+    {
+        Check(ClaimWorker() == 1 && ClaimWorker() == 2, "a running worker is reused without a second startup");
+        MarkWorkerClosing();
+        Check(ClaimWorker() == 3 && ClaimWorker() == 3, "pending restoration stays closing until unload");
+        InterlockedExchange(&g_workerState, WorkerIdle);
+    }
+
     void TestMenuBlur()
     {
+        MenuPixels menu{};
+        for (const float strength : {0.f, 3.f, 8.f})
+        {
+            menu.blur = strength;
+            for (const float opacity : {0.f, .5f, 1.f})
+            {
+                const FrameBlur blur(&menu, opacity, true);
+                Check(blur.scene == strength * opacity && blur.notice == kDefaultBlur &&
+                    FrameBlur(&menu, opacity, false).notice == 0,
+                    "the notice keeps its local blur independently of menu strength and opacity");
+            }
+        }
+        Check(FrameBlur(nullptr, 0, true).scene == 0 && FrameBlur(nullptr, 0, true).notice == kDefaultBlur,
+            "a standalone notice leaves the rest of the scene sharp");
+        Check(std::abs(NoticeHeight(960, 540) - 36.72f) < .001f, "native banner height is in physical pixels");
         TemporaryToolkitConfig config;
         const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         Check(LoadMenuBlur(config.Path()) == kDefaultBlur, "missing blur uses the default");
@@ -816,10 +839,33 @@ namespace
         Check(g_menuDrag && g_menuDrag->control == MenuFirstFov, "the animated thumb accepts a press at its visible position");
         menuOpacity.store(1);
         g_displayedPage.reset();
-        g_menuDrag->track = fov.track;
         MoveSlider(pressedX);
         FinishSliderDrag(pressedX);
         Check(g_zoomConfig.firstPersonFov == initial, "a stationary grab during slide and scale preserves the exact value");
+        menuOpacity.store(.25f);
+        g_displayedPage = MenuPage{MenuView(), 0, .1f};
+        g_menuVisibility = {0, 1, 0, 150};
+        g_pageSlide = {1, 0, 0, 150};
+        UseMenuMouseEvent({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
+        MoveSlider(pressedX + 4);
+        const auto movingProgress = MenuView().progress[MenuFirstFov];
+        const auto movingValue = g_zoomConfig.firstPersonFov;
+        Check(g_menuVisibility.At(ZoomTimeMs() + 500, true) == .25f && g_pageSlide.At(ZoomTimeMs() + 500) == .1f,
+            "a held drag keeps the displayed thumb under the grab point beyond the original animation deadline");
+        MoveSlider(pressedX + 4);
+        Check(MenuView().progress[MenuFirstFov] == movingProgress && g_zoomConfig.firstPersonFov == movingValue,
+            "a paused drag keeps its value");
+        MoveSlider(pressedX + 5);
+        const float expected = movingProgress + 1.f / (MenuScale(.25f) * fov.track.Width);
+        Check(std::abs(MenuView().progress[MenuFirstFov] - expected) < .0001f &&
+            g_zoomConfig.firstPersonFov == SettingForRow(MenuFirstFov).SliderValue(expected),
+            "one more pixel changes progress by one pixel after the pause");
+        FinishSliderDrag(pressedX + 5);
+        Check(g_menuVisibility.from == .25f && g_pageSlide.from == .1f &&
+            g_menuVisibility.At(ZoomTimeMs() + 200, true) == 1 && g_pageSlide.At(ZoomTimeMs() + 200) == 0,
+            "release resumes the remaining slide and scale from the displayed position");
+        menuOpacity.store(1);
+        g_displayedPage.reset();
         const int center = int(fov.track.X + fov.track.Width / 2);
         UseMenuMouseEvent({MenuMouseEvent::Left, center, int(fov.track.Y)});
         Check(g_menuDrag && g_zoomConfig.firstPersonFov == 70 && MenuView().values[MenuFirstFov] == L"70",
@@ -1372,6 +1418,9 @@ namespace
             Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, banner)),
                 "render an animated menu under a notification");
             menuOpacity.store(1);
+            menu->blur = 0;
+            Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, banner)),
+                "render a locally blurred notice with zero menu blur");
             Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, {})),
                 "menu continues after a notification leaves");
             testPainter.Reset();
@@ -2298,6 +2347,7 @@ int main()
         TestCameraTurnFilterLifecycle();
         TestCameraHookRollback();
         TestDuplicateZoomSensitivityAtFov1();
+        TestWorkerClosing();
         TestMenuBlur();
         TestMenuSliders();
         TestFpsCounterConfig();

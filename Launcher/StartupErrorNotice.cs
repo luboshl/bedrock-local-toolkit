@@ -51,16 +51,17 @@ internal static class StartupErrorNotice
         return new Typeface("Minecraftia, Segoe UI Bold");
     }
 
-    private static Rect Anchor(nint game, Matrix toDip)
+    private static NoticeLayout Layout(nint game, Matrix toDip, double progress)
     {
         var origin = new System.Drawing.Point();
         if (game != 0 && !IsIconic(game) && GetClientRect(game, out var client) &&
             client.Right >= 120 && client.Bottom >= 120 && ClientToScreen(game, ref origin))
         {
-            return new Rect(toDip.Transform(new Point(origin.X, origin.Y)),
-                toDip.Transform(new Point(origin.X + client.Right, origin.Y + client.Bottom)));
+            return NoticeLayout.At(origin.X, origin.Y, client.Right, client.Bottom,
+                toDip.M11, toDip.M22, progress);
         }
-        return new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+        return NoticeLayout.At(0, 0, SystemParameters.PrimaryScreenWidth / toDip.M11,
+            SystemParameters.PrimaryScreenHeight / toDip.M22, toDip.M11, toDip.M22, progress);
     }
 
     internal static async Task ShowAsync(nint game)
@@ -81,13 +82,18 @@ internal static class StartupErrorNotice
                 throw new InvalidOperationException("Could not make the error notice click-through.");
 
             var source = HwndSource.FromHwnd(handle);
-            var area = Anchor(game, source.CompositionTarget.TransformFromDevice);
-            var h = Math.Min(Math.Max(36, area.Height * .068), Math.Min(area.Height * .14, area.Width * .18));
-            window.Width = 4.32 * h;
-            window.Height = 1.32 * h;
-            window.Left = area.Left + (area.Width - window.Width) / 2;
-            window.Top = area.Top - window.Height;
-            var panel = new Grid { Margin = new Thickness(.16 * h) };
+            void Position(double progress)
+            {
+                var layout = Layout(game, source.CompositionTarget.TransformFromDevice, progress);
+                window.Width = layout.Width;
+                window.Height = layout.Height;
+                window.Left = layout.Left;
+                window.Top = layout.Top;
+            }
+            Position(0);
+            // Scale one set of vector geometry as the client moves or resizes.
+            const double h = 200;
+            var panel = new Grid { Width = 4 * h, Height = h, Margin = new Thickness(.16 * h) };
             var shape = new RectangleGeometry(new Rect(0, 0, 4 * h, h), .2 * h, .2 * h);
             var shadow = new RectangleGeometry(new Rect(0, .106 * h, 4 * h, h), .2 * h, .2 * h);
             panel.Children.Add(new System.Windows.Shapes.Path
@@ -110,7 +116,7 @@ internal static class StartupErrorNotice
                 VerticalAlignment = VerticalAlignment.Center,
                 Effect = new DropShadowEffect { BlurRadius = h * .08, Opacity = .65, ShadowDepth = 0 }
             });
-            window.Content = panel;
+            window.Content = new Viewbox { Child = panel };
             window.Show();
             // Ask DWM for the transient window backdrop where available. The
             // rounded translucent panel and shadow also work without composition.
@@ -123,7 +129,7 @@ internal static class StartupErrorNotice
                 var t = Math.Clamp(Math.Min(elapsed, 5440 - elapsed) / 220, 0, 1);
                 var progress = 1 - Math.Pow(1 - t, 3);
                 window.Opacity = progress;
-                window.Top = area.Top - window.Height + 1.56 * h * progress;
+                Position(progress);
             }
             CompositionTarget.Rendering += Render;
             try { await Task.Delay(5440); }

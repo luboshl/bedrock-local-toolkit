@@ -127,6 +127,8 @@ To use a prebuilt package, download a `win-x64` ZIP from [GitHub Releases](https
 
 The top-center **SkyDon Client** banner appears once for five seconds when the toolkit is ready. **Closing** replaces it when you detach. These messages use the verified game renderer and leave input with Minecraft. If only some features are available, check Client Menu or the logs for their status. A failed startup displays **ERROR** even when the game or module could not load. Check `logs/latest.log` beside the launcher for the cause.
 
+If you launch again during **Closing**, the launcher waits up to ten seconds for safe shutdown and then starts the toolkit once. If shutdown is still pending, the launcher reports **ERROR** and leaves restoration running. Allow it to finish before trying again.
+
 To pin the toolkit, right-click its open taskbar icon and choose **Pin to taskbar**. To add it to Start, create a shortcut to `Launcher.exe` in your user Start Menu Programs folder, then find **Bedrock Local Toolkit** in Start and pin it. Keep the extracted folder in place so the shortcut continues to work.
 
 To update in place, close the toolkit and Minecraft. Extract the new ZIP into a temporary folder and copy its files over the original installation, keeping the original `bedrock-toolkit.ini`. The existing shortcuts still point to the same `Launcher.exe`. The release INI is available in the temporary folder if you want to compare defaults.

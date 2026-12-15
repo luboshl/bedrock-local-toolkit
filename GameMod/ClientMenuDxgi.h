@@ -41,6 +41,15 @@ namespace clientmenu
         return (std::min)({(std::max)(36.f, height * .068f), height * .14f, width * .18f});
     }
 
+    struct FrameBlur
+    {
+        float scene;
+        float notice;
+
+        FrameBlur(const MenuPixels* menu, float opacity, bool showNotice)
+            : scene(menu ? menu->blur * opacity : 0.f), notice(showNotice ? float(kDefaultBlur) : 0.f) {}
+    };
+
     class DxgiPainter
     {
         using Device = Microsoft::WRL::ComPtr<ID3D11Device>;
@@ -74,7 +83,8 @@ namespace clientmenu
             result = canvas_->CreateBitmapFromDxgiSurface(surface.Get(), &targetProperties, &target);
             if (FAILED(result)) return result;
             const float opacity = menu ? menuOpacity.load() : 0;
-            result = PrepareBitmaps(size, pixelFormat, menu, opacity, notice);
+            const FrameBlur blur(menu.get(), opacity, notice != nullptr);
+            result = PrepareBitmaps(size, pixelFormat, menu, blur, notice);
             if (FAILED(result)) return result;
 
             ID3D11Resource* resources[]{wrapped.Get()};
@@ -86,18 +96,22 @@ namespace clientmenu
                 canvas_->SetTarget(target.Get());
                 canvas_->BeginDraw();
                 // DrawImage selects its blend operation through its composite mode.
+                if (blur.scene > 0)
+                    canvas_->DrawImage(blur_.Get(), nullptr, &destination, D2D1_INTERPOLATION_MODE_LINEAR,
+                        D2D1_COMPOSITE_MODE_SOURCE_COPY);
+                const float progress = notice ? notice->animation.Progress(double(GetTickCount64())) : 0.f;
+                // Sample the original scene through the rounded mask before
+                // compositing either sharp foreground, even at zero menu blur.
+                if (progress > 0) BlurNotice(destination, progress);
+                canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 if (menu)
                 {
                     const float margin = (1.f - MenuScale(opacity)) * .5f;
                     const auto panel = D2D1::RectF(size.width * margin, size.height * margin,
                         size.width * (1 - margin), size.height * (1 - margin));
-                    canvas_->DrawImage(blur_.Get(), nullptr, &destination, D2D1_INTERPOLATION_MODE_LINEAR,
-                        D2D1_COMPOSITE_MODE_SOURCE_COPY);
-                    canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                     canvas_->DrawBitmap(interface_.Get(), &panel, opacity, D2D1_INTERPOLATION_MODE_LINEAR);
                 }
-                if (notice)
-                    DrawNotice(destination, notice->animation.Progress(double(GetTickCount64())), !menu);
+                if (progress > 0) DrawNotice(destination, progress);
                 result = canvas_->EndDraw();
                 canvas_->SetTarget(nullptr);
             }
@@ -120,6 +134,7 @@ namespace clientmenu
             interface_.Reset();
             scene_.Reset();
             blur_.Reset();
+            noticeBlur_.Reset();
             canvas_.Reset();
             interop_.Reset();
             context_.Reset();
@@ -127,22 +142,32 @@ namespace clientmenu
         }
 
     private:
-        void DrawNotice(D2D1_RECT_F screen, float progress, bool blurBackground)
+        static D2D1_RECT_F NoticePanel(D2D1_RECT_F screen, float progress)
         {
             const float h = NoticeHeight(screen.right, screen.bottom);
             const float x = screen.right / 2 - 2 * h;
             const float y = h * (-1.16f + 1.56f * progress);
-            if (blurBackground)
-            {
-                const auto transform = D2D1::Matrix3x2F::Scale(h, h) * D2D1::Matrix3x2F::Translation(x, y);
-                const auto layer = D2D1::LayerParameters1(D2D1::RectF(x, y, x + 4*h, y + h),
-                    noticeMask_.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, progress);
-                canvas_->PushLayer(layer, nullptr);
-                canvas_->DrawImage(blur_.Get(), nullptr, &screen);
-                canvas_->PopLayer();
-            }
-            const float pad = .16f * h;
-            const auto bounds = D2D1::RectF(x - pad, y - pad, x + 4*h + pad, y + h + pad);
+            return D2D1::RectF(x, y, x + 4*h, y + h);
+        }
+
+        void BlurNotice(D2D1_RECT_F screen, float progress)
+        {
+            const auto panel = NoticePanel(screen, progress);
+            const float h = panel.bottom - panel.top;
+            const auto transform = D2D1::Matrix3x2F::Scale(h, h) *
+                D2D1::Matrix3x2F::Translation(panel.left, panel.top);
+            const auto layer = D2D1::LayerParameters1(panel, noticeMask_.Get(),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, progress);
+            canvas_->PushLayer(layer, nullptr);
+            canvas_->DrawImage(noticeBlur_.Get(), nullptr, &screen);
+            canvas_->PopLayer();
+        }
+
+        void DrawNotice(D2D1_RECT_F screen, float progress)
+        {
+            const auto panel = NoticePanel(screen, progress);
+            const float pad = .16f * (panel.bottom - panel.top);
+            const auto bounds = D2D1::RectF(panel.left - pad, panel.top - pad, panel.right + pad, panel.bottom + pad);
             canvas_->DrawBitmap(noticeBitmap_.Get(), &bounds, progress, D2D1_INTERPOLATION_MODE_LINEAR);
         }
 
@@ -162,9 +187,7 @@ namespace clientmenu
                 FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) ||
                 FAILED(factory->CreateDevice(dxgi.Get(), &device2d)) ||
                 FAILED(device2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas_)) ||
-                FAILED(canvas_->CreateEffect(CLSID_D2D1GaussianBlur, &blur_)) ||
-                FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED)) ||
-                FAILED(blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD)))
+                !CreateBlur(blur_) || !CreateBlur(noticeBlur_))
             {
                 Reset();
                 return false;
@@ -173,8 +196,15 @@ namespace clientmenu
             return true;
         }
 
+        bool CreateBlur(Ptr<ID2D1Effect>& effect)
+        {
+            return SUCCEEDED(canvas_->CreateEffect(CLSID_D2D1GaussianBlur, &effect)) &&
+                SUCCEEDED(effect->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED)) &&
+                SUCCEEDED(effect->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD));
+        }
+
         HRESULT PrepareBitmaps(D2D1_SIZE_U size, D2D1_PIXEL_FORMAT format,
-            const std::shared_ptr<const MenuPixels>& menu, float opacity,
+            const std::shared_ptr<const MenuPixels>& menu, FrameBlur blur,
             const std::shared_ptr<const NoticePixels>& notice)
         {
             if (!scene_ || scene_->GetPixelSize().width != size.width ||
@@ -185,6 +215,7 @@ namespace clientmenu
                     scene_.ReleaseAndGetAddressOf());
                 if (FAILED(result)) return result;
                 blur_->SetInput(0, scene_.Get());
+                noticeBlur_->SetInput(0, scene_.Get());
             }
             const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -212,8 +243,9 @@ namespace clientmenu
                 if (FAILED(result)) return result;
                 noticePixels_ = notice;
             }
-            return blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
-                menu ? menu->blur * opacity : float(kDefaultBlur));
+            const auto result = blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur.scene);
+            if (FAILED(result)) return result;
+            return noticeBlur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur.notice);
         }
 
         Ptr<ID3D12CommandQueue> queue_;
@@ -221,6 +253,7 @@ namespace clientmenu
         Ptr<ID3D11On12Device> interop_;
         Ptr<ID2D1DeviceContext> canvas_;
         Ptr<ID2D1Effect> blur_;
+        Ptr<ID2D1Effect> noticeBlur_;
         Ptr<ID2D1Bitmap1> scene_;
         Ptr<ID2D1Bitmap1> interface_;
         std::shared_ptr<const MenuPixels> uploaded_;

@@ -71,7 +71,7 @@ namespace clientmenu
         float offset;
     };
 
-    // Kept with the bitmap, separately from the geometry retained by input.
+    // Shared by the bitmap and navigation events without retaining raster pixels.
     struct MenuState
     {
         MenuPage primary;
@@ -111,10 +111,16 @@ namespace clientmenu
     {
         std::shared_ptr<const MenuGeometry> geometry;
         float opacity = 0;
+        std::shared_ptr<const MenuState> state;
+
+        bool MatchesClient(int width, int height) const
+        {
+            return geometry && geometry->width == width && geometry->height == height;
+        }
 
         bool Fits(int width, int height) const
         {
-            return geometry && geometry->interactive && geometry->width == width && geometry->height == height;
+            return MatchesClient(width, height) && geometry->interactive;
         }
 
         int Hit(int x, int y, int width, int height) const
@@ -267,7 +273,8 @@ namespace clientmenu
                     shown_ = rendered.opacity > 0 ? rendered : MenuFrame{};
                     // The frozen closing bitmap can update the displayed
                     // opacity but cannot restore its expired input session.
-                    if (current && shown_.bitmap) input = {rendered.bitmap->geometry, rendered.opacity};
+                    if (current && shown_.bitmap)
+                        input = {rendered.bitmap->geometry, rendered.opacity, rendered.bitmap->state};
                 }
                 if (visible_.geometry == input.geometry && visible_.opacity == input.opacity) return false;
                 visible_ = std::move(input);

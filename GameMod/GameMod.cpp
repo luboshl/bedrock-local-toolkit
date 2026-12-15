@@ -524,7 +524,17 @@ namespace
     }
     bool g_menuEditing = false;
     std::wstring g_menuEditValue;
-    std::deque<int> g_menuKeysPending;
+    struct QueuedMenuKey
+    {
+        int key;
+        MenuInput input;
+
+        QueuedMenuKey(int value) : key(value)
+        {
+            if (key == VK_RETURN || key == VK_APPS) input = menupresent::presentedMenu.Read();
+        }
+    };
+    std::deque<QueuedMenuKey> g_menuKeysPending;
     std::array<bool, 256> g_menuKeysDown{};
     std::array<bool, 256> g_menuKeysCaptured{};
     std::wstring g_menuFeedback;
@@ -4116,25 +4126,30 @@ namespace
         g_pendingNavigation.reset();
     }
 
-    bool FreezeMenuFrame()
+    bool RestoreMenuLayers(const MenuState& state)
     {
-        const auto frame = menupresent::presentedMenu.Freeze(g_menuSession);
-        if (!frame.bitmap || !frame.bitmap->state) return false;
-        const auto& state = *frame.bitmap->state;
         try
         {
             g_displayedPage = state.primary;
             g_outgoingPage = state.outgoing;
         }
         catch (const std::bad_alloc&) { return false; }
+        g_switchMotion = state.switches;
+        g_switchesMoving = state.moving;
+        g_menuFrameTime = state.sampledAt;
+        return true;
+    }
+
+    bool FreezeMenuFrame()
+    {
+        const auto frame = menupresent::presentedMenu.Freeze(g_menuSession);
+        if (!frame.bitmap || !frame.bitmap->state || !RestoreMenuLayers(*frame.bitmap->state)) return false;
+        const auto& state = *frame.bitmap->state;
         g_pendingNavigation.reset();
         g_menuNavigation = state.primary.view.navigation;
         g_menuHasSelection = state.selected;
         g_menuKeyboardSelection = state.keyboard;
         g_homeMotion = frame.bitmap->geometry->home;
-        g_switchMotion = state.switches;
-        g_switchesMoving = state.moving;
-        g_menuFrameTime = state.sampledAt;
         SetMenuScroll(state.primary.scroll);
         g_menuVisibility = {frame.opacity, frame.opacity};
         g_menuVisibility.Animate(0, ZoomTimeMs(), 140, true);
@@ -4190,8 +4205,22 @@ namespace
         g_displayedPage = std::move(page);
     }
 
-    void AnimatePageChange()
+    void AnimatePageChange(const MenuInput& input = {})
     {
+        const double now = ZoomTimeMs();
+        // A later paint can already have discarded the returning page. Use
+        // the layers seen by this press, keeping its logical destination and
+        // any selection made by earlier keys in the same queue.
+        if (input.state)
+        {
+            const bool advanced = g_menuFrameTime != input.state->sampledAt;
+            if (!RestoreMenuLayers(*input.state)) { CloseMenu(); return; }
+            if (advanced)
+            {
+                g_switchMotion.Resume(g_menuFrameTime, now);
+                g_menuFrameTime = now;
+            }
+        }
         g_pendingNavigation.reset();
         // Finish returning to Home before replacing a visible settings page.
         // Before the first Home paint that page is still the primary layer.
@@ -4204,21 +4233,24 @@ namespace
             if (g_displayedPage->view.navigation.page == Page::Home)
                 g_menuNavigation = g_displayedPage->view.navigation;
             else g_menuNavigation.Show(Page::Home);
-            return;
         }
         const auto& returning = ChangingMenuPage() ? g_outgoingPage : g_displayedPage;
         const float direction = g_menuNavigation.page == Page::Home ? -1.f : 1.f;
         const float offset = g_displayedPage ? g_displayedPage->offset + (ChangingMenuPage() ? direction : 0.f) : 0.f;
-        g_pageSlide = {offset, 0, ZoomTimeMs(), 150 * std::abs(offset)};
-        g_homeMotion = {};
+        g_pageSlide = {offset, 0, now, 150 * std::abs(offset)};
+        g_homeMotion = input.geometry && input.geometry->page == Page::Home ? input.geometry->home : HomeMotion{};
         SetMenuScroll(returning ? returning->scroll : 0.f);
     }
 
     void ContinueNavigation()
     {
-        if (!g_pendingNavigation || !g_displayedPage || g_displayedPage->offset != 0) return;
+        if (!g_pendingNavigation || !g_displayedPage || g_displayedPage->offset != 0 ||
+            g_displayedPage->view.navigation.page != Page::Home) return;
+        const auto input = menupresent::presentedMenu.Read();
+        if (!input.state || !input.Fits(g_menuSize.cx, g_menuSize.cy) || input.geometry->session != g_menuSession ||
+            input.geometry->page != Page::Home || input.geometry->offset != 0) return;
         g_menuNavigation = *g_pendingNavigation;
-        AnimatePageChange();
+        AnimatePageChange(input);
         g_menuDirty = true;
     }
 
@@ -4235,7 +4267,7 @@ namespace
         g_menuOpen.store(true);
     }
 
-    void ApplyMenuKey(int key, bool fpsReady)
+    void ApplyMenuKey(int key, bool fpsReady, const MenuInput& input = menupresent::presentedMenu.Read())
     {
         if (g_menuOpen.load() && g_menuEditing)
         {
@@ -4290,7 +4322,10 @@ namespace
         else if (g_menuOpen.load() && (key == VK_RETURN || key == VK_APPS || key == VK_UP ||
             key == VK_DOWN || key == VK_LEFT || key == VK_RIGHT))
         {
-            if (g_menuDrag) return;
+            // Keyboard actions can follow a completed edit before its disabled
+            // mouse targets have been repainted.
+            if (g_menuDrag || (input.geometry && (input.geometry->session != g_menuSession ||
+                !input.MatchesClient(g_menuSize.cx, g_menuSize.cy)))) return;
             g_menuKeyboardSelection = true;
             if (!g_menuHasSelection)
             {
@@ -4318,7 +4353,7 @@ namespace
             }
             if (page != g_menuNavigation.page)
             {
-                AnimatePageChange();
+                AnimatePageChange(input);
             }
             else
             {
@@ -4333,9 +4368,9 @@ namespace
     {
         while (!g_menuKeysPending.empty())
         {
-            const int key = g_menuKeysPending.front();
+            const auto event = std::move(g_menuKeysPending.front());
             g_menuKeysPending.pop_front();
-            ApplyMenuKey(key, fpsReady);
+            ApplyMenuKey(event.key, fpsReady, event.input);
         }
     }
 
@@ -4459,7 +4494,7 @@ namespace
             else if (g_menuNavigation.Selected() != Settings) g_menuNavigation.OpenSettings();
             if (page != g_menuNavigation.page)
             {
-                AnimatePageChange();
+                AnimatePageChange(input);
                 g_menuHasSelection = false;
                 g_menuFeedback.clear();
             }
@@ -4519,6 +4554,9 @@ namespace
             g_menuDirty = true;
         }
         DrainMenuMouse();
+        // Check the completed Home presentation on ordinary worker ticks,
+        // including ticks with no new bitmap to prepare.
+        ContinueNavigation();
         const double now = ZoomTimeMs();
         const float opacity = g_menuVisibility.At(now, true);
         menuOpacity.store(opacity);
@@ -4601,7 +4639,6 @@ namespace
         g_menuFrameTime = now;
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>(std::move(menu)));
         g_menuDirty = false;
-        ContinueNavigation();
         return true;
     }
 

@@ -1178,12 +1178,144 @@ namespace
             Check(g_pendingNavigation && g_outgoingPage && g_outgoingPage->scroll == scroll,
                 "a different settings request preserves the outgoing rows while Home returns");
             CommitMenuPage({MenuView(), 0, 0});
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
             ContinueNavigation();
             Check(g_menuNavigation.page == Page::General && g_menuScroll == 0,
                 "a different settings page starts at the top");
             ClearMenuFrame();
         }
         g_menuOpen.store(false);
+        g_menuNavigation.Show(Page::Home);
+        g_pageSlide = {};
+    }
+
+    void TestPresentedPageReversal()
+    {
+        using namespace menupresent;
+        const auto prepare = [](float offset, double now)
+        {
+            auto view = MenuView();
+            SampleMenuSwitches(view, offset, now);
+            CommitMenuPage({std::move(view), g_menuScroll, offset});
+            g_menuFrameTime = now;
+            PrepareFixtureBitmap();
+        };
+        const auto queue = [](Control control, MenuMouseEvent::Kind kind)
+        {
+            const auto input = presentedMenu.Read();
+            const auto rect = input.geometry->layout.Find(control)->rect;
+            QueueMenuMouse({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
+        };
+        const auto open = [&](Page page, int width, float scroll)
+        {
+            ClearMenuFrame();
+            g_menuSize = {width, width * 9 / 16};
+            g_menuOpen.store(true);
+            g_menuVisibility = {1, 1};
+            menuOpacity.store(1);
+            g_menuNavigation.Show(page);
+            SetMenuScroll(scroll);
+            prepare(0, 100);
+            PresentFixtureBitmap();
+        };
+        const auto returnHome = [&]
+        {
+            queue(Avatar, MenuMouseEvent::Left);
+            DrainMenuMouse();
+            prepare(-.1f, 185);
+            PresentFixtureBitmap();
+            prepare(0, 245);
+            Check(!g_outgoingPage && presentedMenu.Read().state->outgoing,
+                "the prepared endpoint can discard a settings layer that is still visible");
+        };
+        enum class Request { Mouse, Keyboard, Gear };
+        for (const int width : {640, 1280, 1920})
+        for (const bool presentedAfterQueue : {false, true})
+        {
+            for (const float scroll : {178.25f, 360.f})
+            for (const auto request : {Request::Mouse, Request::Keyboard, Request::Gear})
+            {
+                open(Page::Zoom, width, scroll);
+                returnHome();
+                if (request == Request::Keyboard) g_menuKeysPending = {VK_DOWN, VK_APPS};
+                else if (request == Request::Gear) queue(Settings, MenuMouseEvent::Left);
+                else queue(MenuZoom, MenuMouseEvent::Right);
+                if (presentedAfterQueue) PresentFixtureBitmap();
+                DrainMenuKeys(true);
+                DrainMenuMouse();
+                if (request == Request::Gear)
+                {
+                    Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
+                        g_menuNavigation.page == Page::Home && g_pageSlide.from == -.1f &&
+                        g_outgoingPage && g_outgoingPage->scroll == scroll,
+                        "gear defers General while the captured Zoom rows leave");
+                    prepare(-.04f, 260);
+                    PresentFixtureBitmap();
+                    prepare(0, 280);
+                    g_menuDirty = false;
+                    ContinueNavigation();
+                    Check(g_pendingNavigation && !g_menuDirty && g_menuNavigation.page == Page::Home,
+                        "an unseen Home endpoint does not schedule another paint or begin General");
+                    PresentFixtureBitmap();
+                    ContinueNavigation();
+                    Check(!g_pendingNavigation && g_menuDirty && g_menuNavigation.page == Page::General &&
+                        g_pageSlide.from == 1 && g_menuScroll == 0,
+                        "confirmed Home permits the deferred page to start from the right");
+                    continue;
+                }
+                Check(g_menuNavigation.page == Page::Zoom && !g_pendingNavigation &&
+                    g_pageSlide.from == -.1f + 1 && g_menuScroll == scroll &&
+                    g_menuScrollTarget == scroll && g_menuScrollVelocity == 0 &&
+                    OutgoingMenuPage()->view.navigation.page == Page::Home,
+                    "mouse and keyboard reverse from the captured Home offset and scrolled Zoom rows");
+                prepare(.2f, 280);
+                PresentFixtureBitmap();
+                prepare(0, 320);
+                queue(Avatar, MenuMouseEvent::Left);
+                if (presentedAfterQueue) PresentFixtureBitmap();
+                DrainMenuMouse();
+                Check(g_menuNavigation.page == Page::Home && g_pageSlide.from == .2f - 1 &&
+                    OutgoingMenuPage()->scroll == scroll,
+                    "the opposite reversal uses the incoming settings offset seen by the avatar press");
+                g_menuKeysPending = {VK_DOWN, VK_APPS};
+                DrainMenuKeys(true);
+                Check(g_menuNavigation.page == Page::Zoom && g_menuScroll == scroll &&
+                    g_pageSlide.from == (presentedAfterQueue ? 0.f : .2f),
+                    "a repeated reversal before repaint follows the last frame seen by its own keys");
+            }
+            const bool previous = g_zoomConfig.showNametagWhenHudHidden;
+            for (const bool target : {false, true})
+            {
+                g_zoomConfig.showNametagWhenHudHidden = !target;
+                open(Page::Nametag, width, 0);
+                g_zoomConfig.showNametagWhenHudHidden = target;
+                prepare(0, 125);
+                PresentFixtureBitmap();
+                returnHome();
+                queue(MenuNametag, MenuMouseEvent::Right);
+                if (presentedAfterQueue) PresentFixtureBitmap();
+                DrainMenuMouse();
+                auto view = MenuView();
+                SampleMenuSwitches(view, g_pageSlide.from, g_pageSlide.start);
+                Check(g_switchesMoving && view.switchPosition[MenuNametagHud] == .5f,
+                    "the returning switch keeps the midpoint from the outgoing layer seen at the press");
+                SampleMenuSwitches(view, 0, g_pageSlide.start + 60);
+                Check(!g_switchesMoving && view.switchPosition[MenuNametagHud] == float(target),
+                    "the restored switch completes only its remaining travel");
+            }
+            g_zoomConfig.showNametagWhenHudHidden = previous;
+        }
+        open(Page::General, 1280, 0);
+        g_menuNavigation.index = 3;
+        g_menuHasSelection = g_menuEditing = true;
+        prepare(0, 150);
+        PresentFixtureBitmap();
+        g_menuKeysPending = {VK_ESCAPE, VK_DOWN, VK_RETURN};
+        DrainMenuKeys(true);
+        Check(!g_menuEditing && g_menuNavigation.page == Page::Home && g_pageSlide.from == -1,
+            "keyboard navigation resumes before the editor's mouse targets are repainted");
+        CloseMenu();
         g_menuNavigation.Show(Page::Home);
         g_pageSlide = {};
     }
@@ -1224,6 +1356,8 @@ namespace
                 g_outgoingPage->scroll == scroll && g_pendingNavigation,
                 "Zoom keeps sliding right while Home is still arriving");
             CommitMenuPage({MenuView(), 0, 0});
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
             ContinueNavigation();
             Check(!g_pendingNavigation && g_menuNavigation.page == Page::Nametag &&
                 OutgoingMenuPage()->view.navigation.page == Page::Home && g_pageSlide.from == 1 &&
@@ -1490,6 +1624,8 @@ namespace
             g_menuNavigation.page == Page::Home && g_outgoingPage->view.navigation.page == Page::Zoom,
             "a visible gear click keeps the outgoing Zoom page until Home settles");
         CommitMenuPage({MenuView(), 0, 0});
+        PrepareFixtureBitmap();
+        PresentFixtureBitmap();
         ContinueNavigation();
         Check(!g_pendingNavigation && g_menuNavigation.page == Page::General &&
             OutgoingMenuPage()->view.navigation.page == Page::Home && g_pageSlide.from == 1,
@@ -2914,6 +3050,7 @@ int main()
         TestPresentedMenuClose();
         TestMenuSliders();
         TestScrolledPageReversal();
+        TestPresentedPageReversal();
         TestQueuedMenuNavigation();
         TestQueuedSwitchNavigation();
         TestFpsCounterConfig();

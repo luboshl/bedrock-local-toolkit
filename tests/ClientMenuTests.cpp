@@ -24,7 +24,12 @@ void TestLayout()
         const auto& tile = home.items[1].rect;
         Check(home.items.size() == 7 && tile.Width / tile.Height > 1.8f && tile.Width / tile.Height < 2.1f &&
             std::abs(home.items[2].rect.X - tile.GetRight() - (home.items[4].rect.Y - tile.GetBottom())) < .01f,
-            "Home has a compact three-by-two grid with equal gaps");
+            "Home retains module sizes and equal gaps");
+        const auto gear = home.Find(Settings)->rect;
+        Check(gear.GetBottom() < home.viewport.Y && gear.X > home.items.front().rect.GetRight() &&
+            home.Hit(gear.X + gear.Width / 2, gear.Y + gear.Height / 2) == Settings &&
+            home.Hit(home.items[3].rect.X + 2, home.items[4].rect.Y + 2) == -1,
+            "the header gear replaces the sixth tile without overlapping the portrait");
         const auto& avatar = home.items.front().rect;
         Check(std::abs(avatar.Y - home.panel.Y - (home.viewport.Y - avatar.GetBottom())) < .01f &&
             std::abs(avatar.X * 2 + avatar.Width - dimensions.first) < .01f,
@@ -34,7 +39,7 @@ void TestLayout()
                 Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y + .01f,
                     "Home tiles leave room for feedback");
         Check(std::abs(home.items[1].rect.X - home.panel.X -
-            (home.panel.GetBottom() - home.items.back().rect.GetBottom())) < .01f,
+            (home.panel.GetBottom() - home.Find(MenuBright)->rect.GetBottom())) < .01f,
             "Home grid has equal left and bottom margins");
     }
     for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps})
@@ -65,10 +70,11 @@ void TestLayout()
         for (const auto& item : compact.items)
         {
             const auto rect = item.rect;
-            Check(rect.Width > 0 && rect.Height > 0 && (item.control == Avatar ? compact.panel.Contains(rect) : compact.viewport.IntersectsWith(rect)), "small window bounds");
+            const bool header = item.control == Avatar || item.control == Settings;
+            Check(rect.Width > 0 && rect.Height > 0 && (header ? compact.panel.Contains(rect) : compact.viewport.IntersectsWith(rect)), "small window bounds");
             const float y = (std::max)(rect.Y, compact.viewport.Y) +
                 ((std::min)(rect.GetBottom(), compact.viewport.GetBottom()) - (std::max)(rect.Y, compact.viewport.Y)) / 2;
-            const int index = compact.Hit(rect.X + rect.Width / 2, item.control == Avatar ? rect.Y + rect.Height / 2 : y);
+            const int index = compact.Hit(rect.X + rect.Width / 2, header ? rect.Y + rect.Height / 2 : y);
             if (item.control == CloseKeys)
                 Check(index == -1, "fixed shortcuts are read-only");
             else
@@ -93,7 +99,8 @@ void TestLayout()
     Check(layout.Hit(tile.X - 1, tile.Y + tile.Height / 2, &motion) == 1 &&
         layout.Hit(tile.X - 1, tile.Y + tile.Height / 2) == -1, "expanded Home edges remain clickable");
     motion.Press(MenuZoom, 100);
-    Check(motion.Advance(MenuZoom, 125) && motion.scale[MenuZoom] < 0, "press contracts the hovered tile");
+    Check(motion.Advance(MenuZoom, 125) && motion.scale[MenuZoom] < 0 && motion.scale[MenuZoom] >= -.03f &&
+        motion.releaseAt > 155 && motion.releaseAt < 158, "shallow press releases about 1.5 times faster");
     for (int i = 0; i < 15; ++i) motion.Advance(MenuZoom, 200 + i * 25);
     Check(motion.scale[MenuZoom] > 0, "release returns to the hover size");
     for (int i = 0; i < 15; ++i) motion.Advance(-1, 600 + i * 25);
@@ -141,6 +148,15 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
     };
     Check(alpha(bottom) > alpha(top) + 35, "the drop shadow darkens the lower edge");
     Check(alpha(bottom + 2) > 160, "the solid shadow extends below the panel");
+    const float radius = panel.Height * .052f;
+    for (const float side : {panel.X + radius, panel.GetRight() - radius})
+    {
+        Gdiplus::Color edge;
+        const float sign = side < center ? -1.f : 1.f;
+        const float y = panel.GetBottom() - radius + .9f * radius;
+        Check(bitmap.GetPixel(int(side + sign * .72f * radius), int(y), &edge) == Gdiplus::Ok &&
+            edge.GetA() > 160 && !edge.GetR(), "the full shadow silhouette reaches both rounded corners");
+    }
     for (const int step : {-1, 1})
     {
         int y = step < 0 ? top : bottom;
@@ -162,7 +178,7 @@ void CheckTitles(const Layout& layout, int width, const std::vector<BYTE>& pixel
 {
     for (const auto& item : layout.items)
     {
-        if (item.control == Avatar) continue;
+        if (item.control == Avatar || item.control == Settings) continue;
         const auto bounds = item.rect;
         int left = width, top = int(bounds.GetBottom()), right = 0, bottom = 0, lines = 0;
         bool inLine = false;
@@ -187,7 +203,7 @@ void CheckTitles(const Layout& layout, int width, const std::vector<BYTE>& pixel
         Check(std::abs(left + right + 1 - bounds.X - bounds.GetRight()) < 3 &&
             std::abs(top + bottom + 1 - bounds.Y - bounds.GetBottom()) < 3,
             "Home title is centered by its ink");
-        Check(bottom - top + 1 >= 1.25f * layout.fontSize, "all six Minecraft Ten headings use the reference scale");
+        Check(bottom - top + 1 >= 1.25f * layout.fontSize, "all five Minecraft Ten headings use the reference scale");
     }
 }
 
@@ -299,7 +315,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                             Check(item.rect.Width == zoom.items[1].rect.Width && item.rect.Height == zoom.rowHeight &&
                                 item.rect.Y >= layout.viewport.Y - .001f &&
                                 item.rect.GetBottom() <= layout.viewport.GetBottom() + .001f,
-                                "each settled wheel step displays only complete, equally sized rows");
+                                "whole-row offsets display complete, equally sized rows");
                 }
             }
             view.values[ActivationKey] = L"T";
@@ -322,6 +338,31 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 };
                 Check(at(.2f) == 0xff00ccff && at(.8f) == 0xffa1a1a1 && at(.5f) == 0xffffffff,
                     "opaque cyan progress, white thumb and grey remaining track");
+                const auto& thumb = layout.scrollThumb;
+                Check(pixel(thumb.X + thumb.Width / 2, thumb.Y + thumb.Height / 2) == 0xffffffff &&
+                    thumb.Width >= 4 && thumb.X > layout.viewport.GetRight(), "thick white scrollbar in its own gutter");
+                if (width >= 1280)
+                {
+                    const float x = track.X + track.Width / 2, y = track.Y + track.Height / 2;
+                    Check(pixel(x + parts.thumb * .41f, y + parts.thumb * .41f) != 0xffffffff &&
+                        pixel(x, y + parts.thumb * .4f) == 0xffffffff, "white slider thumb has a circular edge");
+                    for (const auto& item : layout.items)
+                    {
+                        if (item.control == Avatar) continue;
+                        const auto label = RowParts(item.rect, item.control).label;
+                        int firstWhite = width, firstCyan = width;
+                        for (int j = int(label.Y); j < label.GetBottom(); ++j)
+                            for (int i = int(label.X); i < label.GetRight(); ++i)
+                            {
+                                const auto color = pixel(float(i), float(j));
+                                if (color == 0xffffffff) firstWhite = (std::min)(firstWhite, i);
+                                if (color == 0xff00ccff) firstCyan = (std::min)(firstCyan, i);
+                            }
+                        Check(firstWhite < width && firstCyan < width &&
+                            (firstWhite < firstCyan) == (item.control == MenuTransition || item.control == MenuZoomOutDuration),
+                            "Zoom labels use the requested cyan and white word order");
+                    }
+                }
                 const auto& value = parts.value;
                 const auto box = pixel(value.X + value.Width * .12f, value.Y + value.Height / 2);
                 Check((box >> 24) >= 203 && (box >> 24) <= 207, "20 percent value fill over the row");
@@ -350,7 +391,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 const auto& area = layout.viewport;
                 const auto step = layout.ScrollWheel(-WHEEL_DELTA / 2, area.X + 1, area.Y + 1, layout.scroll);
                 const bool longList = layout.maxScroll > 0;
-                Check(step == (std::min)(layout.maxScroll, WHEEL_DELTA / 2), "only overflowing rows scroll");
+                Check(step == (std::min)(layout.maxScroll, 39), "only overflowing rows scroll");
                 const Layout scrolled(width, height, view.navigation, step);
                 Check(painter.Draw(bitmap, scrolled, view), "draw scrolled settings");
                 Check((pixels != baseline) == longList, "short list stays still and long list moves");

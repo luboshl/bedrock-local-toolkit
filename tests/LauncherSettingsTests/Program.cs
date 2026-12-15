@@ -8,15 +8,27 @@ try
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
     Check(Find(defaults.FpsFields, "font_size").Value == "32", "missing FPS font size defaults to 32 pixels");
-    Check(Find(defaults.ZoomFields, "TransitionDurationMs").Value == "75" &&
-          Find(defaults.ZoomFields, "ZoomOutDurationAtFov1Ms").Value == "500" &&
-          Find(defaults.ZoomFields, "SensitivityAtFov100").Value == "80" &&
-          Find(defaults.ZoomFields, "SensitivityAtFov45").Value == "25" &&
-          Find(defaults.ZoomFields, "SensitivityAtFov1").Value == "6" &&
+    Check(Find(defaults.ZoomFields, "ZoomInDurationMs").Value == "75" &&
+          Find(defaults.ZoomFields, "ZoomOutDurationMs").Value == "500" &&
+          Find(defaults.ZoomFields, "ZoomInAnimationEnabled").Checked == true &&
+          Find(defaults.ZoomFields, "ZoomOutAnimationEnabled").Checked == true &&
+          Find(defaults.ZoomFields, "SensitivityOffsetAtFov100").Value == "30" &&
+          Find(defaults.ZoomFields, "SensitivityOffsetAtFov30").Value == "-20" &&
+          Find(defaults.ZoomFields, "SensitivityOffsetAtFov1").Value == "-45" &&
           Find(defaults.ZoomFields, "CameraSmoothingEnabled").Checked == false, "missing Zoom settings use built-in defaults");
 
-    Find(defaults.ZoomFields, "SensitivityAtFov1").Value = "26";
-    Check(!defaults.Validate(), "deep zoom cannot turn faster than regular zoom");
+    Find(defaults.ZoomFields, "SensitivityOffsetAtFov1").Value = "50";
+    Find(defaults.ZoomFields, "SensitivityOffsetAtFov30").Value = "-50";
+    Find(defaults.ZoomFields, "ZoomInDurationMs").Value = "0";
+    Check(defaults.Validate(), "signed endpoints and zero duration are valid");
+    Find(defaults.ZoomFields, "SensitivityOffsetAtFov1").Value = "50.01";
+    Check(!defaults.Validate(), "out-of-range sensitivity rejected");
+
+    foreach (var key in new[] { "ZoomInDurationMs", "ZoomOutDurationMs", "TransitionDurationMs", "ZoomOutDurationAtFov1Ms" })
+    {
+        File.WriteAllText(path, $"[Zoom]\n{key}=-4294967295\n");
+        Check(!ToolkitSettings.Load(path).Validate(), "a large negative duration cannot wrap to one millisecond");
+    }
 
     var iniEncoding = new UTF8Encoding(true);
     const string original = """
@@ -70,14 +82,32 @@ try
     File.WriteAllText(path, "[Zoom]\r\n[zoom]\r\nFov=12\r\n");
     Check(Find(ToolkitSettings.Load(path).ZoomFields, "FirstPersonFov").Value == "25",
         "conventional INI uses the first section, as Win32 does");
-    File.WriteAllText(path, "[Zoom]\nSensitivityAtFov25=3\n");
+    foreach (var key in new[] { "SensitivityAtFov25", "SensitivityAtFov45" })
+    {
+        File.WriteAllText(path, $"[Zoom]\n{key}=3\n");
+        settings = ToolkitSettings.Load(path);
+        Check(settings.Validate() && Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value == "-47" &&
+            Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47", "legacy midpoint caps the missing deep default");
+        Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value = "-50";
+        settings = settings.Save();
+        Check(Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47", "signed midpoint edits preserve the imported deep value");
+        Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value = "50";
+        Check(Find(settings.Save().ZoomFields, "SensitivityOffsetAtFov1").Value == "50", "explicit deep sensitivity remains independent");
+    }
+    File.WriteAllText(path, "[Zoom]\nSensitivityAtFov25=3\nSensitivityAtFov1=2.5\nTransitionDurationMs=125\nZoomOutDurationAtFov1Ms=850\n");
     settings = ToolkitSettings.Load(path);
-    Check(settings.Validate() && Find(settings.ZoomFields, "SensitivityAtFov45").Value == "3" &&
-        Find(settings.ZoomFields, "SensitivityAtFov1").Value == "3", "legacy custom midpoint keeps a valid range");
-    Find(settings.ZoomFields, "SensitivityAtFov45").Value = "18";
+    Check(settings.Validate() && Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value == "-47" &&
+        Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47.5" &&
+        Find(settings.ZoomFields, "ZoomInDurationMs").Value == "125" &&
+        Find(settings.ZoomFields, "ZoomOutDurationMs").Value == "500", "legacy settings preserve units within the new ranges");
+    Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value = "18";
+    Find(settings.ZoomFields, "ZoomInAnimationEnabled").Checked = false;
     Find(settings.ShortcutsFields, "ClientMenu").Value = "F12";
     settings = settings.Save();
-    Check(Find(settings.ZoomFields, "SensitivityAtFov45").Value == "18" &&
+    Check(Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value == "18" &&
+        Find(settings.ZoomFields, "ZoomInAnimationEnabled").Checked == false &&
+        Find(settings.ZoomFields, "ZoomOutAnimationEnabled").Checked == true &&
+        Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47.5" &&
         Find(settings.ShortcutsFields, "ClientMenu").Value == "F12" && File.ReadAllText(path).Contains("SensitivityAtFov25=3"),
         "new bindings and midpoint persist without overwriting legacy keys");
     Console.WriteLine("Launcher settings tests passed.");

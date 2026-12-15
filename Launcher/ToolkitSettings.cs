@@ -38,23 +38,45 @@ internal sealed class ToolkitSettings
             Add(Zoom, "Fov", "Legacy FOV fallback (0.5–140°)", "25", fov);
         Add(Zoom, "FirstPersonFov", "First-person FOV (0.5–140°)", legacyFov ?? "25", fov);
         Add(Zoom, "ThirdPersonFov", "Third-person FOV (0.5–140°)", legacyFov ?? "29", fov);
-        Add(Zoom, "TransitionDurationMs", "Transition time (1–10,000 ms)", "75", IntegerInRange(1, 10_000));
-        Add(Zoom, "ZoomOutDurationAtFov1Ms", "Zoom-out time at FOV 1 (1-10,000 ms)", "500", IntegerInRange(1, 10_000));
-        var percentage = NumberInRange(0, 100);
-        var middle = document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25") ?? "25";
-        var deepDefault = percentage(middle) is { } valid && float.Parse(valid, CultureInfo.InvariantCulture) < 6
-            ? valid : "6";
-        Add(Zoom, "SensitivityAtFov100", "Mouse turn at FOV 100 (0-100%)", "80", percentage);
-        Add(Zoom, "SensitivityAtFov45", "Mouse turn at FOV 45 (0-100%)", middle, percentage);
-        Add(Zoom, "SensitivityAtFov1", "Maximum zoom sensitivity (0–100%)", deepDefault, percentage);
+        Add(Zoom, "ZoomInAnimationEnabled", "Enable zoom-in animation", "true", NormalizeBoolean, toggle: true);
+        Add(Zoom, "ZoomInDurationMs", "In animation time (0–500 ms)",
+            LegacyDuration("TransitionDurationMs", "75"), IntegerInRange(0, 500));
+        Add(Zoom, "ZoomOutAnimationEnabled", "Enable zoom-out animation", "true", NormalizeBoolean, toggle: true);
+        Add(Zoom, "ZoomOutDurationMs", "Out animation time (0–500 ms)",
+            LegacyDuration("ZoomOutDurationAtFov1Ms", "500"), IntegerInRange(0, 500));
+        var sensitivity = NumberInRange(-50, 50);
+        var legacyMiddle = LegacySensitivity(document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25"), "-20");
+        var deepDefault = float.TryParse(legacyMiddle, NumberStyles.Float, CultureInfo.InvariantCulture, out var middle) &&
+            middle < -45 ? legacyMiddle : "-45";
+        Add(Zoom, "SensitivityOffsetAtFov100", "100 FOV Sensitivity (−50 to 50)",
+            LegacySensitivity(document.Get(Zoom, "SensitivityAtFov100"), "30"), sensitivity);
+        Add(Zoom, "SensitivityOffsetAtFov30", "30 FOV Sensitivity (−50 to 50)", legacyMiddle, sensitivity);
+        Add(Zoom, "SensitivityOffsetAtFov1", "1 FOV Sensitivity (−50 to 50)",
+            LegacySensitivity(document.Get(Zoom, "SensitivityAtFov1"), deepDefault), sensitivity);
         Add(Zoom, "CameraSmoothingEnabled", "Smooth mouse rotation during Zoom", "false", NormalizeBoolean, toggle: true);
-        Add(Zoom, "CameraSmoothingStrength", "Camera smoothing strength (1–10)", "5", NumberInRange(1, 10));
+        Add(Zoom, "CameraSmoothingStrength", "Camera smoothing (1–10)", "5", NumberInRange(1, 10));
         Add("nametag", "show_when_hud_hidden", "Show your nametag when the HUD is hidden", "true",
             NormalizeBoolean, toggle: true);
         Add(Fps, "enabled", "Show FPS counter", "true", NormalizeBoolean, toggle: true, invalidFallback: "false");
         Add(Fps, "font_size", "FPS font size (12–48 px)", "32", IntegerInRange(12, 48), invalidFallback: "32");
         Add(Compatibility, AllowUnsupported, "Allow unsupported game versions (experimental)", "false",
             NormalizeBoolean, toggle: true, invalidFallback: "false");
+
+        string LegacyDuration(string key, string fallback)
+        {
+            if (document.Get(Zoom, key) is not { } raw) return fallback;
+            return IntegerInRange(1, 10_000)(raw) is { } valid
+                ? Math.Min(500, int.Parse(valid, CultureInfo.InvariantCulture)).ToString(CultureInfo.InvariantCulture)
+                : "";
+        }
+
+        static string LegacySensitivity(string? raw, string fallback)
+        {
+            if (raw is null) return fallback;
+            return NumberInRange(0, 100)(raw) is { } valid
+                ? (float.Parse(valid, CultureInfo.InvariantCulture) - 50).ToString("G", CultureInfo.InvariantCulture)
+                : "";
+        }
 
         void AddShortcut(string label, string key, string fallback) =>
             Add(Shortcuts, key, label, fallback, NormalizeShortcut);
@@ -90,12 +112,6 @@ internal sealed class ToolkitSettings
                 "Enter a supported key." : field.IsToggle ? "Choose on or off." :
                 "Enter a number in the indicated range. Use a decimal point for fractions.";
         }
-
-        var at45 = ZoomFields.Single(field => field.Key == "SensitivityAtFov45");
-        var at1 = ZoomFields.Single(field => field.Key == "SensitivityAtFov1");
-        if (at1.Normalized is { } deep && at45.Normalized is { } regular &&
-            float.Parse(deep, CultureInfo.InvariantCulture) > float.Parse(regular, CultureInfo.InvariantCulture))
-            at1.Error = "Use a value at or below the FOV 45 sensitivity.";
 
         var duplicates = ShortcutsFields.Where(field => field.Normalized is not null)
             .GroupBy(field => field.Normalized).Where(group => group.Count() > 1);

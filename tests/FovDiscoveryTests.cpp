@@ -308,33 +308,34 @@ namespace
         Check(!g_menuEditing && g_zoomConfig.transitionDurationMs == 120, "whole animation duration saved");
         std::wstring saved;
         Check(ReadToolkitConfigValue(L"Shortcuts", L"Zoom", saved, config.Path()) && saved == L"C", "binding persists");
-        Check(ReadToolkitConfigValue(L"Zoom", L"TransitionDurationMs", saved, config.Path()) && saved == L"120",
-            "duration persists");
-        SaveMenuNumber(MenuZoomOutDuration, 612);
-        SaveMenuNumber(MenuSensitivity100, 72.5);
-        Check(g_zoomConfig.sensitivityAtFov100 == 72.5f,
-            "the menu applies wide sensitivity immediately");
-        SaveMenuNumber(MenuSensitivity45, 30);
-        SaveMenuNumber(MenuSensitivity1, 2.5);
-        SaveMenuNumber(MenuSensitivity1, 31);
-        Check(ReadToolkitConfigValue(L"Zoom", L"ZoomOutDurationAtFov1Ms", saved, config.Path()) && saved == L"612" &&
-            ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov45", saved, config.Path()) && saved == L"30" &&
-            ReadToolkitConfigValue(L"Zoom", L"SensitivityAtFov1", saved, config.Path()) && saved == L"2.5",
-            "menu persists both endpoints and rejects an inverted sensitivity range");
-
+        Check(ReadToolkitConfigValue(L"Zoom", L"ZoomInDurationMs", saved, config.Path()) && saved == L"120" &&
+            g_menuFeedback.empty(), "duration persists without a save notification");
+        Check(!SaveMenuNumber(MenuZoomOutDuration, 612) && SaveMenuNumber(MenuZoomOutDuration, 125) &&
+            g_menuFeedback.empty(), "reject excess milliseconds and clear errors on success");
+        SaveMenuNumber(MenuSensitivity100, 22.5);
+        Check(g_zoomConfig.sensitivityAtFov100 == 22.5f, "the menu applies wide sensitivity immediately");
+        SaveMenuNumber(MenuSensitivity30, -30);
+        g_menuEditing = true;
+        g_menuEditValue.clear();
+        for (const int key : {VK_OEM_MINUS, int('2'), VK_DECIMAL, int('5'), VK_RETURN})
+            EditMenuValue(MenuSensitivity1, key);
+        Check(ReadToolkitConfigValue(L"Zoom", L"ZoomOutDurationMs", saved, config.Path()) && saved == L"125" &&
+            ReadToolkitConfigValue(L"Zoom", L"SensitivityOffsetAtFov30", saved, config.Path()) && saved == L"-30" &&
+            ReadToolkitConfigValue(L"Zoom", L"SensitivityOffsetAtFov1", saved, config.Path()) && saved == L"-2.5" &&
+            !g_menuEditing && g_menuFeedback.empty(), "signed keyboard entry persists independently");
         config.Set(L"Zoom", L"SensitivityAtFov25", L"4");
         config.Set(L"Zoom", L"SensitivityAtFov45", L"12.345678");
-        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov100 == 72.5f,
-            "the wide sensitivity survives a configuration reload");
-        for (const auto row : {MenuSensitivity1, MenuSensitivity45})
+        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov100 == 22.5f &&
+            g_zoomConfig.sensitivityAtFov30 == -30.f, "signed midpoint supersedes both legacy percentages");
+        for (const auto row : {MenuSensitivity1, MenuSensitivity30})
         {
             g_menuEditing = true;
             g_menuEditValue = L"12.345678";
             EditMenuValue(row, VK_RETURN);
             Check(!g_menuEditing && LoadZoomConfigFromPath(config.Path()) &&
-                g_zoomConfig.sensitivityAtFov45 == 12.345678f && g_zoomConfig.sensitivityAtFov1 == 12.345678f &&
+                (row == MenuSensitivity1 ? g_zoomConfig.sensitivityAtFov1 : g_zoomConfig.sensitivityAtFov30) == 12.345678f &&
                 g_zoomConfig.zoomKey == 'C' && g_zoomConfig.transitionDurationMs == 120 &&
-                g_zoomConfig.zoomOutDurationAtFov1Ms == 612, "equal fractional endpoints survive a menu save and reload");
+                g_zoomConfig.zoomOutDurationMs == 125, "fractional endpoints survive a menu save and reload");
         }
         ApplyLiveZoomConfig(previousConfig);
         g_toolkitConfigPath = previousPath;
@@ -548,11 +549,59 @@ namespace
         TemporaryToolkitConfig config;
         Check(LoadZoomConfigFromPath(config.Path()), "load defaults without a config");
         Check(g_zoomConfig.firstPersonFov == 25.0f && g_zoomConfig.thirdPersonFov == 29.0f &&
-            g_zoomConfig.transitionDurationMs == 75 && g_zoomConfig.sensitivityAtFov45 == 25.0f &&
-            g_zoomConfig.sensitivityAtFov1 == 6.f && g_zoomConfig.sensitivityAtFov100 == 80.f && g_zoomConfig.zoomOutDurationAtFov1Ms == 500 && g_zoomConfig.zoomKey == 'T', "requested Zoom defaults");
+            g_zoomConfig.transitionDurationMs == 75 && g_zoomConfig.sensitivityAtFov30 == -20.0f &&
+            g_zoomConfig.sensitivityAtFov1 == -45.f && g_zoomConfig.sensitivityAtFov100 == 30.f && g_zoomConfig.zoomOutDurationMs == 500 && g_zoomConfig.zoomKey == 'T', "requested Zoom defaults");
         Check(!g_zoomConfig.allowUnsupportedGameVersion, "unsupported game version is refused by default");
         Check(!g_zoomConfig.cameraSmoothingEnabled && g_zoomConfig.cameraSmoothingStrength == 5,
             "existing configurations keep camera rotation smoothing disabled");
+        for (const auto key : {L"SensitivityAtFov25", L"SensitivityAtFov45"})
+        {
+            TemporaryToolkitConfig legacy;
+            legacy.Set(L"Zoom", key, L"3");
+            FovZoomState zoom;
+            zoom.displayedValue = 1;
+            Check(LoadZoomConfigFromPath(legacy.Path()) && SettingForRow(MenuSensitivity30).value == -47 &&
+                SettingForRow(MenuSensitivity1).value == -47 && ZoomCameraScale(zoom, g_zoomConfig) == .03f,
+                "legacy midpoint also supplies the missing deep sensitivity in the menu and camera");
+            legacy.Set(L"Zoom", L"SensitivityOffsetAtFov30", L"-50");
+            Check(LoadZoomConfigFromPath(legacy.Path()) && SettingForRow(MenuSensitivity30).value == -50 &&
+                SettingForRow(MenuSensitivity1).value == -47, "editing the midpoint leaves the imported deep value intact");
+            legacy.Set(L"Zoom", L"SensitivityOffsetAtFov1", L"50");
+            Check(LoadZoomConfigFromPath(legacy.Path()) && ZoomCameraScale(zoom, g_zoomConfig) == 1,
+                "explicit signed deep sensitivity remains independent");
+        }
+        for (const auto key : {L"ZoomInDurationMs", L"ZoomOutDurationMs",
+            L"TransitionDurationMs", L"ZoomOutDurationAtFov1Ms"})
+        {
+            TemporaryToolkitConfig durations;
+            durations.Set(L"Zoom", key, L"125");
+            Check(LoadZoomConfigFromPath(durations.Path()), "load a valid duration before a bad edit");
+            const auto previous = g_zoomConfig;
+            durations.Set(L"Zoom", key, L"-4294967295");
+            Check(!LoadZoomConfigFromPath(durations.Path()) &&
+                g_zoomConfig.transitionDurationMs == previous.transitionDurationMs &&
+                g_zoomConfig.zoomOutDurationMs == previous.zoomOutDurationMs,
+                "a negative duration cannot wrap to one millisecond or replace the last valid settings");
+        }
+        {
+            TemporaryToolkitConfig mixed;
+            mixed.Set(L"Zoom", L"SensitivityAtFov100", L"71");
+            mixed.Set(L"Zoom", L"SensitivityAtFov45", L"14");
+            mixed.Set(L"Zoom", L"SensitivityOffsetAtFov1", L"50");
+            mixed.Set(L"Zoom", L"ZoomInDurationMs", L"0");
+            ZoomConfig parsed;
+            Check(ReadZoomConfig(mixed.Path(), parsed) && parsed.sensitivityAtFov100 == 21 &&
+                parsed.sensitivityAtFov30 == -36 && parsed.sensitivityAtFov1 == 50 &&
+                parsed.transitionDurationMs == 0, "partially migrated settings retain the units of each key");
+            for (const auto invalid : {L"-1", L"501", L"2.5"})
+            {
+                mixed.Set(L"Zoom", L"ZoomOutDurationMs", invalid);
+                Check(!ReadZoomConfig(mixed.Path(), parsed), "reject invalid animation milliseconds");
+            }
+            mixed.Set(L"Zoom", L"ZoomOutDurationMs", L"500");
+            mixed.Set(L"Zoom", L"SensitivityOffsetAtFov30", L"-50.1");
+            Check(!ReadZoomConfig(mixed.Path(), parsed), "invalid signed midpoint cannot use a valid legacy fallback");
+        }
         {
             TemporaryToolkitConfig utf8Config;
             std::ofstream file(utf8Config.Path(), std::ios::binary);
@@ -561,7 +610,7 @@ namespace
             file.close();
             Check(file.good() && LoadZoomConfigFromPath(utf8Config.Path()) &&
                 g_zoomConfig.firstPersonFov == 15.5f && g_zoomConfig.thirdPersonFov == 28.5f &&
-                g_zoomConfig.sensitivityAtFov45 == 12.0f && g_zoomConfig.sensitivityAtFov1 == 2.0f &&
+                g_zoomConfig.sensitivityAtFov30 == -38.0f && g_zoomConfig.sensitivityAtFov1 == -48.0f &&
                 g_zoomConfig.zoomKey == 'C', "load Zoom settings when the first section follows a UTF-8 BOM");
         }
         config.Set(L"Zoom", L"CameraSmoothingEnabled", L" TrUe ");
@@ -611,10 +660,10 @@ namespace
         }
         config.Set(L"Zoom", L"ZoomOutDurationAtFov1Ms", L"830");
         config.Set(L"Zoom", L"SensitivityAtFov25", L"27.5");
-        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov1 == 6.f &&
-            g_zoomConfig.sensitivityAtFov100 == 80.f,
+        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov1 == -45.f &&
+            g_zoomConfig.sensitivityAtFov100 == 30.f,
             "existing INI files use the default deep turn percentage");
-        for (const auto invalid : {L"-0.1", L"101", L"28", L"nan", L"inf", L"1.5x"})
+        for (const auto invalid : {L"-0.1", L"101", L"nan", L"inf", L"1.5x"})
         {
             config.Set(L"Zoom", L"SensitivityAtFov1", invalid);
             Check(!LoadZoomConfigFromPath(config.Path()), "invalid deep sensitivity rejected");
@@ -633,8 +682,8 @@ namespace
         config.Set(L"Shortcuts", L"SafeDetach", L"F5");
         Check(LoadZoomConfigFromPath(config.Path()), "load [Zoom] and [Shortcuts]");
         Check(g_zoomConfig.firstPersonFov == 33.5f && g_zoomConfig.thirdPersonFov == 33.5f &&
-            g_zoomConfig.transitionDurationMs == 275 && g_zoomConfig.zoomOutDurationAtFov1Ms == 830 &&
-            g_zoomConfig.sensitivityAtFov45 == 27.5f && g_zoomConfig.sensitivityAtFov1 == 1.75f, "Zoom settings parsed");
+            g_zoomConfig.transitionDurationMs == 275 && g_zoomConfig.zoomOutDurationMs == 500 &&
+            g_zoomConfig.sensitivityAtFov30 == -22.5f && g_zoomConfig.sensitivityAtFov1 == -48.25f, "Zoom settings parsed");
         config.Set(L"Zoom", L"FirstPersonFov", L"15.5");
         Check(LoadZoomConfigFromPath(config.Path()) &&
             g_zoomConfig.firstPersonFov == 15.5f && g_zoomConfig.thirdPersonFov == 33.5f,
@@ -680,7 +729,7 @@ namespace
             ini.close();
             Check(ini.good(), "write duplicate deep sensitivity entries");
         }
-        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov1 == 1.5f,
+        Check(LoadZoomConfigFromPath(config.Path()) && g_zoomConfig.sensitivityAtFov1 == -48.5f,
             "the first deep sensitivity entry takes precedence");
     }
 
@@ -800,15 +849,34 @@ namespace
             "interruption realigns the smoothing slider");
         g_menuNavigation.Move(0, -1);
         Check(g_menuNavigation.Selected() == MenuSmoothing, "keyboard can select both parts of the shared row");
-        Check(SettingForRow(MenuSensitivity45).SliderValue(0) == g_zoomConfig.sensitivityAtFov1 &&
-            SettingForRow(MenuSensitivity1).SliderValue(1) == g_zoomConfig.sensitivityAtFov45,
-            "sensitivity sliders cannot cross");
-        g_zoomConfig.sensitivityAtFov1 = g_zoomConfig.sensitivityAtFov45 = 0;
-        const auto locked = RowParts(bottom.Find(MenuSensitivity1)->rect, MenuSensitivity1).track;
-        UseMenuMouseEvent({MenuMouseEvent::Left, int(locked.GetRight()), int(locked.Y)});
-        Check(g_menuDrag && MenuView().progress[MenuSensitivity1] == 0 && g_zoomConfig.sensitivityAtFov1 == 0,
-            "a collapsed sensitivity range stays fixed during drag");
-        FinishSliderDrag();
+        for (auto control : {MenuSensitivity100, MenuSensitivity30, MenuSensitivity1})
+        {
+            const auto slider = SettingForRow(control);
+            Check(slider.SliderValue(0) == -50 && slider.SliderValue(.5f) == 0 && slider.SliderValue(1) == 50,
+                "every sensitivity slider covers the full signed range");
+            Check(SaveMenuNumber(control, -12.345678) && MenuView().values[control] == L"-12.345678" &&
+                std::abs(MenuView().progress[control] - .37654322f) < .000001f,
+                "fractional signed keyboard values retain their precision and track position");
+        }
+        SetMenuScroll(0);
+        for (auto control : {MenuTransition, MenuZoomOutDuration})
+        {
+            const auto slider = SettingForRow(control);
+            Check(slider.SliderValue(0) == 0 && slider.SliderValue(.25f) == 125 && slider.SliderValue(1) == 500,
+                "animation duration maps linearly to milliseconds");
+            const auto toggle = RowParts(zoom.Find(control)->rect, control).toggle;
+            UseMenuMouseEvent({MenuMouseEvent::Left, int(toggle.X + 3), int(toggle.Y + 3)});
+            Check(g_menuNavigation.Selected() == RowSwitch(control) && !g_menuDrag && !g_menuEditing &&
+                ReadZoomConfig(config.Path(), saved) && !saved.zoomInEnabled &&
+                saved.zoomOutEnabled == (control == MenuTransition) && SettingForRow(control).value == slider.value,
+                "animation switches persist separately without losing configured durations");
+            g_menuNavigation.Move(0, 1);
+            Check(g_menuNavigation.Selected() == control, "keyboard reaches the slider after its switch");
+        }
+        g_menuNavigation.Show(Page::Home);
+        const auto gear = Layout(1280, 720, g_menuNavigation).Find(Settings)->rect;
+        UseMenuMouseEvent({MenuMouseEvent::Left, int(gear.X + gear.Width / 2), int(gear.Y + gear.Height / 2)});
+        Check(g_menuNavigation.page == Page::General, "clicking the gear opens General immediately");
         ApplyLiveZoomConfig(previousConfig);
         g_toolkitConfigPath = previousPath;
         g_menuNavigation.Show(Page::Home);
@@ -950,6 +1018,18 @@ namespace
         counter.Publish(gameWindow, true, true);
         waitFor([&] { return IsWindowVisible(counter.Window()); }, "verified source shows the FPS panel");
         const HWND firstPanel = counter.Window();
+        RECT anchor{};
+        Check(GetWindowRect(firstPanel, &anchor) &&
+            SetWindowPos(firstPanel, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE),
+            "simulate a demoted FPS panel");
+        waitFor([&] { return GetWindowLongPtrW(firstPanel, GWL_EXSTYLE) & WS_EX_TOPMOST; },
+            "a visible FPS panel returns to the topmost band");
+        Check(SetWindowPos(firstPanel, nullptr, anchor.left + 120, anchor.top, 0, 0,
+            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER), "simulate a displaced FPS panel");
+        waitFor([&] {
+            RECT actual{};
+            return GetWindowRect(firstPanel, &actual) && EqualRect(&actual, &anchor);
+        }, "an unchanged game rect and frame rate still recover the visible FPS panel");
         counter.Publish(gameWindow, false, true);
         waitFor([&] { return !IsWindowVisible(firstPanel); }, "suppression hides the visible FPS panel");
         Check(counter.Window() == firstPanel && IsWindow(firstPanel), "suppression keeps the overlay alive");
@@ -1144,7 +1224,7 @@ namespace
         Check(zoom.transitionDurationMs == 75 && InterpolateZoomFov(zoom, 0) == 70.0f &&
             InterpolateZoomFov(zoom, 75) == 25.0f, "regular Zoom takes the configured time");
 
-        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.47265625}, {0.5, 0.78125}, {0.75, 0.94921875}})
+        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.578125}, {0.5, 0.875}, {0.75, 0.984375}})
         {
             const double start = LogFovProjection(70.0f);
             const double target = LogFovProjection(25.0f);
@@ -1170,7 +1250,7 @@ namespace
             {
                 zoom.displayedValue = release ? fov : 70.f;
                 const float end = release ? 70.f : fov;
-                StartZoomTransition(zoom, end, 0, release ? ZoomTransition::Restore : ZoomTransition::ZoomIn);
+                StartZoomTransition(zoom, end, 0, release ? ZoomTransition::Restore : ZoomTransition::Preset);
                 double last = zoom.transitionStartProjection;
                 double speed = 10;
                 for (int step = 1; step <= 20; ++step)
@@ -1188,27 +1268,20 @@ namespace
 
     void TestZoomMouseSensitivityInterpolation()
     {
-        for (int fov = 1; fov <= 25; ++fov)
-        {
-            const float scale = static_cast<float>(InterpolateZoomSetting(float(fov), 50, 2) / 100);
-            const auto turn = ScaleZoomTurn({8, -4}, scale);
-            Check(std::abs(turn.yaw - 8 * fov / 50.0) < 1e-6 &&
-                std::abs(turn.pitch + 4 * fov / 50.0) < 1e-6,
-                "both signed mouse axes follow the configured linear endpoints");
-        }
-        Check(InterpolateZoomSetting(29, 50, 0) == 50 && InterpolateZoomSetting(1, 50, 0) == 0,
-            "third person and zero sensitivity use the configured endpoints");
         FovZoomState zoom;
-        zoom.displayedValue = 100;
         ZoomConfig wide;
-        for (const auto& [fov, scale] : {std::pair{.5f, .06f}, {1.f, .06f}, {23.f, .155f}, {45.f, .25f},
-            {72.5f, .525f}, {100.f, .8f}})
+        for (const auto& [fov, scale] : {std::pair{.5f, .05f}, {1.f, .05f}, {15.5f, .175f}, {30.f, .3f},
+            {65.f, .55f}, {100.f, .8f}})
         {
             zoom.displayedValue = fov;
-            Check(ZoomCameraScale(zoom, wide) == scale, "default camera sensitivity endpoints and midpoints");
+            const auto turn = ScaleZoomTurn({8, -4}, ZoomCameraScale(zoom, wide));
+            Check(turn.yaw == 8 * scale && turn.pitch == -4 * scale, "both axes follow the signed sensitivity curve");
         }
-        wide.sensitivityAtFov45 = 40;
-        zoom.displayedValue = 72.5f;
+        wide.sensitivityAtFov30 = -50;
+        zoom.displayedValue = 30;
+        Check(ZoomCameraScale(zoom, wide) == 0, "the minimum midpoint stops rotation at exactly 30 FOV");
+        wide.sensitivityAtFov30 = -10;
+        zoom.displayedValue = 65;
         Check(ZoomCameraScale(zoom, wide) == .6f, "the customized midpoint is applied to the wide range");
         zoom.displayedValue = 140;
         Check(ZoomCameraScale(zoom, wide) == .8f, "FOV above 100 holds the wide endpoint");
@@ -1304,13 +1377,17 @@ namespace
         g_menuOpen.store(false);
         menupresent::drawing.store(false);
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
-        Check(g_menuScroll == 0 && g_menuScrollTarget == WHEEL_DELTA / 2, "partial notch targets half a row");
-        Check(AdvanceMenuScroll(g_menuScrollStartedAt + 50) && g_menuScroll > 0 &&
-            g_menuScroll < WHEEL_DELTA / 2, "scroll advances through an intermediate position");
+        const auto startedAt = g_menuScrollPaintedAt;
+        Check(g_menuScroll == 0 && g_menuScrollTarget == 39, "partial notch targets a fractional row");
+        Check(AdvanceMenuScroll(startedAt + 12) && g_menuScroll > 0 && g_menuScroll < 39,
+            "scroll starts gradually");
+        const auto initial = g_menuScroll;
+        Check(AdvanceMenuScroll(startedAt + 24) && g_menuScroll - initial > initial, "scroll accelerates");
         UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
-        Check(g_menuScrollTarget == WHEEL_DELTA, "two half notches target one row");
-        Check(AdvanceMenuScroll(g_menuScrollStartedAt + 200) && g_menuScroll == WHEEL_DELTA,
-            "scroll settles at its target");
+        Check(g_menuScrollTarget == 78 && g_menuScrollVelocity > 0, "new input keeps the current velocity");
+        Check(AdvanceMenuScroll(startedAt + 180) && g_menuScroll > 75 && g_menuScroll < 78,
+            "scroll decelerates near the intended stop");
+        Check(AdvanceMenuScroll(startedAt + 400) && g_menuScroll == 78, "scroll settles between rows");
         SetMenuScroll(1.5f * WHEEL_DELTA);
         const Layout moving(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
         const auto clipped = moving.items[1].rect;
@@ -1327,7 +1404,7 @@ namespace
             editing.items[1].control == MenuFirstFov && editing.viewport.Contains(editing.items[1].rect),
             "clicking a partial row fully reveals its numeric editor");
         UseMenuMouseEvent({MenuMouseEvent::Wheel, rowX, rowY, -WHEEL_DELTA});
-        Check(g_menuScroll == g_menuScrollTarget && !AdvanceMenuScroll(g_menuScrollStartedAt + 200),
+        Check(g_menuScroll == g_menuScrollTarget && !AdvanceMenuScroll(g_menuScrollPaintedAt + 400),
             "the editor cancels the old animation and stays visible while handling keys");
         g_menuEditing = false;
         g_menuNavigation.Show(Page::Home);
@@ -1670,7 +1747,7 @@ namespace
                         return (LogFovProjection(InterpolateZoomFov(burst, t * burst.transitionDurationMs)) -
                             burst.transitionStartProjection) / (burst.transitionTargetProjection - burst.transitionStartProjection);
                     };
-                    Check(std::abs(projection(.25) - .19140625) < .00001 && std::abs(projection(.75) - .80859375) < .00001,
+                    Check(std::abs(projection(.25) - .26171875) < .00001 && std::abs(projection(.75) - .94921875) < .00001,
                         "both wheel directions accelerate and decelerate");
                 }
                 else
@@ -1755,6 +1832,218 @@ namespace
         ClearZoomWheelInput();
     }
 
+    void TestZoomWheelLimits()
+    {
+        Fixture fixture;
+        const auto previous = g_zoomConfig;
+        g_zoomConfig = {};
+        g_zoom = {};
+        g_zoom.target = fixture.target;
+        g_zoom.active = true;
+        g_zoomRestorePending = false;
+        for (const SHORT direction : {SHORT{-1}, SHORT{1}})
+        {
+            ClearZoomWheelInput();
+            const auto stop = direction > 0 ? kZoomMinimumFov : kZoomMaximumFov;
+            // The input thread can complete a reversal after the worker's drain
+            // but before the worker gets to a delayed animation sample.
+            for (const bool turnBack : {false, true})
+            {
+                fixture.Value(60);
+                g_zoom.displayedValue = 60;
+                Check(ScheduleZoomWheelTransition(g_zoom, direction * 100, 0), "schedule a delayed approach");
+                PublishWheelLimit(g_zoom);
+                Check(!TakeZoomWheelInput().steps, "drain the queue before the endpoint write");
+                QueueZoomWheel(-direction * 60);
+                QueueZoomWheel(-direction * 60);
+                if (turnBack) QueueZoomWheel(direction * WHEEL_DELTA);
+                AdvanceZoomTransition(g_zoom.transitionDurationMs);
+                Check(fixture.Value() == 60 && g_zoom.displayedValue == 60,
+                    "a completed reversal prevents the stale endpoint write");
+                FovZoomState expected;
+                expected.displayedValue = 60;
+                Check(ScheduleZoomWheelTransition(expected, turnBack ? direction : -direction, 0) &&
+                    TakeZoomWheelInput().Schedule(g_zoom) && g_zoom.transitionTargetValue == expected.transitionTargetValue,
+                    "the last notch starts from the written FOV after a delayed drain");
+                PublishWheelLimit(g_zoom);
+                AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
+                Check(fixture.Value() == expected.transitionTargetValue, "the fresh target reaches the option");
+            }
+            // The final sample can round to the exact float bound before the timer expires.
+            g_zoom.displayedValue = direction > 0 ? .505f : 139.f;
+            fixture.Value(g_zoom.displayedValue);
+            Check(ScheduleZoomWheelTransition(g_zoom, direction, 0), "schedule a notch close to the limit");
+            PublishWheelLimit(g_zoom);
+            AdvanceZoomTransition(g_zoom.transitionDurationMs * .99);
+            Check(fixture.Value() == stop && g_zoom.displayedValue == stop, "the option reaches the exact bound early");
+            QueueZoomWheel(-direction * WHEEL_DELTA);
+            QueueZoomWheel(direction * WHEEL_DELTA);
+            Check(TakeZoomWheelInput().Schedule(g_zoom), "excess input at the rounded limit cannot erase a reverse notch");
+            PublishWheelLimit(g_zoom);
+            AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
+            Check((fixture.Value() - stop) * direction > 0 && g_zoom.displayedValue == fixture.Value(),
+                "the first reverse notch moves the option away from the rounded limit");
+            ClearZoomWheelInput();
+            for (const bool queuedDuringValidation : {false, true})
+            {
+                fixture.Value(60);
+                g_zoom.displayedValue = 60;
+                Check(ScheduleZoomWheelTransition(g_zoom, direction * 100, 0), "target the wheel limit");
+                AdvanceZoomTransition(g_zoom.transitionDurationMs / 10);
+                const float interior = fixture.Value();
+                Check(interior == g_zoom.displayedValue && interior != stop && g_zoom.transitionTargetValue == stop,
+                    "the option is still moving toward a saturated target");
+                if (!queuedDuringValidation) PublishWheelLimit(g_zoom);
+                QueueZoomWheel(-direction * WHEEL_DELTA);
+                QueueZoomWheel(direction * WHEEL_DELTA);
+                if (queuedDuringValidation) PublishWheelLimit(g_zoom);
+                FovZoomState expected;
+                expected.displayedValue = interior;
+                Check(ScheduleZoomWheelTransition(expected, direction, 0) && TakeZoomWheelInput().Schedule(g_zoom) &&
+                    g_zoom.transitionTargetValue == expected.transitionTargetValue && g_zoom.initialSlope == 0,
+                    "the last complete reversal during approach starts a fresh notch from the written FOV");
+                AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
+                Check(fixture.Value() == expected.transitionTargetValue && fixture.Value() == g_zoom.displayedValue,
+                    "the option follows the final notch without carrying the earlier burst");
+                ClearZoomWheelInput();
+            }
+            fixture.Value(60);
+            g_zoom.displayedValue = 60;
+            Check(ScheduleZoomWheelTransition(g_zoom, direction * 100, 0), "schedule a saturated wheel burst");
+            QueueZoomWheel(direction * (WHEEL_DELTA + 60));
+            PublishWheelLimit(g_zoom);
+            Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
+                "reaching the target bound clears excess whole and partial travel");
+            QueueZoomWheel(-direction * 60);
+            AdvanceZoomTransition(g_zoom.transitionDurationMs);
+            Check(fixture.Value() == stop && g_zoom.displayedValue == stop && g_zoom.transitionTargetValue == stop,
+                "synthetic Minecraft option, displayed value and target agree at the limit");
+            for (int repeat = 0; repeat < 20; ++repeat) QueueZoomWheel(direction * 150);
+            Check(!TakeZoomWheelInput().steps && g_zoomWheelRemainder == -direction * 60,
+                "arrival and excess scrolling preserve an unfinished notch away from the limit");
+            QueueZoomWheel(direction * WHEEL_DELTA);
+            QueueZoomWheel(-direction * 60);
+            Check(TakeZoomWheelInput().Schedule(g_zoom), "a reverse notch survives interleaved excess scroll");
+            PublishWheelLimit(g_zoom);
+            QueueZoomWheel(direction * 150);
+            Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
+                "a scheduled departure keeps whole and fractional input into the actual stop inert");
+            AdvanceZoomTransition(g_zoom.transitionStartedAt + 1);
+            Check((fixture.Value() - stop) * direction > 0 && g_zoom.displayedValue == fixture.Value(),
+                "the first millisecond of the opposite notch moves the actual option away from the limit");
+            QueueZoomWheel(direction * WHEEL_DELTA);
+            Check(TakeZoomWheelInput().steps == direction, "the first interior write permits a return notch");
+            AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
+        }
+        g_zoomConfig = previous;
+        g_zoom = {};
+        ClearZoomWheelInput();
+    }
+
+    void TestAnimationSwitches()
+    {
+        const auto previous = g_zoomConfig;
+        for (const bool in : {false, true})
+        for (const bool out : {false, true})
+        for (const int duration : {0, 125})
+        {
+            g_zoomConfig.zoomInEnabled = in;
+            g_zoomConfig.zoomOutEnabled = out;
+            g_zoomConfig.transitionDurationMs = duration;
+            g_zoomConfig.zoomOutDurationMs = 2 * duration;
+            for (const auto mode : {ZoomTransition::Preset, ZoomTransition::Wheel, ZoomTransition::Restore})
+            for (const auto target : {15.f, 30.f, 100.f})
+            {
+                FovZoomState state;
+                state.displayedValue = 30;
+                const int expected = target > 30 && out ? duration * 2 : target < 30 && in ? duration : 0;
+                StartZoomTransition(state, target, 0, mode);
+                Check(state.transitionDurationMs == expected && InterpolateZoomFov(state, expected) == target &&
+                    state.restoring == (mode == ZoomTransition::Restore) &&
+                    (expected == 0 || InterpolateZoomFov(state, 0) == 30),
+                    "each direction honors its own switch and exact duration, including zero");
+            }
+        }
+        g_zoomConfig = previous;
+    }
+
+    void TestWideZoomPreset()
+    {
+        Fixture fixture;
+        const auto previous = g_zoomConfig;
+        const auto previousBase = nametag::imageBase;
+        nametag::imageBase = g_gameModuleBase;
+        fixture.Pointer(nametag::kPerspectiveOffset, fixture.target.options + 2048);
+        fixture.Pointer(2048, g_gameModuleBase + nametag::kEnumVtableRva);
+        fixture.Pointer(2056, fixture.target.options + 3072);
+        const int firstPerson[] = {2, 0, 0, 0};
+        std::memcpy(fixture.memory + 2064, firstPerson, sizeof(firstPerson));
+        fixture.String(3072 + fov::kKeyOffset, "game_thirdperson");
+        g_zoom = {};
+        g_zoom.active = true;
+        g_zoom.target = fixture.target;
+        g_zoom.originalValue = g_zoom.displayedValue = fixture.Value();
+        g_zoomRestorePending = false;
+        g_zoomConfig.firstPersonFov = 100;
+        g_zoomConfig.zoomInEnabled = g_zoomConfig.zoomOutEnabled = true;
+        g_zoomConfig.transitionDurationMs = 125;
+        g_zoomConfig.zoomOutDurationMs = 400;
+
+        StartZoomTransition(g_zoom, 100, 0);
+        Check(g_zoom.transitionDurationMs == 400, "activating a wider preset uses Out");
+        AdvanceZoomTransition(400);
+        BeginZoomRestoreTransition(400);
+        Check(g_zoom.restoring && g_zoom.transitionDurationMs == 125, "narrowing on release uses In");
+        AdvanceZoomTransition(450);
+        Check(fixture.Value() > 70 && fixture.Value() < 100, "restoration is narrowing the view");
+        StartZoomTransition(g_zoom, 100, 450);
+        Check(!g_zoom.restoring && g_zoom.transitionStartValue == fixture.Value() &&
+            g_zoom.transitionDurationMs == 400, "reactivation widens from the last written FOV using Out");
+        auto next = g_zoomConfig;
+        next.firstPersonFov = 120;
+        next.zoomOutEnabled = false;
+        ApplyLiveZoomConfig(next);
+        Check(g_zoom.transitionTargetValue == 120 && g_zoom.transitionDurationMs == 0,
+            "a wider live preset honors the disabled Out switch");
+        next.firstPersonFov = 50;
+        ApplyLiveZoomConfig(next);
+        Check(g_zoom.transitionTargetValue == 50 && g_zoom.transitionDurationMs == 125,
+            "a narrower live preset uses In independently of Out");
+        next.zoomOutEnabled = true;
+        for (const SHORT direction : {SHORT{-1}, SHORT{1}})
+        {
+            const auto stop = direction > 0 ? kZoomMinimumFov : kZoomMaximumFov;
+            fixture.Value(stop);
+            g_zoom.displayedValue = stop;
+            next.firstPersonFov = direction > 0 ? 20.f : 90.f;
+            ApplyLiveZoomConfig(next);
+            QueueZoomWheel(direction * 150);
+            Check(g_zoom.transitionTargetValue == next.firstPersonFov && !TakeZoomWheelInput().steps &&
+                !g_zoomWheelRemainder, "live preset edits respect the displayed stop before the first write");
+            BeginZoomRestoreTransition(0);
+            ClearZoomWheelInput();
+            StartZoomPreset(next.firstPersonFov, 0);
+            QueueZoomWheel(direction * 150);
+            Check(!g_zoom.restoring && !TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
+                "restart during restoration keeps the displayed stop blocked");
+            fixture.Value(60);
+            AdvanceZoomTransition(1);
+            QueueZoomWheel(direction * 150);
+            Check(g_zoomRestorePending && g_zoom.displayedValue == stop && fixture.Value() == 60 &&
+                !TakeZoomWheelInput().steps && !g_zoomWheelRemainder, "a failed departure write keeps the stop blocked");
+            g_zoomRestorePending = false;
+            fixture.Value(stop);
+            AdvanceZoomTransition(1);
+            QueueZoomWheel(direction * WHEEL_DELTA);
+            Check(g_zoom.displayedValue != stop && TakeZoomWheelInput().steps == direction,
+                "the first successful preset write unblocks a return notch");
+        }
+        ClearZoomWheelInput();
+        g_zoom = {};
+        ApplyLiveZoomConfig(previous);
+        nametag::imageBase = previousBase;
+    }
+
     void TestDeepZoomTransitionTiming()
     {
         Fixture fixture;
@@ -1787,9 +2076,9 @@ namespace
         {
             FovZoomState sample;
             sample.displayedValue = fov;
-            const double expected = 125 + 375 * (25 - (std::min)(25.0f, fov)) / 24;
+            const double expected = static_cast<double>(g_zoomConfig.zoomOutDurationMs);
             Check(ScheduleZoomWheelTransition(sample, -1, 2000) && sample.transitionDurationMs == expected,
-                "outward wheel timing follows the displayed FOV");
+                "outward wheel timing follows the configured Out duration");
             StartZoomTransition(sample, 70, 2000, ZoomTransition::Restore);
             Check(sample.transitionDurationMs == expected && InterpolateZoomFov(sample, 1) > fov,
                 "release uses the same timing and starts moving on the first update");
@@ -1798,9 +2087,9 @@ namespace
         reversing.displayedValue = 13;
         StartZoomTransition(reversing, 1, 1900);
         Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue > 13 &&
-            reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 312.5 && !reversing.restoring,
+            reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 500 && !reversing.restoring,
             "an outward reversal immediately moves from the displayed FOV");
-        StartZoomTransition(reversing, 25, 2000, ZoomTransition::WheelOut);
+        StartZoomTransition(reversing, 25, 2000, ZoomTransition::Wheel);
         Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue < 13 &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 125 && !reversing.restoring,
             "an inward reversal immediately moves from the displayed FOV");
@@ -1808,7 +2097,7 @@ namespace
         const double restoreStartedAt = g_zoom.transitionStartedAt;
         const double restoreDuration = g_zoom.transitionDurationMs;
         Check(g_zoom.transitionStartValue == kZoomMinimumFov && restoreDuration == 500,
-            "releasing at maximum Zoom uses the configured FOV 1 duration");
+            "releasing at maximum Zoom uses the configured Out duration");
         AdvanceZoomTransition(restoreStartedAt + 1.0);
         const float firstRestoreStep = fixture.Value();
         AdvanceZoomTransition(restoreStartedAt + restoreDuration / 2.0);
@@ -1856,7 +2145,7 @@ namespace
             "sub-millisecond samples advance instead of sharing a coarse clock tick");
         AdvanceZoomTransition(1090.0);
         Check(std::abs(LogFovProjection(fixture.Value()) -
-            (0.21875 * LogFovProjection(70.0f) + 0.78125 * LogFovProjection(15.0f))) < 0.000001,
+            (0.125 * LogFovProjection(70.0f) + 0.875 * LogFovProjection(15.0f))) < 0.000001,
             "delayed worker updates preserve elapsed-time easing");
         AdvanceZoomTransition(1180.0);
         Check(fixture.Value() == 15.0f && !g_zoom.transitionActive,
@@ -1911,7 +2200,7 @@ namespace
         Check(fixture.Value() == expectedTapFov && g_zoom.restoring &&
             g_zoom.transitionStartValue == expectedTapFov,
             "the queued tap applies its portion of Zoom easing and immediately starts restoration");
-        AdvanceZoomTransition(g_zoom.transitionStartedAt + 80.0);
+        AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
         Check(fixture.Value() == 70.0f && !g_zoom.active, "the queued tap returns to the original FOV");
         g_zoomConfig.transitionDurationMs = previousDuration;
     }
@@ -1969,6 +2258,9 @@ int main()
         TestZoomWheelTransitionRetargeting();
         TestZoomWheelBursts();
         TestZoomWheelPartialReversals();
+        TestZoomWheelLimits();
+        TestAnimationSwitches();
+        TestWideZoomPreset();
         TestDeepZoomTransitionTiming();
         {
             // Exercise the game's message path without installing any desktop

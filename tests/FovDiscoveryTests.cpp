@@ -817,6 +817,101 @@ namespace
         menupresent::lastFrame.store(0);
     }
 
+    MenuInput FixtureInput(float offset, float opacity, const View* outgoing = nullptr)
+    {
+        const auto width = g_menuSize.cx, height = g_menuSize.cy;
+        return {std::make_shared<MenuGeometry>(g_menuSession, width, height, MenuView(),
+            Layout(width, height, g_menuNavigation, g_menuScroll, offset), g_homeMotion,
+            offset, !g_menuEditing, outgoing), opacity};
+    }
+
+    MenuInput FixtureInput()
+    {
+        return FixtureInput(g_displayedPage ? g_displayedPage->offset : 0, menuOpacity.load());
+    }
+
+    // Isolated control tests supply the exact layout used for their synthetic press.
+    void UseFixtureMouse(MenuMouseEvent event)
+    {
+        event.input = FixtureInput();
+        UseMenuMouseEvent(event);
+    }
+
+    void TestPresentedMenuInput()
+    {
+        using namespace menupresent;
+        TemporaryToolkitConfig config;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        const int previousBlur = g_menuBlur;
+        for (const int width : {640, 1280, 1920})
+        for (const float opacity : {.35f, 1.f})
+        {
+            ClearMenuFrame();
+            g_menuOpen.store(true);
+            drawing.store(true);
+            const int height = width * 9 / 16;
+            g_menuSize = {width, height};
+            g_menuNavigation.Show(Page::General);
+            g_menuBlur = 3;
+            config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"3");
+            SetMenuScroll(0);
+            View home;
+            const auto visible = FixtureInput(.25f, opacity, &home);
+            const auto next = FixtureInput(.15f, 1, &home);
+            Check(!presentedMenu.Complete(visible, ++menuSerial, S_OK, E_FAIL, true) &&
+                !presentedMenu.Complete(visible, ++menuSerial, S_OK, S_OK, false) &&
+                !presentedMenu.Complete(visible, ++menuSerial, E_FAIL, S_OK, true) &&
+                !presentedMenu.Read().geometry, "only a successful foreground presentation enables hit testing");
+            const auto stale = ++menuSerial;
+            Check(presentedMenu.Complete(visible, ++menuSerial, S_OK, S_OK, true),
+                "the presented frame publishes clickable geometry");
+            g_displayedPage = MenuPage{MenuView(), 0, .15f};
+            g_pageSlide = {.15f, 0, ZoomTimeMs(), 22.5};
+            menuOpacity.store(1);
+            const auto& layout = visible.geometry->layout;
+            const auto track = RowParts(layout.Find(BlurStrength)->rect, BlurStrength).track;
+            const auto screen = [opacity](float coordinate, int extent)
+            {
+                return int(std::lround(extent * .5f + (coordinate - extent * .5f) * MenuScale(opacity)));
+            };
+            const int x = screen(track.X + track.Width * 3 / 8, width);
+            const int y = screen(track.Y + track.Height / 2, height);
+            const auto avatar = layout.Find(Avatar)->rect;
+            const int ax = screen(avatar.X + avatar.Width / 2, width);
+            const int ay = screen(avatar.Y + avatar.Height / 2, height);
+            const auto press = presentedMenu.Read();
+            Check(press.Hit(ax, ay, width, height) == 0 && next.Hit(ax, ay, width, height) < 0 &&
+                press.Hit(ax, ay, width + 1, height) < 0 && press.Hit(x, y, width, height) == 3,
+                "cursor follows the visible avatar and slider even after the worker prepares a new offset");
+            const auto revision = g_settingsRevision.load();
+            QueueMenuMouse({MenuMouseEvent::Left, x, y, 0, press});
+            Check(presentedMenu.Complete(next, ++menuSerial, S_OK, S_OK, true) &&
+                !presentedMenu.Complete(visible, stale, S_OK, S_OK, true) &&
+                presentedMenu.Read().geometry == next.geometry, "a late callback cannot rewind cursor geometry");
+            DrainMenuMouse();
+            Check(g_menuDrag && g_menuBlur == 3 && LoadMenuBlur(config.Path()) == 3 &&
+                g_settingsRevision.load() == revision && g_pageSlide.from == .25f &&
+                g_menuVisibility.from == opacity && g_outgoingPage && !g_menuMouseEvents[0].input.geometry,
+                "a queued thumb grab freezes its presented offset and scale without writing a value");
+            const int step = int(std::lround(track.Width * MenuScale(opacity) / 8));
+            QueueMenuMouse({MenuMouseEvent::LeftUp, x + step, y, 0, presentedMenu.Read()});
+            DrainMenuMouse();
+            Check(!g_menuDrag && LoadMenuBlur(config.Path()) == 4 && g_pageSlide.to == 0,
+                "release uses displacement from the captured track and resumes the slide");
+            g_menuSession = presentedMenu.Reset();
+            Check(!presentedMenu.Complete(visible, ++menuSerial, S_OK, S_OK, true) &&
+                !presentedMenu.Read().geometry, "a closed session cannot republish its geometry");
+            UseMenuMouseEvent({MenuMouseEvent::Left, x, y, 0, press});
+            Check(!g_menuDrag && g_menuBlur == 4, "a queued press cannot cross a menu session boundary");
+            CloseMenu();
+        }
+        g_menuBlur = previousBlur;
+        g_toolkitConfigPath = previousPath;
+        g_menuNavigation.Show(Page::Home);
+        g_pageSlide = {};
+        menuOpacity.store(1);
+    }
+
     void TestMenuBlur()
     {
         MenuPixels menu{};
@@ -845,13 +940,13 @@ namespace
         g_menuNavigation.Show(Page::General);
         g_menuSize = {640, 360};
         const auto track = RowParts(Layout(640, 360, g_menuNavigation).items.back().rect, BlurStrength).track;
-        UseMenuMouseEvent({MenuMouseEvent::Left, int(track.X), int(track.Y)});
+        UseFixtureMouse({MenuMouseEvent::Left, int(track.X), int(track.Y)});
         Check(g_menuDrag && g_menuBlur == 0, "blur previews on pointer down");
-        UseMenuMouseEvent({MenuMouseEvent::LeftUp, int(track.GetRight()), int(track.Y)});
+        UseFixtureMouse({MenuMouseEvent::LeftUp, int(track.GetRight()), int(track.Y)});
         Check(!g_menuDrag && LoadMenuBlur(config.Path()) == kMaxBlur,
             "a drag completed between worker frames saves the release position");
         const int right = int(track.GetRight());
-        UseMenuMouseEvent({MenuMouseEvent::Left, right, int(track.Y)});
+        UseFixtureMouse({MenuMouseEvent::Left, right, int(track.Y)});
         const auto revision = g_settingsRevision.load();
         for (int dx : {1, 2, 3})
         {
@@ -863,11 +958,11 @@ namespace
                 "blur thumb and fill follow each pixel within the same discrete step without saving");
         }
         g_menuDirty = false;
-        UseMenuMouseEvent({MenuMouseEvent::LeftUp, right - 3, int(track.Y)});
+        UseFixtureMouse({MenuMouseEvent::LeftUp, right - 3, int(track.Y)});
         Check(g_menuDirty && !g_menuDrag && MenuView().progress[BlurStrength] == 1 &&
             LoadMenuBlur(config.Path()) == 8, "stationary release repaints the saved blur step");
         g_toolkitConfigPath.clear();
-        UseMenuMouseEvent({MenuMouseEvent::Left, int(track.X), int(track.Y)});
+        UseFixtureMouse({MenuMouseEvent::Left, int(track.X), int(track.Y)});
         Check(MenuView().progress[BlurStrength] == 1 && g_menuBlur == 8 &&
             g_menuFeedback == L"Could not save bedrock-toolkit.ini", "failed saves retain the accepted position");
         FinishSliderDrag();
@@ -877,7 +972,7 @@ namespace
             config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"3");
             g_menuOpen.store(true);
             menupresent::drawing.store(true);
-            UseMenuMouseEvent({MenuMouseEvent::Left, int(track.X), int(track.Y)});
+            UseFixtureMouse({MenuMouseEvent::Left, int(track.X), int(track.Y)});
             MoveSlider(int(track.X) + 3);
             Check(MenuView().progress[BlurStrength] > 0 && g_menuBlur == 0, "blur previews between steps");
             QueueMenuMouse({MenuMouseEvent::LeftUp, int(track.GetRight()), int(track.Y)});
@@ -901,7 +996,7 @@ namespace
         g_menuSize = {1280, 720};
         const auto click = [](const Gdiplus::RectF& rect, MenuMouseEvent::Kind kind)
         {
-            UseMenuMouseEvent({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2)});
+            UseFixtureMouse({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2)});
         };
         g_menuNavigation.Show(Page::Zoom);
         const float bottom = static_cast<float>(Layout(1280, 720, g_menuNavigation).maxScroll);
@@ -1122,7 +1217,7 @@ namespace
         const float visibleThumb = fov.track.X + .1f * zoom.panel.Width +
             SettingForRow(MenuFirstFov).Progress() * fov.track.Width;
         const int pressedX = int(640 + (visibleThumb - 640) * MenuScale(.25f));
-        UseMenuMouseEvent({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
+        UseFixtureMouse({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
         Check(g_menuDrag && g_menuDrag->control == MenuFirstFov, "the animated thumb accepts a press at its visible position");
         menuOpacity.store(1);
         g_displayedPage.reset();
@@ -1133,7 +1228,7 @@ namespace
         g_displayedPage = MenuPage{MenuView(), 0, .1f};
         g_menuVisibility = {0, 1, 0, 150};
         g_pageSlide = {1, 0, 0, 150};
-        UseMenuMouseEvent({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
+        UseFixtureMouse({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
         MoveSlider(pressedX + 4);
         const auto movingProgress = MenuView().progress[MenuFirstFov];
         const auto movingValue = g_zoomConfig.firstPersonFov;
@@ -1154,17 +1249,17 @@ namespace
         menuOpacity.store(1);
         g_displayedPage.reset();
         const int center = int(fov.track.X + fov.track.Width / 2);
-        UseMenuMouseEvent({MenuMouseEvent::Left, center, int(fov.track.Y)});
+        UseFixtureMouse({MenuMouseEvent::Left, center, int(fov.track.Y)});
         Check(g_menuDrag && g_zoomConfig.firstPersonFov == 70 && MenuView().values[MenuFirstFov] == L"70",
             "track click applies FOV and updates its value box");
         MoveSlider(0);
         Check(g_zoomConfig.firstPersonFov == kZoomMinimumFov && MenuView().progress[MenuFirstFov] == 0,
             "a drag beyond the left end applies the minimum immediately");
-        UseMenuMouseEvent({MenuMouseEvent::LeftUp, 1280, 0});
+        UseFixtureMouse({MenuMouseEvent::LeftUp, 1280, 0});
         ZoomConfig saved;
         Check(!g_menuDrag && ReadZoomConfig(config.Path(), saved) && saved.firstPersonFov == kZoomMaximumFov &&
             MenuView().progress[MenuFirstFov] == 1, "drag release saves the maximum");
-        UseMenuMouseEvent({MenuMouseEvent::Left, int(fov.value.X + 2), int(fov.value.Y + 2)});
+        UseFixtureMouse({MenuMouseEvent::Left, int(fov.value.X + 2), int(fov.value.Y + 2)});
         Check(g_menuEditing && !g_menuDrag, "clicking the number retains precise editing");
         g_menuEditing = false;
 
@@ -1172,17 +1267,17 @@ namespace
         const Layout bottom(1280, 720, g_menuNavigation, g_menuScroll);
         const RowParts smoothing(bottom.Find(MenuSmoothingStrength)->rect, MenuSmoothingStrength);
         const bool original = g_zoomConfig.cameraSmoothingEnabled;
-        UseMenuMouseEvent({MenuMouseEvent::Left, int(smoothing.toggle.X + 3), int(smoothing.toggle.Y + 3)});
+        UseFixtureMouse({MenuMouseEvent::Left, int(smoothing.toggle.X + 3), int(smoothing.toggle.Y + 3)});
         Check(!g_menuDrag && !g_menuEditing && g_menuNavigation.Selected() == MenuSmoothing &&
             MenuView().enabled[MenuSmoothing] != original && ReadZoomConfig(config.Path(), saved) &&
             saved.cameraSmoothingEnabled != original, "the switch saves and updates independently of its slider");
-        UseMenuMouseEvent({MenuMouseEvent::Left, int(smoothing.track.X), int(smoothing.track.Y)});
-        UseMenuMouseEvent({MenuMouseEvent::LeftUp, 1280, 0});
+        UseFixtureMouse({MenuMouseEvent::Left, int(smoothing.track.X), int(smoothing.track.Y)});
+        UseFixtureMouse({MenuMouseEvent::LeftUp, 1280, 0});
         Check(g_menuNavigation.Selected() == MenuSmoothingStrength && ReadZoomConfig(config.Path(), saved) &&
             saved.cameraSmoothingEnabled != original && saved.cameraSmoothingStrength == 10,
             "the last scrolled slider saves without changing its switch");
         const int x = int(smoothing.track.GetRight());
-        UseMenuMouseEvent({MenuMouseEvent::Left, x, int(smoothing.track.Y)});
+        UseFixtureMouse({MenuMouseEvent::Left, x, int(smoothing.track.Y)});
         MoveSlider(x - 5);
         Check(MenuView().progress[MenuSmoothingStrength] < 1 && MenuView().values[MenuSmoothingStrength] == L"10" &&
             ReadZoomConfig(config.Path(), saved) && saved.cameraSmoothingStrength == 10,
@@ -1212,7 +1307,7 @@ namespace
             Check(slider.SliderValue(0) == 0 && slider.SliderValue(.25f) == 125 && slider.SliderValue(1) == 500,
                 "animation duration maps linearly to milliseconds");
             const auto toggle = RowParts(zoom.Find(control)->rect, control).toggle;
-            UseMenuMouseEvent({MenuMouseEvent::Left, int(toggle.X + 3), int(toggle.Y + 3)});
+            UseFixtureMouse({MenuMouseEvent::Left, int(toggle.X + 3), int(toggle.Y + 3)});
             Check(g_menuNavigation.Selected() == RowSwitch(control) && !g_menuDrag && !g_menuEditing &&
                 ReadZoomConfig(config.Path(), saved) && !saved.zoomInEnabled &&
                 saved.zoomOutEnabled == (control == MenuTransition) && SettingForRow(control).value == slider.value,
@@ -1223,7 +1318,7 @@ namespace
         g_menuNavigation.Show(Page::Home);
         g_displayedPage = MenuPage{MenuView(), 0, 0};
         const auto gear = Layout(1280, 720, g_menuNavigation).Find(Settings)->rect;
-        UseMenuMouseEvent({MenuMouseEvent::Left, int(gear.X + gear.Width / 2), int(gear.Y + gear.Height / 2)});
+        UseFixtureMouse({MenuMouseEvent::Left, int(gear.X + gear.Width / 2), int(gear.Y + gear.Height / 2)});
         Check(g_menuNavigation.page == Page::General, "clicking the gear opens General immediately");
         Check(OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
             g_pageSlide.At(g_pageSlide.start + 75) == .5f, "Home exits left as General arrives");
@@ -1239,7 +1334,7 @@ namespace
         CommitMenuPage({MenuView(), 0, -.3f});
         const auto shownGear = Layout(1280, 720, g_menuNavigation, 0, -.3f).Find(Settings)->rect;
         g_outgoingPage->view.navigation.Show(Page::Zoom);
-        UseMenuMouseEvent({MenuMouseEvent::Left, int(shownGear.X + shownGear.Width / 2),
+        UseFixtureMouse({MenuMouseEvent::Left, int(shownGear.X + shownGear.Width / 2),
             int(shownGear.Y + shownGear.Height / 2)});
         Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
             g_menuNavigation.page == Page::Home && g_outgoingPage->view.navigation.page == Page::Zoom,
@@ -1724,8 +1819,9 @@ namespace
             menu->blur = 3;
             menu->bgra.resize(menu->width * menu->height * 4);
             menuOpacity.store(.5f);
-            Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, banner)),
-                "render an animated menu under a notification");
+            float drawnOpacity = 0;
+            Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, banner, nullptr, &drawnOpacity)) &&
+                drawnOpacity == .5f, "input receives the opening scale actually used for composition");
             menuOpacity.store(1);
             menu->blur = 0;
             Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, banner)),
@@ -1770,7 +1866,7 @@ namespace
         SetMenuScroll(0);
         const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
         const auto row = layout.items[1].rect;
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, 0, 0, -WHEEL_DELTA});
+        UseFixtureMouse({MenuMouseEvent::Wheel, 0, 0, -WHEEL_DELTA});
         Check(g_menuScroll == 0, "wheel outside the list is ignored");
         const POINT cursor{static_cast<LONG>(row.X + row.Width / 2), static_cast<LONG>(row.Y + row.Height / 2)};
         g_menuOpen.store(true);
@@ -1784,7 +1880,7 @@ namespace
                 message.message = type;
                 message.lParam = MAKELPARAM(cursor.x, cursor.y);
                 message.wParam = MAKEWPARAM(0, -WHEEL_DELTA / 2);
-                FilterMenuWheelMessage(message, pointer);
+                FilterMenuWheelMessage(message, pointer, FixtureInput());
                 Check(message.message == WM_NULL, "menu consumes every wheel representation");
             }
             Check(g_menuMouseCount == 1, "paired mouse and pointer messages yield one vertical event");
@@ -1795,14 +1891,14 @@ namespace
         }
         g_menuOpen.store(false);
         menupresent::drawing.store(false);
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
+        UseFixtureMouse({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
         const auto startedAt = g_menuScrollPaintedAt;
         Check(g_menuScroll == 0 && g_menuScrollTarget == 39, "partial notch targets a fractional row");
         Check(AdvanceMenuScroll(startedAt + 12) && g_menuScroll > 0 && g_menuScroll < 39,
             "scroll starts gradually");
         const auto initial = g_menuScroll;
         Check(AdvanceMenuScroll(startedAt + 24) && g_menuScroll - initial > initial, "scroll accelerates");
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
+        UseFixtureMouse({MenuMouseEvent::Wheel, cursor.x, cursor.y, -WHEEL_DELTA / 2});
         Check(g_menuScrollTarget == 78 && g_menuScrollVelocity > 0, "new input keeps the current velocity");
         Check(AdvanceMenuScroll(startedAt + 180) && g_menuScroll > 75 && g_menuScroll < 78,
             "scroll decelerates near the intended stop");
@@ -1815,14 +1911,14 @@ namespace
         const auto valueBox = RowParts(clipped, MenuFirstFov).value;
         const int rowX = static_cast<int>(valueBox.X + valueBox.Width / 2);
         const int rowY = static_cast<int>(std::ceil(moving.viewport.Y));
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, rowX, rowY, -4 * WHEEL_DELTA});
+        UseFixtureMouse({MenuMouseEvent::Wheel, rowX, rowY, -4 * WHEEL_DELTA});
         Check(g_menuScrollTarget > g_menuScroll, "a pending animation would move the row out of view");
-        UseMenuMouseEvent({MenuMouseEvent::Left, rowX, rowY});
+        UseFixtureMouse({MenuMouseEvent::Left, rowX, rowY});
         const Layout editing(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
         Check(g_menuEditing && g_menuNavigation.Selected() == MenuFirstFov &&
             editing.items[1].control == MenuFirstFov && editing.viewport.Contains(editing.items[1].rect),
             "clicking a partial row fully reveals its numeric editor");
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, rowX, rowY, -WHEEL_DELTA});
+        UseFixtureMouse({MenuMouseEvent::Wheel, rowX, rowY, -WHEEL_DELTA});
         Check(g_menuScroll == g_menuScrollTarget && !AdvanceMenuScroll(g_menuScrollPaintedAt + 400),
             "the editor cancels the old animation and stays visible while handling keys");
         g_menuEditing = false;
@@ -2659,6 +2755,7 @@ int main()
         TestWorkerClosing();
         TestNoticePresentation();
         TestMenuBlur();
+        TestPresentedMenuInput();
         TestMenuSliders();
         TestScrolledPageReversal();
         TestQueuedMenuNavigation();

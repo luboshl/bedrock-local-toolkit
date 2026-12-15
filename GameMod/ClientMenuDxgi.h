@@ -21,12 +21,14 @@ namespace clientmenu
 {
     inline std::atomic<float> menuOpacity{1.f};
 
+    struct MenuGeometry;
     struct MenuPixels
     {
         float blur;
         UINT width;
         UINT height;
         std::vector<BYTE> bgra;
+        std::shared_ptr<const MenuGeometry> geometry;
     };
 
     struct NoticePixels
@@ -82,7 +84,7 @@ namespace clientmenu
     public:
         HRESULT Draw(IDXGISwapChain3* chain, ID3D12CommandQueue* queue,
             const std::shared_ptr<const MenuPixels>& menu, const std::shared_ptr<const NoticePixels>& notice,
-            float* drawnProgress = nullptr)
+            float* drawnProgress = nullptr, float* drawnOpacity = nullptr)
         {
             if (queue_.Get() != queue && !Initialize(queue)) return E_NOINTERFACE;
             Ptr<ID3D12Resource> buffer;
@@ -108,6 +110,7 @@ namespace clientmenu
             result = canvas_->CreateBitmapFromDxgiSurface(surface.Get(), &targetProperties, &target);
             if (FAILED(result)) return result;
             const float opacity = menu ? menuOpacity.load() : 0;
+            if (drawnOpacity) *drawnOpacity = opacity;
             const FrameBlur blur(menu.get(), opacity, notice != nullptr);
             const double now = double(GetTickCount64());
             const auto bitmap = notice && notice->outgoing && now < notice->animation.start ? notice->outgoing : notice;

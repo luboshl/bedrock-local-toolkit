@@ -360,6 +360,7 @@ namespace
     std::optional<Navigation> g_pendingNavigation;
     Motion g_pageSlide;
     double g_menuFrameTime = 0;
+    uint64_t g_menuSession = 0;
     float g_menuScroll = 0;
     float g_menuScrollVelocity = 0;
     float g_menuScrollTarget = 0;
@@ -427,21 +428,10 @@ namespace
         {
             std::lock_guard lock(mutex_);
             const HWND previous = std::exchange(wanted_, window);
-            layout_.reset();
             if (const HWND wake = window ? window : previous) PostMessageW(wake, WM_NULL, 0, 0);
         }
 
-        void Publish(Layout layout, const HomeMotion& home, float opacity, bool interactive)
-        {
-            std::lock_guard lock(mutex_);
-            if (interactive) layout_ = std::move(layout);
-            else layout_.reset();
-            home_ = home;
-            opacity_ = opacity;
-            if (wanted_) PostMessageW(wanted_, WM_NULL, 0, 0);
-        }
-
-        void OnMessage()
+        void OnMessage(const MenuInput& input)
         {
             std::lock_guard lock(mutex_);
             const DWORD thread = GetCurrentThreadId();
@@ -480,9 +470,8 @@ namespace
                 const bool inside = GetCursorPos(&point) && ScreenToClient(wanted_, &point) &&
                     GetClientRect(wanted_, &client) && PtInRect(&client, point);
                 // Windows selects caption and sizing cursors in the nonclient area.
-                const bool clickable = inside && layout_ && hand_ &&
-                    layout_->Hit(ToMenuCoordinate(point.x, client.right, opacity_),
-                        ToMenuCoordinate(point.y, client.bottom, opacity_), &home_) >= 0;
+                const bool clickable = inside && hand_ &&
+                    input.Hit(point.x, point.y, client.right, client.bottom) >= 0;
                 const auto cursor = clickable ? hand_ : arrow_;
                 if (!GetCursor() || (inside && GetCursor() != cursor)) SetCursor(cursor);
             }
@@ -511,9 +500,6 @@ namespace
         HWND releasedCapture_ = nullptr;
         std::atomic<DWORD> owner_{0};
         HCURSOR arrow_ = nullptr, hand_ = nullptr, previous_ = nullptr;
-        std::optional<Layout> layout_;
-        HomeMotion home_;
-        float opacity_ = 1;
         int showCalls_ = 0;
     };
     MenuPointer g_menuPointer;
@@ -523,6 +509,7 @@ namespace
         int x;
         int y;
         int delta = 0;
+        MenuInput input;
     };
     std::mutex g_menuMouseMutex;
     std::array<MenuMouseEvent, 512> g_menuMouseEvents;
@@ -842,7 +829,7 @@ namespace
     {
         std::lock_guard lock(g_menuMouseMutex);
         if (g_menuOpen.load() && menupresent::drawing.load() && g_menuMouseCount < g_menuMouseEvents.size())
-            g_menuMouseEvents[g_menuMouseCount++] = event;
+            g_menuMouseEvents[g_menuMouseCount++] = std::move(event);
     }
 
     bool MayDetachUnsupportedBuild(bool diagnosticMode, bool gameForeground, bool keyDown, bool keyWasDown)
@@ -3145,7 +3132,7 @@ namespace
         return true;
     }
 
-    void FilterMenuWheelMessage(MSG& message, bool mouseInPointer)
+    void FilterMenuWheelMessage(MSG& message, bool mouseInPointer, const MenuInput& input)
     {
         // Use the window's native mouse message family. Its compatibility
         // counterpart and the game's derived wheel events must not add another step.
@@ -3154,7 +3141,7 @@ namespace
         {
             POINT point{static_cast<short>(LOWORD(message.lParam)), static_cast<short>(HIWORD(message.lParam))};
             if (ScreenToClient(message.hwnd, &point))
-                QueueMenuMouse({MenuMouseEvent::Wheel, point.x, point.y, GET_WHEEL_DELTA_WPARAM(message.wParam)});
+                QueueMenuMouse({MenuMouseEvent::Wheel, point.x, point.y, GET_WHEEL_DELTA_WPARAM(message.wParam), input});
         }
         message.message = WM_NULL;
         message.wParam = 0;
@@ -3165,7 +3152,12 @@ namespace
     {
         if (code >= 0 && removeFlag == PM_REMOVE && data != 0)
         {
-            if (menupresent::drawing.load() || g_menuPointer.Active()) g_menuPointer.OnMessage();
+            MenuInput input;
+            if (menupresent::drawing.load() || g_menuPointer.Active())
+            {
+                input = menupresent::presentedMenu.Read();
+                g_menuPointer.OnMessage(input);
+            }
             auto* message = reinterpret_cast<MSG*>(data);
             if (((message->message >= WM_MOUSEFIRST && message->message <= WM_MOUSELAST) ||
                 message->message == WM_POINTERWHEEL || message->message == WM_POINTERHWHEEL) &&
@@ -3174,7 +3166,7 @@ namespace
                 if (message->message == WM_MOUSEWHEEL || message->message == WM_POINTERWHEEL ||
                     message->message == WM_MOUSEHWHEEL || message->message == WM_POINTERHWHEEL)
                 {
-                    FilterMenuWheelMessage(*message, IsMouseInPointerEnabled() != FALSE);
+                    FilterMenuWheelMessage(*message, IsMouseInPointerEnabled() != FALSE, input);
                     return 0;
                 }
                 POINT cursor = message->pt;
@@ -3187,13 +3179,13 @@ namespace
                 switch (message->message)
                 {
                 case WM_LBUTTONDOWN:
-                    QueueMenuMouse({MenuMouseEvent::Left, cursor.x, cursor.y});
+                    QueueMenuMouse({MenuMouseEvent::Left, cursor.x, cursor.y, 0, input});
                     break;
                 case WM_LBUTTONUP:
-                    QueueMenuMouse({MenuMouseEvent::LeftUp, cursor.x, cursor.y});
+                    QueueMenuMouse({MenuMouseEvent::LeftUp, cursor.x, cursor.y, 0, input});
                     break;
                 case WM_RBUTTONDOWN:
-                    QueueMenuMouse({MenuMouseEvent::Right, cursor.x, cursor.y});
+                    QueueMenuMouse({MenuMouseEvent::Right, cursor.x, cursor.y, 0, input});
                     break;
                 }
                 message->message = WM_NULL;
@@ -4084,6 +4076,7 @@ namespace
                     }
                 }
             }
+            for (size_t i = 0; i < g_menuMouseCount; ++i) g_menuMouseEvents[i].input = {};
             g_menuMouseCount = 0;
         }
         FinishSliderDrag(releaseX);
@@ -4092,6 +4085,7 @@ namespace
     bool StartMenuDrawing(HWND gameWindow)
     {
         if (!g_menuCursorClip.Release(gameWindow)) return false;
+        g_menuSession = menupresent::presentedMenu.Reset();
         g_menuDirty = true;
         g_menuPainted = false;
         menupresent::lastDraw.store(0);
@@ -4106,6 +4100,7 @@ namespace
         if (g_menuSuspended) return;
         g_menuSuspended = true;
         menupresent::drawing.store(false);
+        g_menuSession = menupresent::presentedMenu.Reset();
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuPointer.Request(nullptr);
         // Keep the original in-game clip until this menu is dismissed. Focus
@@ -4117,6 +4112,7 @@ namespace
     void ClearMenuFrame()
     {
         menupresent::drawing.store(false);
+        g_menuSession = menupresent::presentedMenu.Reset();
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuVisibility = {};
         g_switchMotion = {};
@@ -4135,6 +4131,7 @@ namespace
         {
             // A key burst may have requested another page since this bitmap.
             // Freeze the published pair so reopening resumes the visible slide.
+            g_menuSession = menupresent::presentedMenu.Reset();
             g_pendingNavigation.reset();
             g_menuNavigation = g_displayedPage->view.navigation;
             SetMenuScroll(g_displayedPage->scroll);
@@ -4373,21 +4370,23 @@ namespace
 
     void UseMenuMouseEvent(const MenuMouseEvent& event)
     {
-        if (g_menuEditing) return;
+        const auto& input = event.input;
+        if (g_menuEditing || (input.geometry && input.geometry->session != g_menuSession)) return;
         if (event.kind == MenuMouseEvent::LeftUp)
         {
             FinishSliderDrag(event.x);
             return;
         }
+        const auto width = g_menuSize.cx, height = g_menuSize.cy;
+        if (!input.Fits(width, height) || input.geometry->page != g_menuNavigation.page) return;
         if (g_menuDrag)
         {
             if (event.kind != MenuMouseEvent::Left) return;
             FinishSliderDrag();
         }
-        const auto width = g_menuSize.cx, height = g_menuSize.cy;
-        const Layout layout(width, height, g_menuNavigation, g_menuScroll,
-            g_displayedPage ? g_displayedPage->offset : 0);
-        const float opacity = menuOpacity.load();
+        const auto& frame = *input.geometry;
+        const auto& layout = frame.layout;
+        const float opacity = input.opacity;
         const float x = ToMenuCoordinate(event.x, width, opacity);
         const float y = ToMenuCoordinate(event.y, height, opacity);
         if (event.kind == MenuMouseEvent::Wheel)
@@ -4404,7 +4403,7 @@ namespace
         }
         else
         {
-            const int hit = layout.Hit(x, y, &g_homeMotion);
+            const int hit = input.Hit(event.x, event.y, width, height);
             if (hit < 0) return;
 
             g_menuEditing = false;
@@ -4424,17 +4423,19 @@ namespace
                     if (parts.OnSlider(x, y))
                     {
                         SetMenuScroll(layout.scroll);
-                        const float thumb = parts.track.X + parts.track.Width * setting.Progress();
+                        const float progress = frame.progress[control];
+                        const float thumb = parts.track.X + parts.track.Width * progress;
                         const bool onThumb = std::abs(x - thumb) <= parts.thumb / 2;
                         // Keep the grab point and the exact typed value on a stationary click.
-                        const float start = onThumb ? setting.Progress() : (x - parts.track.X) / parts.track.Width;
+                        const float start = onThumb ? progress : (x - parts.track.X) / parts.track.Width;
                         // Freeze both transforms at the last displayed geometry
                         // so the thumb stays under the grab point until release.
-                        const float offset = g_displayedPage ? g_displayedPage->offset : 0;
+                        const float offset = frame.offset;
+                        if (frame.outgoingHome) g_outgoingPage = MenuPage{*frame.outgoingHome, 0, offset - 1};
                         g_menuVisibility = {opacity, opacity};
                         g_pageSlide = {offset, offset};
                         g_menuDrag = SliderDrag{control, event.x, parts.track.Width * MenuScale(opacity),
-                            start, setting.Progress(), onThumb ? std::optional<int>(event.x) : std::nullopt};
+                            start, progress, onThumb ? std::optional<int>(event.x) : std::nullopt};
                         MoveSlider(event.x);
                         g_menuDirty = true;
                         return;
@@ -4478,6 +4479,19 @@ namespace
         return true;
     }
 
+    void DrainMenuMouse()
+    {
+        std::array<MenuMouseEvent, 512> events;
+        size_t count;
+        {
+            std::lock_guard lock(g_menuMouseMutex);
+            count = std::exchange(g_menuMouseCount, 0);
+            std::move(g_menuMouseEvents.begin(), g_menuMouseEvents.begin() + count, events.begin());
+        }
+        // Each event retains the presentation visible when it was queued.
+        for (size_t i = 0; i < count && g_displayedPage && !ChangingMenuPage(); ++i) UseMenuMouseEvent(events[i]);
+    }
+
     bool PublishClientMenu(HWND window)
     {
         RECT rect{};
@@ -4493,18 +4507,10 @@ namespace
                 ? layout.ScrollToIndex(g_menuNavigation.index) : layout.scroll);
             g_menuDirty = true;
         }
-        std::array<MenuMouseEvent, 512> events;
-        size_t count;
-        {
-            std::lock_guard lock(g_menuMouseMutex);
-            count = std::exchange(g_menuMouseCount, 0);
-            std::copy_n(g_menuMouseEvents.begin(), count, events.begin());
-        }
-        // Hit-test mouse events against the same position as the last published bitmap.
-        for (size_t i = 0; i < count && g_displayedPage && !ChangingMenuPage(); ++i) UseMenuMouseEvent(events[i]);
+        DrainMenuMouse();
         const double now = ZoomTimeMs();
         const float opacity = g_menuVisibility.At(now, true);
-        const bool resized = menuOpacity.exchange(opacity) != opacity;
+        menuOpacity.store(opacity);
         const bool animate = now - g_menuFrameTime >= 8 && ((g_outgoingPage && !g_menuDrag) || g_switchesMoving);
         g_menuDirty |= animate;
         g_menuDirty |= AdvanceMenuScroll(now);
@@ -4526,20 +4532,13 @@ namespace
             }
             else if (now - g_homeMotion.lastFrame >= 12)
             {
-                const Layout layout(width, height, g_menuNavigation, 0,
-                    g_displayedPage && !ChangingMenuPage() ? g_displayedPage->offset : 0);
-                const int hovered = located ? layout.Hit(ToMenuCoordinate(point.x, width, opacity),
-                    ToMenuCoordinate(point.y, height, opacity), &g_homeMotion) : -1;
+                const auto input = menupresent::presentedMenu.Read();
+                const int hovered = located && input.geometry && input.geometry->page == Page::Home
+                    ? input.Hit(point.x, point.y, width, height) : -1;
                 g_menuDirty |= g_homeMotion.Advance(hovered, now);
             }
         }
-        if (!g_menuDirty)
-        {
-            if (resized && g_displayedPage)
-                g_menuPointer.Publish(Layout(width, height, g_menuNavigation, g_menuScroll, g_displayedPage->offset),
-                    g_homeMotion, opacity, !g_menuEditing);
-            return true;
-        }
+        if (!g_menuDirty) return true;
 
         auto view = MenuView();
         const float offset = g_pageSlide.At(now);
@@ -4574,11 +4573,19 @@ namespace
         if (!g_menuPainter.Draw(canvas, layout, view, outgoing ? &*outgoing : nullptr,
             outgoing ? &previous->view : nullptr))
             return false;
-        if (rasterScale != 1) layout = Layout(width, height, view.navigation, g_menuScroll, offset);
+        try
+        {
+            if (rasterScale != 1) layout = Layout(width, height, view.navigation, g_menuScroll, offset);
+            menu->geometry = std::make_shared<MenuGeometry>(g_menuSession, width, height, view, std::move(layout),
+                g_homeMotion, offset, !g_menuEditing, outgoing ? &previous->view : nullptr);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return false; // Never publish pixels without matching input geometry.
+        }
         CommitMenuPage({std::move(view), g_menuScroll, offset});
         g_menuFrameTime = now;
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>(std::move(menu)));
-        g_menuPointer.Publish(std::move(layout), g_homeMotion, opacity, !g_menuEditing);
         g_menuDirty = false;
         ContinueNavigation();
         return true;

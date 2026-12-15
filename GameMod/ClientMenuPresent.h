@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ClientMenuDxgi.h"
+#include "ClientMenuPainter.h"
 #include "ClientMenuProfile.h"
 #include "vendor/minhook/include/MinHook.h"
 #include <array>
@@ -60,6 +61,49 @@ namespace clientmenu
             if (MH_RemoveHook(target) != MH_OK) return false;
             *this = {};
             return true;
+        }
+    };
+
+    // Built by the worker once per bitmap. A queued press retains the hit
+    // geometry without keeping any raster pixels or graphics resources alive.
+    struct MenuGeometry
+    {
+        uint64_t session;
+        int width, height;
+        Page page;
+        Layout layout;
+        HomeMotion home;
+        float offset;
+        bool interactive;
+        std::array<float, BlurStrength + 1> progress;
+        std::unique_ptr<const View> outgoingHome;
+
+        MenuGeometry(uint64_t generation, int clientWidth, int clientHeight, const View& view, Layout bounds,
+            const HomeMotion& tiles, float pageOffset, bool enabled, const View* outgoing)
+            : session(generation), width(clientWidth), height(clientHeight), page(view.navigation.page),
+              layout(std::move(bounds)), home(tiles), offset(pageOffset), interactive(enabled)
+        {
+            std::copy_n(view.progress, progress.size(), progress.begin());
+            // A delayed press can still freeze a slide after the worker has
+            // already prepared its endpoint and discarded the outgoing Home.
+            if (offset > 0 && outgoing) outgoingHome = std::make_unique<View>(*outgoing);
+        }
+    };
+
+    struct MenuInput
+    {
+        std::shared_ptr<const MenuGeometry> geometry;
+        float opacity = 0;
+
+        bool Fits(int width, int height) const
+        {
+            return geometry && geometry->interactive && geometry->width == width && geometry->height == height;
+        }
+
+        int Hit(int x, int y, int width, int height) const
+        {
+            return Fits(width, height) ? geometry->layout.Hit(ToMenuCoordinate(x, width, opacity),
+                ToMenuCoordinate(y, height, opacity), &geometry->home) : -1;
         }
     };
 
@@ -140,6 +184,44 @@ namespace clientmenu
         inline std::shared_ptr<const NoticePixels> noticePixels;
         inline DxgiPainter painter;
 
+        class PresentedMenu
+        {
+        public:
+            uint64_t Reset()
+            {
+                std::lock_guard lock(mutex_);
+                visible_ = {};
+                return ++session_;
+            }
+
+            MenuInput Read()
+            {
+                std::lock_guard lock(mutex_);
+                return visible_;
+            }
+
+            // Callbacks can finish out of order. Neither a late completion
+            // nor a presentation from a closed menu may replace newer input.
+            bool Complete(MenuInput input, uint64_t serial, HRESULT draw, HRESULT present, bool foreground)
+            {
+                if (!foreground || present != S_OK || !input.geometry) return false;
+                std::lock_guard lock(mutex_);
+                if (input.geometry->session != session_ || serial <= last_) return false;
+                last_ = serial;
+                if (draw != S_OK || input.opacity <= 0) input = {};
+                if (visible_.geometry == input.geometry && visible_.opacity == input.opacity) return false;
+                visible_ = std::move(input);
+                return true;
+            }
+
+        private:
+            std::mutex mutex_;
+            MenuInput visible_;
+            uint64_t session_ = 0, last_ = 0;
+        };
+        inline PresentedMenu presentedMenu;
+        inline uint64_t menuSerial = 0; // Assigned under graphicsMutex.
+
         struct Callback
         {
             Callback() { InterlockedIncrement(&callbacks); }
@@ -163,6 +245,8 @@ namespace clientmenu
             Callback callback;
             const HWND gameWindow = window.load();
             bool foregroundFrame = false;
+            MenuInput input;
+            uint64_t serial = 0;
             std::shared_ptr<const NoticePixels> notice;
             HRESULT drawn = S_OK;
             float progress = 0;
@@ -188,11 +272,12 @@ namespace clientmenu
                             if (menu || notice)
                             {
                                 std::lock_guard lock(graphicsMutex);
-                                drawn = painter.Draw(chain3.Get(), candidate.Get(), menu, notice, &progress);
+                                drawn = painter.Draw(chain3.Get(), candidate.Get(), menu, notice, &progress, &input.opacity);
                                 if (menu)
                                 {
+                                    input.geometry = menu->geometry;
+                                    serial = ++menuSerial;
                                     drawResult.store(drawn);
-                                    if (SUCCEEDED(drawn)) lastDraw.store(GetTickCount64());
                                 }
                             }
                         }
@@ -202,6 +287,9 @@ namespace clientmenu
             const HRESULT result = originalPresent(chain, interval, flags);
             const bool foreground = foregroundFrame && gameWindow == window.load() && GetForegroundWindow() == gameWindow;
             const auto now = GetTickCount64();
+            if (presentedMenu.Complete(std::move(input), serial, drawn, result, foreground))
+                PostMessageW(gameWindow, WM_NULL, 0, 0);
+            if (serial && foreground && drawn == S_OK && result == S_OK) lastDraw.store(now);
             if (notice) notice->Presented(progress, drawn, result, foreground, now);
             if (foreground && result == S_OK)
             {
@@ -275,6 +363,7 @@ namespace clientmenu
             lastFrame.store(0);
             lastClearFrame.store(0);
             lastDraw.store(0);
+            presentedMenu.Reset();
             std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>{});
             std::atomic_store(&noticePixels, std::shared_ptr<const NoticePixels>{});
             return true;

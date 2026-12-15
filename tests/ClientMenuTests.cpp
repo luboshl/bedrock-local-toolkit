@@ -50,10 +50,20 @@ void TestMotion()
     Check(banner.Progress(8000) == 0 && banner.start == 100, "normal gameplay cannot replay the notice");
     banner = {};
     banner.Update(true, false, 0);
+    banner.announced = true;
     banner.Update(true, true, 600);
     banner.Update(true, true, 800);
-    Check(banner.kind == Notice::Closing && banner.start == 600 && banner.Progress(850) == 1 &&
-        banner.Progress(1640) == 0, "F10 replaces success without overlap or an unbounded wait");
+    Check(banner.kind == Notice::Closing && banner.start == 820 && banner.Progress(600) == 1 &&
+        banner.Progress(710) == .875f && banner.Progress(820) == 0 && banner.Progress(930) == .875f &&
+        banner.Progress(1040) == 1 && banner.Progress(1640) == 1 && banner.Progress(1860) == 0,
+        "F10 eases the existing notice out and Closing in with a bounded 600 ms hold");
+    banner = {};
+    banner.Update(true, false, 0);
+    banner.announced = true;
+    const auto visible = banner.Progress(50);
+    banner.Update(true, true, 50);
+    Check(std::abs(banner.Progress(50) - visible) < .001f && banner.start < 270,
+        "interrupting a partial slide starts the outgoing motion at its visible position");
     banner = {};
     banner.Update(true, false, 2000);
     Check(banner.kind == Notice::Started && banner.Progress(2300) == 1, "a new session announces separately");

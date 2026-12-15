@@ -4,51 +4,61 @@ using MinecraftClient.Launcher;
 var directory = Directory.CreateTempSubdirectory();
 try
 {
-    var attempts = 0;
-    var polls = 0;
-    using var held = new ManualResetEventSlim();
-    using var release = new ManualResetEventSlim();
-    var pendingCall = Task.Run(() => ModuleStartup.WithModule(Environment.ProcessId, () =>
-    {
-        held.Set();
-        return release.Wait(TimeSpan.FromSeconds(5));
-    }, TimeSpan.FromSeconds(2)));
+    File.WriteAllBytes(Path.Combine(directory.FullName, "GameMod.dll"), []);
     try
     {
-        Check(held.Wait(TimeSpan.FromSeconds(2)), "a simulated export holds the module gate");
-        ModuleStartup.WithModule(Environment.ProcessId, () => true, TimeSpan.FromMilliseconds(50));
-        throw new Exception("a pending export lost its module gate");
+        ModuleStartup.RequireAssets(directory.FullName);
+        throw new Exception("incomplete toolkit accepted");
     }
-    catch (TimeoutException) { }
-    finally { release.Set(); }
-    Check(await pendingCall, "the owner releases the gate after the call completes");
-    ModuleStartup.Run(Environment.ProcessId, () => ++attempts == 2 && polls == 2,
-        () => ++polls == 1, CancellationToken.None, TimeSpan.FromSeconds(2));
-    Check(attempts == 2 && polls == 2, "closing waits for actual unload, then makes one fresh start");
-    ModuleStartup.Run(Environment.ProcessId, () => true, () => throw new Exception("unexpected wait"),
-        CancellationToken.None, TimeSpan.FromSeconds(2));
-    attempts = 0;
+    catch (FileNotFoundException ex)
+    {
+        Check(ex.FileName == "menu-avatar.bmp", "a missing portrait is a startup error");
+    }
+    File.WriteAllBytes(Path.Combine(directory.FullName, "menu-avatar.bmp"), []);
+    ModuleStartup.RequireAssets(directory.FullName);
+
+    var polls = 0;
+    Check(ModuleStartup.NeedsStart(() => ++polls < 3, () => false, CancellationToken.None, TimeSpan.FromSeconds(2))
+          && polls == 3, "closing waits for actual unload, then permits one fresh start");
+    Check(!ModuleStartup.NeedsStart(() => true, () => true, CancellationToken.None, TimeSpan.FromSeconds(2)),
+        "an active worker is reused without starting a second one");
+    polls = 0;
+    Check(!ModuleStartup.NeedsStart(() => true, () => ++polls == 2, CancellationToken.None, TimeSpan.FromSeconds(2)),
+        "an initializing worker can finish and be reused");
     try
     {
-        ModuleStartup.Run(Environment.ProcessId, () => { ++attempts; return false; }, () => true,
-            CancellationToken.None, TimeSpan.FromMilliseconds(100));
+        ModuleStartup.NeedsStart(() => true, () => false, CancellationToken.None, TimeSpan.FromMilliseconds(100));
         throw new Exception("unresolved shutdown unexpectedly succeeded");
     }
-    catch (TimeoutException)
+    catch (TimeoutException) { }
+    if (OperatingSystem.IsWindows())
     {
-        Check(attempts == 1, "a blocked restoration fails without trying to start over a loaded worker");
+        using var active = new EventWaitHandle(false, EventResetMode.ManualReset,
+            $@"Local\BedrockLocalToolkit-Active-{Environment.ProcessId}");
+        Check(!ModuleStartup.Active(Environment.ProcessId), "a closing session is not ready");
+        active.Set();
+        Check(ModuleStartup.Active(Environment.ProcessId), "a completed session is ready for reuse");
+        active.Reset();
     }
-    attempts = 0;
-    try
+
+    using var held = new ManualResetEventSlim();
+    using var release = new ManualResetEventSlim();
+    var gateName = "NoticeTest-" + Guid.NewGuid();
+    var inGame = Task.Run(() =>
     {
-        ModuleStartup.Run(Environment.ProcessId, () => { ++attempts; return false; }, () => false,
-            CancellationToken.None, TimeSpan.FromSeconds(2));
-        throw new Exception("repeated shutdown unexpectedly succeeded");
-    }
-    catch (InvalidOperationException)
-    {
-        Check(attempts == 2, "a second closing response cannot cause another restart");
-    }
+        using var owner = new Mutex(false, gateName);
+        if (!StartupFailure.TryClaim(owner)) return false;
+        held.Set();
+        try { return release.Wait(TimeSpan.FromSeconds(5)); }
+        finally { owner.ReleaseMutex(); }
+    });
+    using var error = new Mutex(false, gateName);
+    Check(held.Wait(TimeSpan.FromSeconds(2)), "a simulated in-game notice owns the claim");
+    Check(!StartupFailure.TryClaim(error), "ERROR waits for a preceding notice");
+    release.Set();
+    Check(await inGame && StartupFailure.TryClaim(error), "ERROR follows the preceding notice");
+    error.ReleaseMutex();
+
     foreach (var scale in new[] { 1.0, 1.5, 2.0 })
     {
         var banner = NoticeLayout.At(-960, 50, 960, 540, 1 / scale, 1 / scale, 1);

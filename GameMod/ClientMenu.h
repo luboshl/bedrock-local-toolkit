@@ -48,19 +48,19 @@ namespace clientmenu
         Notice kind = Notice::None;
         double start = 0;
         bool announced = false;
+        float outgoing = 0;
 
-        void Update(bool ready, bool closing, double now)
+        void Update(bool ready, bool closing, double now, float displayed = -1)
         {
             if (closing && kind != Notice::Closing)
             {
+                outgoing = kind == Notice::Started && announced ? (displayed < 0 ? Progress(now) : displayed) : 0;
                 kind = Notice::Closing;
-                announced = true;
-                start = now;
+                start = now + kSlideMs * outgoing;
             }
-            else if (!announced && ready)
+            else if (kind == Notice::None && !announced && ready)
             {
                 kind = Notice::Started;
-                announced = true;
                 start = now;
             }
         }
@@ -70,6 +70,11 @@ namespace clientmenu
         float Progress(double now) const
         {
             if (kind == Notice::None) return 0;
+            if (outgoing > 0 && now < start)
+            {
+                const float t = std::clamp(float((start - now) / (kSlideMs * outgoing)), 0.f, 1.f);
+                return outgoing * (1 - (1 - t) * (1 - t) * (1 - t));
+            }
             const double elapsed = now - start;
             const float t = std::clamp(float((std::min)(elapsed, Duration() - elapsed) / kSlideMs), 0.f, 1.f);
             return 1 - (1 - t) * (1 - t) * (1 - t);

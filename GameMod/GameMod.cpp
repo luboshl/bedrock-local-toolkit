@@ -357,6 +357,7 @@ namespace
         float offset;
     };
     std::optional<MenuPage> g_displayedPage, g_outgoingPage;
+    std::optional<Navigation> g_pendingNavigation;
     Motion g_pageSlide;
     double g_menuFrameTime = 0;
     float g_menuScroll = 0;
@@ -548,20 +549,32 @@ namespace
     std::wstring g_menuFeedback;
     enum WorkerState : LONG { WorkerIdle, WorkerActive, WorkerClosing };
     volatile LONG g_workerState = WorkerIdle;
-    HANDLE g_launchMutex = nullptr;
+    HANDLE g_workerActive = nullptr;
 
     DWORD ClaimWorker()
     {
         const auto previous = InterlockedCompareExchange(&g_workerState, WorkerActive, WorkerIdle);
-        // StartGameMod returns 2 for reuse, 3 when the launcher must wait for
-        // unload. Closing remains latched even while restoration retries.
         return previous == WorkerIdle ? 1 : previous == WorkerActive ? 2 : 3;
     }
 
     void MarkWorkerClosing()
     {
+        if (g_workerActive) ResetEvent(g_workerActive);
         InterlockedExchange(&g_workerState, WorkerClosing);
     }
+
+    bool StartupComplete(HANDLE startup, DWORD timeout)
+    {
+        return WaitForSingleObject(startup, timeout) == WAIT_OBJECT_0;
+    }
+
+    HANDLE StartupThread()
+    {
+        HANDLE startup = nullptr;
+        return DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &startup,
+            SYNCHRONIZE, FALSE, 0) ? startup : nullptr;
+    }
+
     struct ZoomWheelInput
     {
         LONG steps = 0;
@@ -2937,11 +2950,6 @@ namespace
         g_originalGetAsyncKeyState = nullptr;
         g_originalGetKeyState = nullptr;
         g_originalGetKeyboardState = nullptr;
-        if (g_minHookInitializedByUs)
-        {
-            MH_Uninitialize();
-            g_minHookInitializedByUs = false;
-        }
     }
 
     unsigned int PatchRawInputImports(HMODULE module)
@@ -4105,6 +4113,7 @@ namespace
         g_menuVisibility = {};
         g_displayedPage.reset();
         g_outgoingPage.reset();
+        g_pendingNavigation.reset();
     }
 
     void DismissMenu(bool animate)
@@ -4127,6 +4136,17 @@ namespace
 
     void AnimatePageChange()
     {
+        g_pendingNavigation.reset();
+        // A different settings page cannot take the place of a still-visible
+        // outgoing one. Finish returning to Home before sliding the new one in.
+        if (g_displayedPage && g_outgoingPage && g_displayedPage->offset != 0 &&
+            g_displayedPage->view.navigation.page == Page::Home &&
+            g_menuNavigation.page != Page::Home && g_menuNavigation.page != g_outgoingPage->view.navigation.page)
+        {
+            g_pendingNavigation = g_menuNavigation;
+            g_menuNavigation = g_displayedPage->view.navigation;
+            return;
+        }
         // A second keyboard change may arrive before the first page was
         // painted. Preserve the last visible page or cancel a round trip.
         if (!g_displayedPage && g_outgoingPage && g_outgoingPage->view.navigation.page == g_menuNavigation.page)
@@ -4145,6 +4165,24 @@ namespace
         g_homeMotion = {};
         g_switchMotion = {};
         SetMenuScroll(0);
+    }
+
+    void ContinueNavigation()
+    {
+        if (!g_pendingNavigation || !g_displayedPage || g_displayedPage->offset != 0) return;
+        g_menuNavigation = *g_pendingNavigation;
+        AnimatePageChange();
+        g_menuDirty = true;
+    }
+
+    void ReverseMenuClose(double now)
+    {
+        g_menuVisibility.Animate(1, now, 150, true);
+        menuOpacity.store(g_menuVisibility.At(now, true));
+        // The closing bitmap kept the page stationary while opacity changed.
+        const float offset = g_displayedPage->offset;
+        g_pageSlide = {offset, 0, now, 150 * std::abs(offset)};
+        g_menuOpen.store(true);
     }
 
     void ApplyMenuKey(int key, bool fpsReady)
@@ -4167,6 +4205,14 @@ namespace
             if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                 GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000)
                 return;
+            const double now = ZoomTimeMs();
+            if (g_displayedPage && g_menuVisibility.to == 0 && g_menuVisibility.At(now, true) > 0)
+            {
+                if (!StartMenuDrawing(menupresent::window.load())) return;
+                g_menuBlur = LoadMenuBlur(g_toolkitConfigPath);
+                ReverseMenuClose(now);
+                return;
+            }
             SetMenuScroll(0);
             g_menuEditing = false;
             g_menuFeedback.clear();
@@ -4180,11 +4226,11 @@ namespace
             g_menuFpsEnabled = fpsSettings.enabled;
             g_menuFpsSize = fpsSettings.fontSize;
             if (!StartMenuDrawing(menupresent::window.load())) return;
-            const double now = ZoomTimeMs();
             g_menuVisibility.Animate(1, now, 150, true);
             menuOpacity.store(g_menuVisibility.At(now, true));
             g_displayedPage.reset();
             g_outgoingPage.reset();
+            g_pendingNavigation.reset();
             g_switchMotion = {};
             g_pageSlide = {};
             g_menuSize = {};
@@ -4481,39 +4527,141 @@ namespace
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>(std::move(menu)));
         g_menuPointer.Publish(std::move(layout), g_homeMotion, opacity, !g_menuEditing);
         g_menuDirty = false;
+        ContinueNavigation();
         return true;
     }
 
-    bool PublishNotice(Notification& notification, bool ready, bool closing)
+    bool FreshPresentation(ULONGLONG now, ULONGLONG last)
     {
-        const auto now = double(GetTickCount64());
-        const Notice previous = notification.kind;
-        notification.Update(ready, closing, now);
-        if (previous == notification.kind)
+        return last && (last >= now || now - last < 300);
+    }
+
+    struct NoticeSession
+    {
+        Notification animation;
+        HANDLE gate = nullptr;
+        ULONGLONG withdrawn = 0, retryAt = 0;
+
+        bool Acquire()
         {
-            if (previous != Notice::None && now >= notification.start + notification.Duration())
+            if (gate) return true;
+            auto mutex = CreateMutexW(nullptr, FALSE, L"Local\\BedrockLocalToolkit-Notice");
+            if (!mutex) return false;
+            const auto result = WaitForSingleObject(mutex, 0);
+            if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED)
             {
-                std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>{});
-                notification.kind = Notice::None;
+                gate = mutex;
+                return true;
             }
+            CloseHandle(mutex);
             return false;
         }
 
-        std::shared_ptr<NoticePixels> notice;
-        try { notice = std::make_shared<NoticePixels>(); }
-        catch (const std::bad_alloc&) { return false; }
-        Gdiplus::Bitmap canvas(notice->width, notice->height, notice->width * 4,
-            PixelFormat32bppPARGB, notice->bgra);
-        if (canvas.GetLastStatus() != Gdiplus::Ok || !g_menuPainter.DrawNotice(canvas, notification.kind))
-            return false;
-        notification.start = double(GetTickCount64());
-        notice->animation = notification;
-        std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(std::move(notice)));
-        return true;
-    }
+        void Release()
+        {
+            if (!gate) return;
+            ReleaseMutex(gate);
+            CloseHandle(std::exchange(gate, nullptr));
+            withdrawn = 0;
+        }
 
-    DWORD WINAPI OverlayWorker(void*)
+        void Withdraw(ULONGLONG now)
+        {
+            if (!gate) return;
+            if (!withdrawn)
+            {
+                std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>{});
+                animation.kind = Notice::None;
+                withdrawn = now;
+            }
+            // Let the last visible frame be replaced before another copy
+            // displays ERROR. A stopped presenter cannot hold the claim.
+            if (menupresent::lastClearFrame.load() > withdrawn ||
+                !FreshPresentation(now, menupresent::lastFrame.load()) || now - withdrawn >= 300)
+                Release();
+        }
+
+        bool Publish(bool closing)
+        {
+            if (!g_menuPainter.Ready() || !Acquire()) return false;
+            withdrawn = 0;
+            auto notice = std::make_shared<NoticePixels>();
+            Gdiplus::Bitmap canvas(notice->width, notice->height, notice->width * 4,
+                PixelFormat32bppPARGB, notice->bgra);
+            if (canvas.GetLastStatus() != Gdiplus::Ok ||
+                !g_menuPainter.DrawNotice(canvas, closing ? Notice::Closing : Notice::Started)) return false;
+            const auto previous = std::atomic_load(&menupresent::noticePixels);
+            Observe(previous);
+            const auto now = double(GetTickCount64());
+            animation.Update(true, closing, now, previous ? previous->Progress(now) : 0);
+            notice->animation = animation;
+            if (animation.outgoing > 0) notice->outgoing = previous;
+            std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(std::move(notice)));
+            return true;
+        }
+
+        bool TryPublish(bool closing)
+        {
+            try { if (Publish(closing)) return true; }
+            catch (const std::bad_alloc&) {}
+            const auto now = GetTickCount64();
+            retryAt = now + 250;
+            Withdraw(now);
+            return false;
+        }
+
+        void Observe(const std::shared_ptr<const NoticePixels>& current)
+        {
+            if (animation.kind != Notice::Started || animation.announced || !current) return;
+            if (const auto first = current->firstPresented.load())
+            {
+                animation.start = double(first);
+                animation.announced = true;
+            }
+        }
+
+        void Startup(bool ready)
+        {
+            const auto now = GetTickCount64();
+            if (withdrawn) { Withdraw(now); return; }
+            if (animation.kind == Notice::Started)
+            {
+                const auto current = std::atomic_load(&menupresent::noticePixels);
+                Observe(current);
+                const double elapsed = double(now) - animation.start;
+                if ((animation.announced && elapsed >= animation.Duration()) ||
+                    (!animation.announced && (!ready || (current && current->failed.load() && elapsed >= 250))))
+                    Withdraw(now);
+                return;
+            }
+            if (ready && !animation.announced && now >= retryAt) TryPublish(false);
+        }
+
+        bool ClosingVisible(ULONGLONG now) const
+        {
+            const auto current = std::atomic_load(&menupresent::noticePixels);
+            return current && animation.kind == Notice::Closing && !current->failed.load() &&
+                FreshPresentation(now, menupresent::lastFrame.load()) &&
+                double(now) < animation.start + animation.Duration();
+        }
+
+        bool AdvanceClosing(ULONGLONG now, bool foreground)
+        {
+            if (!gate) return false;
+            if (foreground && ClosingVisible(now)) return true;
+            Withdraw(now);
+            if (!foreground) Release();
+            return gate != nullptr;
+        }
+    };
+
+    DWORD WINAPI OverlayWorker(void* startup)
     {
+        // The worker owns this reference independently of the launcher.
+        // Never begin a session or authorize unload on an uncertain wait.
+        if (!StartupComplete(startup, INFINITE)) return 1;
+        CloseHandle(startup);
+        SetEvent(g_workerActive);
         // Diagnostics are optional; failed startup drops logs without falling
         // back to synchronous writes on the keyboard-hook owner.
         g_diagnosticWriter.Start();
@@ -4548,8 +4696,7 @@ namespace
             workerTimer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_MODIFY_STATE | SYNCHRONIZE);
         g_zoomWorkerThread.store(GetCurrentThreadId());
         bool stopWhenRestored = false;
-        Notification notification;
-        bool showClosing = false;
+        NoticeSession notification;
         std::optional<RestoreDelay> renderingRestore;
         bool shortcutsWereAllowed = false;
         screens::Discovery::State lastScreenDiscoveryState = screens::Discovery::State::Idle;
@@ -4606,6 +4753,7 @@ namespace
             {
                 if (message.message == WM_QUIT)
                 {
+                    MarkWorkerClosing();
                     stopWhenRestored = true;
                     break;
                 }
@@ -4822,8 +4970,9 @@ namespace
                     ModuleShortcutsAllowed(gameWindow))
                 {
                     MarkWorkerClosing();
-                    if (!stopWhenRestored && menuReady && g_menuPainter.Ready())
-                        showClosing = PublishNotice(notification, false, true);
+                    if (!stopWhenRestored && menuReady && g_menuPainter.Ready() &&
+                        FreshPresentation(GetTickCount64(), menupresent::lastFrame.load()))
+                        notification.TryPublish(true);
                     if (!g_zoom.active)
                     {
                         InterlockedExchange(&g_stopRequested, 1);
@@ -4995,13 +5144,14 @@ namespace
                 g_nativeMouseHookStates[1].replacementVerified && g_gameInputV2KeyStateTarget != nullptr &&
                 g_zoomKeyboardHook != nullptr && !g_gameInputHooks.empty() &&
                 g_gameInputHooks.front().threadId == GetWindowThreadProcessId(gameWindow, nullptr));
-            if (!stopWhenRestored && (!notification.announced || notification.kind == Notice::Started))
+            if (!stopWhenRestored)
             {
                 const bool ready = foreground && MenuHostReady() && cameraRotationReady && fpsFrameSourceReady &&
                     g_screenDiscovery.state == screens::Discovery::State::Ready && g_zoomReadiness == 2 &&
                     nametag::readiness == 2 && alwaysday::readiness == 2 && fullbright::readiness == 2;
-                PublishNotice(notification, ready, false);
+                notification.Startup(ready);
             }
+            else notification.AdvanceClosing(GetTickCount64(), foreground);
             if (cameraRotationReady)
             {
                 const HWND eligible = active && g_zoom.active && !g_zoomRestorePending ? gameWindow : nullptr;
@@ -5028,10 +5178,9 @@ namespace
             g_zoomKeyboardHook = nullptr;
         }
         g_fpsCounter.BeginShutdown();
-        // Keep verified presentation alive briefly, without waiting on the
-        // renderer, focus or another input event for permission to unload.
-        while (showClosing && double(GetTickCount64()) < notification.start + notification.Duration())
+        const auto waitForRestoration = [&]
         {
+            notification.AdvanceClosing(GetTickCount64(), IsGameActive(menupresent::window.load()));
             MSG pending{};
             while (PeekMessageW(&pending, nullptr, 0, 0, PM_REMOVE))
             {
@@ -5039,18 +5188,17 @@ namespace
                 DispatchMessageW(&pending);
             }
             WaitForWorkerInput(workerTimer, 16);
-        }
+        };
         RestoreDelay menuRestore;
         while (!g_menuPauseHook.Disable() || !g_menuCrosshairHook.Disable() ||
-            !g_menuButtonDispatchHook.Disable() || !menupresent::Stop(g_module, moduleSize))
+            !g_menuButtonDispatchHook.Disable())
         {
             menuRestore.Report("client-menu-hook-restore-pending");
-            WaitForWorkerInput(workerTimer, 16);
+            waitForRestoration();
         }
-        if (graphicsReady) LogZoomStatus("client-menu-dxgi-hooks-restored");
         for (const GameInputHook& hook : g_gameInputHooks)
         {
-            while (!g_menuPointer.ReadyToUnhook(hook.threadId)) Sleep(16);
+            while (!g_menuPointer.ReadyToUnhook(hook.threadId)) waitForRestoration();
             if (hook.handle != nullptr) UnhookWindowsHookEx(hook.handle);
         }
         g_gameInputHooks.clear();
@@ -5060,13 +5208,7 @@ namespace
             fpsRestore.Report("fps-update-restore-pending");
             SetOverlayMessage(L"FPS hook restore pending; module remains loaded", RGB(255, 170, 110));
             FlushZoomStatusLogs();
-            MSG restoreMessage{};
-            while (PeekMessageW(&restoreMessage, nullptr, 0, 0, PM_REMOVE))
-            {
-                TranslateMessage(&restoreMessage);
-                DispatchMessageW(&restoreMessage);
-            }
-            Sleep(16);
+            waitForRestoration();
         }
         const bool hadCameraRelay = g_cameraRelay != nullptr;
         RestoreDelay inputRestore;
@@ -5075,20 +5217,29 @@ namespace
             inputRestore.Report("native-input-restore-pending");
             SetOverlayMessage(L"Input hook restore pending; module remains loaded", RGB(255, 170, 110));
             FlushZoomStatusLogs();
-            MSG restoreMessage{};
-            while (PeekMessageW(&restoreMessage, nullptr, 0, 0, PM_REMOVE))
-            {
-                TranslateMessage(&restoreMessage);
-                DispatchMessageW(&restoreMessage);
-            }
-            Sleep(16);
+            waitForRestoration();
         }
-        while (!removeMenuHooks()) WaitForWorkerInput(workerTimer, 16);
+        while (!removeMenuHooks()) waitForRestoration();
         if (hadCameraRelay) LogZoomStatus("camera-rotation-hook-restored");
         RestoreGameInputHooks();
         InterlockedExchange(&g_zoomKeyDown, 0);
         g_trackedGameWindow = nullptr;
         ClearZoomWheelInput();
+
+        // Only presentation is needed for the remainder of Closing. No new
+        // frame is required to begin restoration or to finish a stalled close.
+        while (notification.gate) waitForRestoration();
+        while (!menupresent::Stop(g_module, moduleSize))
+        {
+            menuRestore.Report("client-menu-hook-restore-pending");
+            waitForRestoration();
+        }
+        if (graphicsReady) LogZoomStatus("client-menu-dxgi-hooks-restored");
+        if (g_minHookInitializedByUs)
+        {
+            MH_Uninitialize();
+            g_minHookInitializedByUs = false;
+        }
 
         FlushZoomStatusLogs();
         g_diagnosticWriter.BeginShutdown();
@@ -5107,16 +5258,12 @@ namespace
 
         g_menuPainter.Stop();
         if (!g_menuFontPath.empty()) RemoveFontResourceExW(g_menuFontPath.c_str(), FR_PRIVATE, nullptr);
-        // Only this fully restored worker waits. An outstanding launcher
-        // call can still use its entry point, so keep the inert DLL mapped
-        // until the caller releases the gate or its thread exits.
-        const DWORD wait = WaitForSingleObject(g_launchMutex, INFINITE);
-        if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return 1;
+        CloseHandle(std::exchange(g_workerActive, nullptr));
         FreeLibraryAndExitThread(g_module, 0);
     }
 }
 
-extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
+static DWORD InitializeGameMod()
 {
     const DWORD claim = ClaimWorker();
     if (claim != 1) return claim;
@@ -5188,19 +5335,30 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
         // The worker starts that scan after hook setup so it gets its own deadline.
         InterlockedExchange(&g_zoomReadiness, 1);
     }
-    wchar_t mutexName[80];
-    swprintf_s(mutexName, L"Local\\BedrockLocalToolkit-Launch-%lu", GetCurrentProcessId());
-    g_launchMutex = CreateMutexW(nullptr, FALSE, mutexName);
-    const HANDLE worker = g_launchMutex ? CreateThread(nullptr, 0, OverlayWorker, nullptr, 0, nullptr) : nullptr;
+    wchar_t name[80];
+    swprintf_s(name, L"Local\\BedrockLocalToolkit-Active-%lu", GetCurrentProcessId());
+    g_workerActive = CreateEventW(nullptr, TRUE, FALSE, name);
+    const HANDLE startup = g_workerActive && GetLastError() != ERROR_ALREADY_EXISTS ? StartupThread() : nullptr;
+    const HANDLE worker = startup ? CreateThread(nullptr, 0, OverlayWorker, startup, 0, nullptr) : nullptr;
     if (worker == nullptr)
     {
-        if (g_launchMutex) CloseHandle(std::exchange(g_launchMutex, nullptr));
+        if (startup) CloseHandle(startup);
+        if (g_workerActive) CloseHandle(std::exchange(g_workerActive, nullptr));
         InterlockedExchange(&g_workerState, WorkerIdle);
         return 0;
     }
 
     CloseHandle(worker);
     return 1;
+}
+
+extern "C" __declspec(dllexport) DWORD WINAPI StartGameMod(LPVOID)
+{
+    const DWORD result = InitializeGameMod();
+    // A rejected fresh start has no worker or installed hooks. Finish the
+    // call and release that load together so a corrected launch can retry.
+    if (!result) FreeLibraryAndExitThread(g_module, 0);
+    return result;
 }
 
 extern "C" __declspec(dllexport) DWORD WINAPI GetZoomReadiness(LPVOID)
@@ -5230,13 +5388,5 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
         g_module = instance;
         // Nametag uses POD thread-local render context; allow CRT TLS handling.
     }
-    else if (reason == DLL_PROCESS_DETACH && g_launchMutex)
-    {
-        // No waits under the loader lock. The unloading worker acquired the
-        // mutex only after all restoration and callback drains completed.
-        ReleaseMutex(g_launchMutex);
-        CloseHandle(g_launchMutex);
-    }
-
     return TRUE;
 }

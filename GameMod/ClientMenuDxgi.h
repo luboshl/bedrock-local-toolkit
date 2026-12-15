@@ -34,6 +34,27 @@ namespace clientmenu
         static constexpr UINT width = 864, height = 264;
         BYTE bgra[width * height * 4];
         Notification animation;
+        std::shared_ptr<const NoticePixels> outgoing;
+        mutable std::atomic<ULONGLONG> firstPresented{0};
+        mutable std::atomic<bool> failed{false};
+
+        float Progress(double now) const
+        {
+            if (animation.kind != Notice::Started) return animation.Progress(now);
+            // Until the first successful frame, offer the same partially
+            // visible leading edge. Preparation time cannot spend the hold.
+            const auto first = firstPresented.load();
+            return animation.Progress(animation.start + (first ? (std::max)(16., now - first) : 16.));
+        }
+
+        void Presented(float progress, HRESULT draw, HRESULT present, bool foreground, ULONGLONG now) const
+        {
+            failed.store(draw != S_OK || present != S_OK);
+            // A successful submission can still be fully above the top edge.
+            ULONGLONG expected = 0;
+            if (foreground && draw == S_OK && present == S_OK && progress >= .15f)
+                firstPresented.compare_exchange_strong(expected, now);
+        }
     };
 
     inline float NoticeHeight(float width, float height)
@@ -57,7 +78,8 @@ namespace clientmenu
 
     public:
         HRESULT Draw(IDXGISwapChain3* chain, ID3D12CommandQueue* queue,
-            const std::shared_ptr<const MenuPixels>& menu, const std::shared_ptr<const NoticePixels>& notice)
+            const std::shared_ptr<const MenuPixels>& menu, const std::shared_ptr<const NoticePixels>& notice,
+            float* drawnProgress = nullptr)
         {
             if (queue_.Get() != queue && !Initialize(queue)) return E_NOINTERFACE;
             Ptr<ID3D12Resource> buffer;
@@ -84,7 +106,9 @@ namespace clientmenu
             if (FAILED(result)) return result;
             const float opacity = menu ? menuOpacity.load() : 0;
             const FrameBlur blur(menu.get(), opacity, notice != nullptr);
-            result = PrepareBitmaps(size, pixelFormat, menu, blur, notice);
+            const double now = double(GetTickCount64());
+            const auto bitmap = notice && notice->outgoing && now < notice->animation.start ? notice->outgoing : notice;
+            result = PrepareBitmaps(size, pixelFormat, menu, blur, bitmap);
             if (FAILED(result)) return result;
 
             ID3D11Resource* resources[]{wrapped.Get()};
@@ -99,7 +123,8 @@ namespace clientmenu
                 if (blur.scene > 0)
                     canvas_->DrawImage(blur_.Get(), nullptr, &destination, D2D1_INTERPOLATION_MODE_LINEAR,
                         D2D1_COMPOSITE_MODE_SOURCE_COPY);
-                const float progress = notice ? notice->animation.Progress(double(GetTickCount64())) : 0.f;
+                const float progress = notice ? notice->Progress(now) : 0.f;
+                if (drawnProgress) *drawnProgress = progress;
                 // Sample the original scene through the rounded mask before
                 // compositing either sharp foreground, even at zero menu blur.
                 if (progress > 0) BlurNotice(destination, progress);

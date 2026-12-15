@@ -66,6 +66,22 @@ internal static class StartupErrorNotice
 
     internal static async Task ShowAsync(nint game)
     {
+        // The WPF dispatcher owns the claim across the entire animation.
+        // Keep the dispatcher responsive while an in-game banner finishes.
+        using var gate = new Mutex(false, StartupFailure.NoticeGate);
+        var clock = Stopwatch.StartNew();
+        while (!StartupFailure.TryClaim(gate))
+        {
+            if (clock.Elapsed >= TimeSpan.FromSeconds(8))
+                throw new TimeoutException("The startup notice could not be displayed in time.");
+            await Task.Delay(20);
+        }
+        try { await ShowClaimedAsync(game); }
+        finally { gate.ReleaseMutex(); }
+    }
+
+    private static async Task ShowClaimedAsync(nint game)
+    {
         var window = new Window
         {
             WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true,

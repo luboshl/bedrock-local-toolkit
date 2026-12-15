@@ -76,6 +76,7 @@ namespace clientmenu
         inline std::atomic<bool> observing{false};
         inline std::atomic<bool> drawing{false};
         inline std::atomic<ULONGLONG> lastFrame{0};
+        inline std::atomic<ULONGLONG> lastClearFrame{0};
         inline std::atomic<ULONGLONG> lastDraw{0};
         inline std::atomic<HRESULT> drawResult{S_OK};
         inline uintptr_t gameBase;
@@ -161,6 +162,10 @@ namespace clientmenu
             const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
             Callback callback;
             const HWND gameWindow = window.load();
+            bool foregroundFrame = false;
+            std::shared_ptr<const NoticePixels> notice;
+            HRESULT drawn = S_OK;
+            float progress = 0;
             if (observing.load() && caller == gameBase + profile::kPresent && !(flags & DXGI_PRESENT_TEST))
             {
                 const auto candidate = TakeSubmission();
@@ -175,26 +180,35 @@ namespace clientmenu
                     if (SUCCEEDED(candidate->GetDevice(IID_PPV_ARGS(&fromQueue))) &&
                         SUCCEEDED(chain3->GetDevice(IID_PPV_ARGS(&fromChain))) && fromQueue.Get() == fromChain.Get())
                     {
-                        lastFrame.store(GetTickCount64());
                         if (GetForegroundWindow() == gameWindow)
                         {
+                            foregroundFrame = true;
                             const auto menu = drawing.load() ? std::atomic_load(&pixels) : nullptr;
-                            const auto notice = std::atomic_load(&noticePixels);
+                            notice = std::atomic_load(&noticePixels);
                             if (menu || notice)
                             {
                                 std::lock_guard lock(graphicsMutex);
-                                const auto result = painter.Draw(chain3.Get(), candidate.Get(), menu, notice);
+                                drawn = painter.Draw(chain3.Get(), candidate.Get(), menu, notice, &progress);
                                 if (menu)
                                 {
-                                    drawResult.store(result);
-                                    if (SUCCEEDED(result)) lastDraw.store(GetTickCount64());
+                                    drawResult.store(drawn);
+                                    if (SUCCEEDED(drawn)) lastDraw.store(GetTickCount64());
                                 }
                             }
                         }
                     }
                 }
             }
-            return originalPresent(chain, interval, flags);
+            const HRESULT result = originalPresent(chain, interval, flags);
+            const bool foreground = foregroundFrame && gameWindow == window.load() && GetForegroundWindow() == gameWindow;
+            const auto now = GetTickCount64();
+            if (notice) notice->Presented(progress, drawn, result, foreground, now);
+            if (foreground && result == S_OK)
+            {
+                lastFrame.store(now);
+                if (!notice || (!progress && drawn == S_OK)) lastClearFrame.store(now);
+            }
+            return result;
         }
 
         inline bool Start(uintptr_t base)
@@ -259,6 +273,7 @@ namespace clientmenu
             painter.Reset();
             pendingQueues = {};
             lastFrame.store(0);
+            lastClearFrame.store(0);
             lastDraw.store(0);
             std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>{});
             std::atomic_store(&noticePixels, std::shared_ptr<const NoticePixels>{});

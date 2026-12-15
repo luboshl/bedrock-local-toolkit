@@ -735,10 +735,83 @@ namespace
 
     void TestWorkerClosing()
     {
+        HANDLE release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE completed = nullptr;
+        std::thread starter([&] {
+            completed = StartupThread();
+            SetEvent(ready);
+            WaitForSingleObject(release, 3000);
+        });
+        const bool waiting = WaitForSingleObject(ready, 2000) == WAIT_OBJECT_0 &&
+            completed && !StartupComplete(completed, 0) && !StartupComplete(nullptr, 0);
+        SetEvent(release);
+        starter.join();
+        Check(waiting,
+            "an unfinished or unreadable startup is never treated as complete");
+        Check(StartupComplete(completed, 0), "confirmed completion permits the worker to proceed");
+        CloseHandle(ready);
+        CloseHandle(release);
+        CloseHandle(completed);
         Check(ClaimWorker() == 1 && ClaimWorker() == 2, "a running worker is reused without a second startup");
         MarkWorkerClosing();
         Check(ClaimWorker() == 3 && ClaimWorker() == 3, "pending restoration stays closing until unload");
         InterlockedExchange(&g_workerState, WorkerIdle);
+    }
+
+    void TestNoticePresentation()
+    {
+        NoticeSession session;
+        Check(!session.TryPublish(false) && !session.animation.announced && session.retryAt != 0,
+            "an unprepared painter leaves startup available for a later attempt");
+        auto stale = std::make_shared<NoticePixels>();
+        stale->animation.Update(true, false, 1);
+        session.animation = stale->animation;
+        session.gate = CreateMutexW(nullptr, TRUE, nullptr);
+        std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(stale));
+        session.Startup(false);
+        Check(!session.animation.announced && !session.gate && !std::atomic_load(&menupresent::noticePixels),
+            "focus loss before presentation withdraws the pending banner without consuming it");
+        stale->Presented(1, S_OK, S_OK, true, 50);
+        auto pixels = std::make_shared<NoticePixels>();
+        pixels->animation.Update(true, false, 100);
+        session.animation = pixels->animation;
+        const auto edge = pixels->Progress(100);
+        pixels->Presented(0, S_OK, S_OK, true, 110);
+        pixels->Presented(edge, E_FAIL, S_OK, true, 125);
+        pixels->Presented(edge, S_OK, DXGI_STATUS_OCCLUDED, true, 140);
+        pixels->Presented(edge, S_OK, E_FAIL, true, 160);
+        pixels->Presented(edge, S_OK, S_OK, false, 180);
+        session.Observe(pixels);
+        Check(!session.animation.announced && pixels->Progress(500) == edge && edge > .15f && edge < .5f,
+            "empty, failed, occluded or background frames cannot consume startup");
+        pixels->Presented(edge, S_OK, S_OK, true, 500);
+        pixels->Presented(1, S_OK, S_OK, true, 600);
+        session.Observe(pixels);
+        Check(session.animation.announced && session.animation.start == 500 &&
+            pixels->Progress(610) == .875f && pixels->Progress(720) == 1 &&
+            pixels->Progress(5720) == 1 && pixels->Progress(5940) == 0,
+            "a 400 ms delay preserves one complete slide and five-second hold from the first presentation");
+        session.animation.Update(true, true, 800);
+        pixels->animation = session.animation;
+        std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(pixels));
+        menupresent::lastFrame.store(0);
+        Check(!session.ClosingVisible(900), "no Closing wait without a verified presentation");
+        menupresent::lastFrame.store(890);
+        Check(session.ClosingVisible(900) && !session.ClosingVisible(1250),
+            "a healthy renderer keeps Closing alive and a stale one releases it");
+        menupresent::lastFrame.store(1250);
+        pixels->Presented(1, E_FAIL, S_OK, true, 1250);
+        Check(!session.ClosingVisible(1250), "failed composition ends the presentation wait");
+        session.gate = CreateMutexW(nullptr, TRUE, nullptr);
+        Check(session.AdvanceClosing(1250, true), "keep the claim until the last banner frame has cleared");
+        menupresent::lastClearFrame.store(1260);
+        Check(!session.AdvanceClosing(1260, true), "a clear presentation frees the claim for ERROR");
+        session.gate = CreateMutexW(nullptr, TRUE, nullptr);
+        Check(!session.AdvanceClosing(1800, true), "a missing renderer cannot keep the claim");
+        std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>{});
+        menupresent::lastClearFrame.store(0);
+        menupresent::lastFrame.store(0);
     }
 
     void TestMenuBlur()
@@ -949,6 +1022,29 @@ namespace
         g_menuNavigation.Show(Page::Home);
         AnimatePageChange();
         Check(g_pageSlide.from == -.75f && g_pageSlide.to == 0, "return animation starts at the displayed offset");
+        g_displayedPage = MenuPage{MenuView(), 0, -.3f};
+        const auto shownGear = Layout(1280, 720, g_menuNavigation, 0, -.3f).Find(Settings)->rect;
+        g_outgoingPage->view.navigation.Show(Page::Zoom);
+        UseMenuMouseEvent({MenuMouseEvent::Left, int(shownGear.X + shownGear.Width / 2),
+            int(shownGear.Y + shownGear.Height / 2)});
+        Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
+            g_menuNavigation.page == Page::Home && g_outgoingPage->view.navigation.page == Page::Zoom,
+            "a visible gear click keeps the outgoing Zoom page until Home settles");
+        g_displayedPage->offset = 0;
+        g_outgoingPage.reset();
+        ContinueNavigation();
+        Check(!g_pendingNavigation && g_menuNavigation.page == Page::General &&
+            g_outgoingPage->view.navigation.page == Page::Home && g_pageSlide.from == 1,
+            "General arrives from the edge after Zoom has left");
+        g_displayedPage = MenuPage{MenuView(), 0, .35f};
+        g_menuVisibility = {1, 0, 100, 140};
+        const float before = g_menuVisibility.At(160, true);
+        ReverseMenuClose(160);
+        Check(g_menuOpen && g_menuNavigation.page == Page::General && menuOpacity.load() == before &&
+            g_displayedPage && g_pageSlide.from == .35f && g_menuVisibility.At(310, true) == 1,
+            "reopening a closing settings page preserves its content, offset and opacity");
+        g_menuOpen.store(false);
+        menuOpacity.store(1);
         ClearMenuFrame();
         g_pageSlide = {};
         ApplyLiveZoomConfig(previousConfig);
@@ -2348,6 +2444,7 @@ int main()
         TestCameraHookRollback();
         TestDuplicateZoomSensitivityAtFov1();
         TestWorkerClosing();
+        TestNoticePresentation();
         TestMenuBlur();
         TestMenuSliders();
         TestFpsCounterConfig();

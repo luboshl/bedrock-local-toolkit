@@ -153,6 +153,11 @@ From the repository root, run:
 
 This builds the C++ game module and C# launcher, then runs the isolated automated tests. The tests cover launcher settings and native behavior against synthetic memory. See [`SPECIFICATION.md`](SPECIFICATION.md) for the security requirements and live verification boundaries.
 
+For UI changes, run `.\visual-test.ps1` in PowerShell 7.3 or later to render the Client Menu
+through DirectX 12 WARP without starting Minecraft. Inspect the PNGs and local gallery
+under `artifacts/visual/`. The [visual testing guide](tests/visual/README.md) covers
+animation frames, saved backgrounds, regression comparisons and tests on an inactive desktop.
+
 Zoom uses a high-resolution animation clock, deferred diagnostics and input-aware waits. The supported camera path scales floating-point mouse turns before optional smoothing. Cumulative mouse readings retain their native precision.
 
 ## Publish a release

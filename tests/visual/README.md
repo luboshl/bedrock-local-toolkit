@@ -7,7 +7,7 @@ Run these checks while developing or fixing Client Menu visuals. From the reposi
 .\visual-test.ps1 -Scene Press -Frames 12 -Width 960 -Height 540
 ```
 
-The script prints the path to a fresh `artifacts/visual/<timestamp>/index.html`. Inspect the PNGs directly or open the gallery locally to choose a scene, play or scrub a sequence, and check actual pixels. No server, desktop capture, input automation or running game is needed. The script never opens the gallery. The frame rate selector controls preview playback only.
+The script prints the path to a fresh `artifacts/visual/<timestamp>-<id>/index.html`. Each run builds its own renderer in the output directory's `bin` subfolder so concurrent runs can use different source trees. Inspect the PNGs directly or open the gallery locally to choose a scene, play or scrub a sequence, and check actual pixels. No server, desktop capture, input automation or running game is needed. The script never opens the gallery. The frame rate selector controls preview playback only.
 
 Use the same MSVC and Windows SDK prerequisites as the [normal build](../../README.md), with Direct3D 12 WARP available. The script locates the installed Minecraft package for its fonts. If discovery fails, pass `-GameRoot` with the installation directory containing `data/fonts/Mojangles.ttf` and `data/resource_packs/vanilla/font/minecraft-ten.ttf`. The painter prefers an installed Minecraftia font for body text. When Minecraft Ten is missing, the script warns and the painter uses its fallback for the title. No game files are downloaded or bundled.
 
@@ -19,7 +19,8 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | --- | --- |
 | `Home`, `General`, `Zoom`, `Zoom-Bottom`, `Fps`, `Nametag` | Menu layout, text, controls and scrolling limits. Fps shows the settings page. |
 | `Hover`, `Press` | Zoom tile scale on the Home page |
-| `Scroll`, `Drag` | Zoom viewport travel and the first FOV slider across its track |
+| `Scroll` | Zoom viewport clipping at evenly spaced positions. The fixture skips production scroll easing. |
+| `Drag` | First FOV slider rendering and track hit testing. The fixture supplies display values directly and skips value application and release handling. |
 | `Open`, `Close`, `Slide`, `Return`, `Switch` | Menu visibility, Home to Zoom and back, and the Nametag HUD switch |
 | `Started`, `Closing`, `Notice-Menu` | Fully visible notifications. Notice-Menu checks the banner against the same frame with a transparent, zero-blur menu layer. |
 

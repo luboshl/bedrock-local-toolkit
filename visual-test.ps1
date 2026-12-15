@@ -39,12 +39,13 @@ if (-not $title -or -not (Test-Path -LiteralPath $title -PathType Leaf)) {
     $title = ''
 }
 if (-not $Output) {
-    $Output = Join-Path $PSScriptRoot ("artifacts/visual/{0:yyyyMMdd-HHmmss-fff}" -f (Get-Date))
+    $Output = Join-Path $PSScriptRoot ("artifacts/visual/{0:yyyyMMdd-HHmmss-fff}-{1:N}" -f (Get-Date), [guid]::NewGuid())
 }
 # Keep prior baselines and screenshots intact, including on failed comparisons.
 $outDir = (New-Item -ItemType Directory -Path $Output).FullName
 Write-Host "Visual output: $outDir"
-$bin = Join-Path $PSScriptRoot 'artifacts/visual/bin'
+# Concurrent runs may compile different renderers from different source trees.
+$bin = Join-Path $outDir 'bin'
 $exe = Join-Path $bin 'VisualTests.exe'
 $previousInclude = $env:INCLUDE
 $previousLib = $env:LIB

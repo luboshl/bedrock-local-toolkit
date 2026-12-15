@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Client Menu · Visual tests</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; background: #10141a; color: #e7eff8; font: 15px system-ui, sans-serif; color-scheme: dark; accent-color: #00ccff }
+main { width: min(96vw, 1500px); margin: 22px auto }
+header, footer, nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px }
+header { justify-content: space-between; margin-bottom: 16px }
+h1 { margin: 0; font-size: 19px }
+small { color: #acbbcf; font-size: 14px }
+button, select { font: inherit; background: #212a35; color: inherit; border: 1px solid #354354; border-radius: 6px; padding: 6px 12px; cursor: pointer }
+button:hover, button[aria-pressed=true] { border-color: #00ccff; color: #7ee6ff }
+button[data-diff=true] { color: #ff9696 }
+figure { margin: 14px 0; background: #080a0d; overflow: auto; max-height: 72vh }
+img { display: block; margin: auto; max-width: 100%; max-height: 72vh; object-fit: contain }
+img.actual { max-width: none; max-height: none }
+input[type=range] { flex: 1; min-width: 140px }
+output { font-variant-numeric: tabular-nums }
+[hidden] { display: none }
+</style>
+<main>
+<header><h1>Client Menu <small> / Offline visual tests</small></h1><small>WARP · __SIZE__</small></header>
+<nav aria-label="Scenes"></nav>
+<figure><img id="frame" alt=""></figure>
+<footer>
+<label><input id="actual" type="checkbox"> Actual pixels</label>
+<button id="play" type="button">Play</button>
+<input id="time" type="range" min="0" value="0" aria-label="Frame">
+<select id="speed" aria-label="Frame rate"><option value="5">5 fps</option><option value="12" selected>12 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select>
+<output></output>
+</footer>
+</main>
+<script>
+const files = __FILES__;
+const groups = new Map();
+for (const file of files) {
+  const name = file.replace(/(-\d{3})?(-diff)?\.png$/, (_, number, diff) => diff || "");
+  if (!groups.has(name)) groups.set(name, []);
+  groups.get(name).push(file);
+}
+const select = selector => document.querySelector(selector);
+const frame = select("#frame"), time = select("#time"), play = select("#play"), speed = select("#speed");
+let frames, timer;
+function display(index) {
+  time.value = index;
+  frame.src = frame.alt = frames[index];
+  select("output").textContent = frames[index] + " · " + (index + 1) + " / " + frames.length;
+}
+function stop() {
+  clearInterval(timer);
+  timer = null;
+  play.textContent = "Play";
+}
+for (const [name, list] of groups) {
+  const button = document.createElement("button");
+  button.textContent = name;
+  button.dataset.diff = name.endsWith("-diff");
+  button.onclick = () => {
+    stop();
+    for (const other of document.querySelectorAll("nav button")) other.setAttribute("aria-pressed", other === button);
+    frames = list;
+    time.max = frames.length - 1;
+    play.hidden = time.hidden = speed.hidden = frames.length === 1;
+    display(0);
+  };
+  select("nav").append(button);
+}
+play.onclick = () => {
+  if (timer) return stop();
+  play.textContent = "Pause";
+  timer = setInterval(() => display((Number(time.value) + 1) % frames.length), 1000 / speed.value);
+};
+speed.onchange = stop;
+time.oninput = () => { stop(); display(Number(time.value)); };
+select("#actual").onchange = e => frame.classList.toggle("actual", e.target.checked);
+select("nav button").click();
+</script>
+</html>

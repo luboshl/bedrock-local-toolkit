@@ -19,3 +19,9 @@ This is a local add-on for Minecraft Bedrock on Windows: a C# launcher and a cus
 - When updating documentation, remove obsolete or one-off notes; `FINDINGS.md` is not a chronological work log.
 
 For code changes, run the relevant checks; use `.\build.ps1 -Test` for a full build and native tests.
+
+## Offline visual verification first
+
+- For UI, rendering and animation work, use the [offline visual tests](tests/visual/README.md) during initial implementation and every fix round. Start with `.\visual-test.ps1`. Inspect the relevant PNGs, intermediate frames and final state. Exercise affected controls and representative window sizes. Use a matching baseline to check for regressions. Extend the fixtures when the change needs a new state.
+- Do not launch Minecraft during iteration. Leave any running game session untouched. Use `python tests/visual/isolated.py build` for the full build and tests on an inactive desktop when test windows would interrupt the user. Run the isolated launcher notice test when applicable. Never switch the user's desktop or take focus to run offline checks.
+- Fix offline failures and rerun the affected checks first. Only after the build and offline results are satisfactory, use Minecraft for the final checks that require the game, such as real input routing, frame pacing, or safe detach and relaunch. Respect any user limits on live testing. Report missing evidence explicitly and keep synthetic results separate from live observations.

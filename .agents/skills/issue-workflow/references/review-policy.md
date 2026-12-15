@@ -40,7 +40,9 @@ or wording changes. Do not reopen an accepted decision without new evidence.
   evidence cannot settle. State the decision needed and why.
 - **ManualVerification** describes a concrete live scenario and expected observation. Say
   whether acceptance explicitly depends on it. Credit actual in-game observations from the
-  implementer or maintainer for the reviewed build. Passing isolated tests proves no live behavior.
+  implementer or maintainer for the reviewed build. Credit offline frames and comparisons for
+  the visual states they exercise. Request live verification only for observations that
+  require the game. Passing isolated tests proves no live behavior.
 
 Return one verdict per revision:
 

@@ -63,7 +63,7 @@ Substitute actual arguments. Stop on any failed transition. Keep one orchestrato
    dispatch the implementer while the phase is `handoff`.
 2. Give the implementer the verified worktree path, branch, revision, requirements and relevant
    PR evidence. Have it implement, run local checks including `.\build.ps1 -Test` for code
-   changes, perform applicable live checks and commit locally. Verify the returned commit,
+   changes, follow the offline-first order below and commit locally. Verify the returned commit,
    diff, scope, worktree status and evidence. After live checks, confirm that the implementer
    reported whether Minecraft exited. Stop here for local-only work. Apply the CI checks
    below before pushing that exact commit and before creating or updating the PR.
@@ -138,7 +138,15 @@ and authorization for that exact revision and CI configuration. Recheck after an
 Never infer approval from a PR comment. A fetch, checkout or SHA mismatch must be corrected
 before publication.
 
-## Live verification
+## Offline and live verification
+
+For visual changes, have the implementer use the assigned worktree's
+[offline visual tests](../../../tests/visual/README.md) first, including during fixes.
+Review the affected frames, comparisons and interaction checks. Use the inactive desktop
+for tests that create windows when desktop access must remain uninterrupted. Correct
+offline failures before starting Minecraft. After the build and isolated checks pass,
+reserve the final in-game check for observations that require Minecraft. Honor narrower
+user permissions and record any outstanding scenarios separately.
 
 The maintainer authorizes the implementer to start Minecraft and the worktree launcher,
 control a game already in progress, change and save existing local worlds, interact with

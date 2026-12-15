@@ -1,0 +1,59 @@
+# Offline visual tests
+
+Run these checks while developing or fixing Client Menu visuals. From the repository root in PowerShell 7.3 or later on Windows x64, start with
+
+```powershell
+.\visual-test.ps1
+.\visual-test.ps1 -Scene Press -Frames 12 -Width 960 -Height 540
+```
+
+The script prints the path to a fresh `artifacts/visual/<timestamp>/index.html`. Inspect the PNGs directly or open the gallery locally to choose a scene, play or scrub a sequence, and check actual pixels. No server, desktop capture, input automation or running game is needed. The script never opens the gallery. The frame rate selector controls preview playback only.
+
+Use the same MSVC and Windows SDK prerequisites as the [normal build](../../README.md), with Direct3D 12 WARP available. The script locates the installed Minecraft package for its fonts. If discovery fails, pass `-GameRoot` with the installation directory containing `data/fonts/Mojangles.ttf` and `data/resource_packs/vanilla/font/minecraft-ten.ttf`. The painter prefers an installed Minecraftia font for body text. When Minecraft Ten is missing, the script warns and the painter uses its fallback for the title. No game files are downloaded or bundled.
+
+## Choose a scene
+
+`-Scene All` (default) runs every supported scene once. Use `-Frames 9` to sample each motion at nine evenly spaced positions including both endpoints. The range is 1–300. With one frame, each motion uses its midpoint except `Press`, which samples at 20% to show the press. Static scenes always produce one PNG.
+
+| Scene | What to inspect |
+| --- | --- |
+| `Home`, `General`, `Zoom`, `Zoom-Bottom`, `Fps`, `Nametag` | Menu layout, text, controls and scrolling limits. Fps shows the settings page. |
+| `Hover`, `Press` | Zoom tile scale on the Home page |
+| `Scroll`, `Drag` | Zoom viewport travel and the first FOV slider across its track |
+| `Open`, `Close`, `Slide`, `Return`, `Switch` | Menu visibility, Home to Zoom and back, and the Nametag HUD switch |
+| `Started`, `Closing`, `Notice-Menu` | Fully visible notifications. Notice-Menu checks the banner against the same frame with a transparent, zero-blur menu layer. |
+
+The last two rows need the renderer with notification and transition support. The build detects it in `GameMod/ClientMenuDxgi.h`. Requesting an unavailable scene explicitly fails. For another trusted local checkout, supply `-SourceRoot` to compile against its GameMod headers and load its avatar.
+
+The default target is 1280 × 720 with blur 3. Use `-Width` (320–7680), `-Height` (200–4320) and `-Blur` (0–8) to vary the fixture. The default background is a synthetic grid. To check contrast against an existing local image, use e.g. `-Background .\artifacts\scene.png`. A PNG or JPEG is scaled to the target dimensions. Keep private screenshots and resulting images out of source control.
+
+## Compare a change
+
+Capture a known-good reference, make the change, then render the same scenes with matching dimensions, fonts, background, blur, frame count and environment.
+
+```powershell
+.\visual-test.ps1 -Scene Hover -Frames 9 -Output artifacts/visual/before
+# Edit the renderer, then compare.
+.\visual-test.ps1 -Scene Hover -Frames 9 -Baseline artifacts/visual/before -Output artifacts/visual/after -Tolerance 0
+```
+
+Each output directory must be new. Only requested frames are compared, by filename. Missing or differently sized references fail. A pixel differs if any RGB channel changes by more than `-Tolerance` (default 2, range 0–255). Zero requests exact RGB equality. Alpha is ignored. The script reports pixel counts, writes red-on-black `*-diff.png` masks for changed frames and fails after creating the gallery. Inspect intentional changes before accepting a new reference.
+
+## Checks that create windows
+
+Use Python 3 on Windows with the standard library to run the full build and its window-based fixtures on a separate inactive desktop. The helper verifies the child desktop before running tests and never switches desktops. Both commands accept `--source-root <checkout>`. Use trusted source trees only. Desktop separation does not sandbox code.
+
+```powershell
+python tests/visual/isolated.py build
+# Optional for launchers that implement StartupErrorNotice, after building that checkout
+python tests/visual/isolated.py error
+```
+
+- `build` runs `.\build.ps1 -Test`. This includes the native RGB comparison and mask self-test without requiring game fonts. Run `.\visual-test.ps1` separately to render and inspect the actual scenes.
+- `error` loads the selected checkout's built `artifacts/launcher/Launcher.dll` into a .NET 10 WPF test host without invoking the launcher entry point. It checks the notice's placement and dimensions at four host rectangles, window styles and automatic dismissal. Inspect `error.png` alongside `run.log` in the printed `artifacts/visual/<id>` directory. The WPF bitmap excludes desktop composition behind the window.
+
+## Scope of verification
+
+[VisualTests.cpp](VisualTests.cpp) supplies fixed view values and exercises production layout, hit testing, motion and painting. [WarpSurface.h](WarpSurface.h) restores the background before each draw, runs the production DXGI compositor on a software Direct3D 12 device and reads back the result without presenting a window. Extend the fixtures for new states. Inspect intermediate frames and final positions, including at a small size, and rerun affected checks after fixes.
+
+Once the build and offline results pass, reserve the final authorized Minecraft session for remaining game-dependent checks such as real input routing, actual frame pacing, composition over a live world and detach/relaunch behavior. Report those observations separately. If the user has restricted desktop or game access, leave affected live checks explicitly pending.

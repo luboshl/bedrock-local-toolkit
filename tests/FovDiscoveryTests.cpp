@@ -1250,7 +1250,7 @@ namespace
             {
                 zoom.displayedValue = release ? fov : 70.f;
                 const float end = release ? 70.f : fov;
-                StartZoomTransition(zoom, end, 0, release ? ZoomTransition::Restore : ZoomTransition::ZoomIn);
+                StartZoomTransition(zoom, end, 0, release ? ZoomTransition::Restore : ZoomTransition::Preset);
                 double last = zoom.transitionStartProjection;
                 double speed = 10;
                 for (int step = 1; step <= 20; ++step)
@@ -1921,21 +1921,67 @@ namespace
             g_zoomConfig.zoomOutEnabled = out;
             g_zoomConfig.transitionDurationMs = duration;
             g_zoomConfig.zoomOutDurationMs = 2 * duration;
-            for (const auto mode : {ZoomTransition::ZoomIn, ZoomTransition::WheelIn,
-                ZoomTransition::WheelOut, ZoomTransition::Restore})
+            for (const auto mode : {ZoomTransition::Preset, ZoomTransition::Wheel, ZoomTransition::Restore})
+            for (const auto target : {15.f, 30.f, 100.f})
             {
                 FovZoomState state;
                 state.displayedValue = 30;
-                const bool outward = mode == ZoomTransition::WheelOut || mode == ZoomTransition::Restore;
-                const auto target = outward ? 70.f : 15.f;
-                const int expected = outward ? (out ? duration * 2 : 0) : (in ? duration : 0);
+                const int expected = target > 30 && out ? duration * 2 : target < 30 && in ? duration : 0;
                 StartZoomTransition(state, target, 0, mode);
                 Check(state.transitionDurationMs == expected && InterpolateZoomFov(state, expected) == target &&
+                    state.restoring == (mode == ZoomTransition::Restore) &&
                     (expected == 0 || InterpolateZoomFov(state, 0) == 30),
                     "each direction honors its own switch and exact duration, including zero");
             }
         }
         g_zoomConfig = previous;
+    }
+
+    void TestWideZoomPreset()
+    {
+        Fixture fixture;
+        const auto previous = g_zoomConfig;
+        const auto previousBase = nametag::imageBase;
+        nametag::imageBase = g_gameModuleBase;
+        fixture.Pointer(nametag::kPerspectiveOffset, fixture.target.options + 2048);
+        fixture.Pointer(2048, g_gameModuleBase + nametag::kEnumVtableRva);
+        fixture.Pointer(2056, fixture.target.options + 3072);
+        const int firstPerson[] = {2, 0, 0, 0};
+        std::memcpy(fixture.memory + 2064, firstPerson, sizeof(firstPerson));
+        fixture.String(3072 + fov::kKeyOffset, "game_thirdperson");
+        g_zoom = {};
+        g_zoom.active = true;
+        g_zoom.target = fixture.target;
+        g_zoom.originalValue = g_zoom.displayedValue = fixture.Value();
+        g_zoomRestorePending = false;
+        g_zoomConfig.firstPersonFov = 100;
+        g_zoomConfig.zoomInEnabled = g_zoomConfig.zoomOutEnabled = true;
+        g_zoomConfig.transitionDurationMs = 125;
+        g_zoomConfig.zoomOutDurationMs = 400;
+
+        StartZoomTransition(g_zoom, 100, 0);
+        Check(g_zoom.transitionDurationMs == 400, "activating a wider preset uses Out");
+        AdvanceZoomTransition(400);
+        BeginZoomRestoreTransition(400);
+        Check(g_zoom.restoring && g_zoom.transitionDurationMs == 125, "narrowing on release uses In");
+        AdvanceZoomTransition(450);
+        Check(fixture.Value() > 70 && fixture.Value() < 100, "restoration is narrowing the view");
+        StartZoomTransition(g_zoom, 100, 450);
+        Check(!g_zoom.restoring && g_zoom.transitionStartValue == fixture.Value() &&
+            g_zoom.transitionDurationMs == 400, "reactivation widens from the last written FOV using Out");
+        auto next = g_zoomConfig;
+        next.firstPersonFov = 120;
+        next.zoomOutEnabled = false;
+        ApplyLiveZoomConfig(next);
+        Check(g_zoom.transitionTargetValue == 120 && g_zoom.transitionDurationMs == 0,
+            "a wider live preset honors the disabled Out switch");
+        next.firstPersonFov = 50;
+        ApplyLiveZoomConfig(next);
+        Check(g_zoom.transitionTargetValue == 50 && g_zoom.transitionDurationMs == 125,
+            "a narrower live preset uses In independently of Out");
+        g_zoom = {};
+        ApplyLiveZoomConfig(previous);
+        nametag::imageBase = previousBase;
     }
 
     void TestDeepZoomTransitionTiming()
@@ -1983,7 +2029,7 @@ namespace
         Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue > 13 &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 500 && !reversing.restoring,
             "an outward reversal immediately moves from the displayed FOV");
-        StartZoomTransition(reversing, 25, 2000, ZoomTransition::WheelOut);
+        StartZoomTransition(reversing, 25, 2000, ZoomTransition::Wheel);
         Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue < 13 &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 125 && !reversing.restoring,
             "an inward reversal immediately moves from the displayed FOV");
@@ -2154,6 +2200,7 @@ int main()
         TestZoomWheelPartialReversals();
         TestZoomWheelLimits();
         TestAnimationSwitches();
+        TestWideZoomPreset();
         TestDeepZoomTransitionTiming();
         {
             // Exercise the game's message path without installing any desktop

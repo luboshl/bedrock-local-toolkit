@@ -176,7 +176,7 @@ namespace
         bool restoring = false;
     };
 
-    enum class ZoomTransition { ZoomIn, WheelIn, WheelOut, Restore };
+    enum class ZoomTransition { Preset, Wheel, Restore };
 
     bool ZoomBoundsActive(const float* values)
     {
@@ -220,9 +220,9 @@ namespace
     }
 
     void StartZoomTransition(FovZoomState& zoom, float target, double startedAt,
-        ZoomTransition transition = ZoomTransition::ZoomIn)
+        ZoomTransition transition = ZoomTransition::Preset)
     {
-        const bool wheel = transition == ZoomTransition::WheelIn || transition == ZoomTransition::WheelOut;
+        const bool wheel = transition == ZoomTransition::Wheel;
         double velocity = 0;
         if (wheel && zoom.wheelTransition && zoom.transitionActive && zoom.transitionDurationMs > 0)
         {
@@ -234,7 +234,8 @@ namespace
         zoom.transitionTargetValue = target;
         zoom.transitionStartProjection = LogFovProjection(zoom.displayedValue);
         zoom.transitionTargetProjection = LogFovProjection(target);
-        const bool outward = transition == ZoomTransition::WheelOut || transition == ZoomTransition::Restore;
+        // A preset can widen the view and restoration can narrow it.
+        const bool outward = target > zoom.displayedValue;
         const bool enabled = outward ? g_zoomConfig.zoomOutEnabled : g_zoomConfig.zoomInEnabled;
         zoom.transitionDurationMs = enabled && target != zoom.displayedValue
             ? static_cast<double>(outward ? g_zoomConfig.zoomOutDurationMs : g_zoomConfig.transitionDurationMs) : 0.;
@@ -291,7 +292,7 @@ namespace
         }
         if (zoom.transitionActive && zoom.wheelTransition && nextValue == zoom.transitionTargetValue)
             return false; // Repeated input near a limit must not restart its ease-out.
-        StartZoomTransition(zoom, nextValue, startedAt, steps < 0 ? ZoomTransition::WheelOut : ZoomTransition::WheelIn);
+        StartZoomTransition(zoom, nextValue, startedAt, ZoomTransition::Wheel);
         return true;
     }
 

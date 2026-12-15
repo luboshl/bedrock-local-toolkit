@@ -972,6 +972,75 @@ namespace
         menuOpacity.store(1);
     }
 
+    void TestPresentedMenuOpening()
+    {
+        using namespace menupresent;
+        for (const int width : {640, 1280, 1920})
+        {
+            ClearMenuFrame();
+            g_menuSize = {width, width * 9 / 16};
+            g_menuOpen.store(true);
+            g_menuNavigation.Show(Page::Home);
+            SetMenuScroll(0);
+            CommitMenuPage({MenuView(), 0, 0});
+            BeginMenuOpening(100);
+            PrepareFixtureBitmap();
+            const auto late = presentedMenu.Begin();
+            presentedMenu.Complete(presentedMenu.Begin(), E_FAIL, S_OK, true);
+            presentedMenu.Complete(presentedMenu.Begin(), S_OK, E_FAIL, true);
+            presentedMenu.Complete(presentedMenu.Begin(), S_OK, S_OK, false);
+            auto empty = presentedMenu.Begin();
+            empty.opacity = 0;
+            presentedMenu.Complete(empty, S_OK, S_OK, true);
+            presentedMenu.Complete(late, S_OK, S_OK, true);
+            const float entry = SampleMenuVisibility(300);
+            Check(!presentedMenu.FirstShown() && entry == menuOpacity.load() && entry > 0 && entry < .1f &&
+                MenuScale(entry) < .91f, "a delayed first menu frame waits at the start of the fade and scale");
+            PresentFixtureBitmap();
+            const auto start = PerformanceTimeMs(presentedMenu.FirstShown().value());
+            PresentFixtureBitmap();
+            const float middle = SampleMenuVisibility(start + 25);
+            Check(g_menuVisibility.start == start && middle > entry && middle < 1 &&
+                MenuScale(middle) > MenuScale(entry) && MenuScale(middle) < 1 &&
+                SampleMenuVisibility(start + 150) == 1, "only the first successful frame starts the 150 ms opening");
+            menuOpacity.store(middle);
+            PresentFixtureBitmap();
+            const auto beforeSuspend = presentedMenu.Begin();
+            SuspendMenu();
+            g_menuSuspended = false;
+            g_menuSession = presentedMenu.Reset();
+            PrepareFixtureBitmap();
+            presentedMenu.Complete(beforeSuspend, S_OK, S_OK, true);
+            Check(!presentedMenu.FirstShown() && SampleMenuVisibility(start + 500) == middle,
+                "focus loss holds the last visible scale and invalidates earlier frames");
+            PresentFixtureBitmap();
+            const double resume = PerformanceTimeMs(presentedMenu.FirstShown().value());
+            Check(SampleMenuVisibility(resume) == middle && SampleMenuVisibility(resume + 25) > middle,
+                "resume continues the remaining fade from the first new presentation");
+            DismissMenu(true);
+            Check(!g_menuOpen && g_menuVisibility.from == middle && !g_menuOpeningPending,
+                "early dismissal releases input and fades from the displayed sample");
+            menuOpacity.store(.005f);
+            PresentFixtureBitmap();
+            ReverseMenuClose(resume + 30);
+            Check(!presentedMenu.FirstShown() && SampleMenuVisibility(resume + 500) == .005f,
+                "reversing a faint closing frame preserves even sub-entry opacity");
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
+            const double reopened = PerformanceTimeMs(presentedMenu.FirstShown().value());
+            Check(SampleMenuVisibility(reopened + 150) == 1, "a confirmed reversal can finish opening");
+            CloseMenu();
+            g_menuOpen.store(true);
+            BeginMenuOpening(100);
+            CommitMenuPage({MenuView(), 0, 0});
+            PrepareFixtureBitmap();
+            DismissMenu(true);
+            Check(!g_menuOpen && !g_menuOpeningPending && !drawing && !std::atomic_load(&pixels),
+                "dismissal before the first successful frame cancels a pending opening immediately");
+        }
+        menuOpacity.store(1);
+    }
+
     void TestPresentedMenuClose()
     {
         using namespace menupresent;
@@ -1315,6 +1384,82 @@ namespace
         DrainMenuKeys(true);
         Check(!g_menuEditing && g_menuNavigation.page == Page::Home && g_pageSlide.from == -1,
             "keyboard navigation resumes before the editor's mouse targets are repainted");
+        CloseMenu();
+        g_menuNavigation.Show(Page::Home);
+        g_pageSlide = {};
+    }
+
+    void TestQueuedHomeDestinations()
+    {
+        using namespace menupresent;
+        const auto readiness = InterlockedExchange(&g_zoomReadiness, 2);
+        const auto queue = [](Control control, MenuMouseEvent::Kind kind)
+        {
+            auto input = presentedMenu.Read();
+            const auto rect = input.geometry->layout.Find(control)->rect;
+            QueueMenuMouse({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
+        };
+        enum class Timing { Together, Separate, Prepared, PresentedAfterQueue };
+        for (const int width : {640, 1280, 1920})
+        for (const auto timing : {Timing::Together, Timing::Separate, Timing::Prepared, Timing::PresentedAfterQueue})
+        for (const auto target : {MenuZoom, MenuNametag, MenuFps, Settings})
+        {
+            ClearMenuFrame();
+            g_menuSize = {width, width * 9 / 16};
+            g_menuOpen.store(true);
+            g_menuVisibility = {1, 1};
+            menuOpacity.store(1);
+            g_menuNavigation.Show(Page::Home);
+            SetMenuScroll(0);
+            CommitMenuPage({MenuView(), 0, 0});
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
+            const auto zoom = g_zoomEnabled.load();
+            const auto blur = g_menuBlur;
+            if (target == Settings) queue(MenuZoom, MenuMouseEvent::Right);
+            else queue(Settings, MenuMouseEvent::Left);
+            if (timing != Timing::Together) DrainMenuMouse();
+            if (timing == Timing::Prepared || timing == Timing::PresentedAfterQueue)
+            {
+                CommitMenuPage({MenuView(), 0, .6f});
+                PrepareFixtureBitmap();
+            }
+            queue(target, target == Settings ? MenuMouseEvent::Left : MenuMouseEvent::Right);
+            queue(MenuZoom, MenuMouseEvent::Left);
+            queue(MenuDay, MenuMouseEvent::Right);
+            queue(Settings, MenuMouseEvent::Right);
+            if (timing == Timing::PresentedAfterQueue) PresentFixtureBitmap();
+            DrainMenuMouse();
+            const auto expected = target == Settings ? Page::General : target == MenuZoom ? Page::Zoom :
+                target == MenuNametag ? Page::Nametag : Page::Fps;
+            Check(g_menuNavigation.page == expected && !g_pendingNavigation && g_pageSlide.from == 1 &&
+                OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
+                !g_menuHasSelection && !g_menuDrag && !g_menuEditing && g_menuBlur == blur && g_zoomEnabled == zoom,
+                "distinct navigation follows the clicked Home frame without applying stale controls");
+            if (timing != Timing::Prepared || target != Settings) continue;
+            const auto clickZoom = [&]
+            {
+                queue(MenuZoom, MenuMouseEvent::Right);
+                DrainMenuMouse();
+                Check(g_menuNavigation.page == Page::General && !g_pendingNavigation,
+                    "invalidated Home clicks cannot replace a destination");
+            };
+            ++g_menuSize.cx;
+            clickZoom();
+            --g_menuSize.cx;
+            g_menuEditing = true;
+            clickZoom();
+            g_menuEditing = false;
+            g_menuDrag = SliderDrag{BlurStrength, 0, 100, 0, 0};
+            clickZoom();
+            Check(g_menuDrag.has_value(), "a stale Home click leaves an active slider grab intact");
+            g_menuDrag.reset();
+            queue(MenuZoom, MenuMouseEvent::Right);
+            g_menuSession = presentedMenu.Reset();
+            DrainMenuMouse();
+            Check(g_menuNavigation.page == Page::General, "a queued destination cannot cross sessions");
+        }
+        InterlockedExchange(&g_zoomReadiness, readiness);
         CloseMenu();
         g_menuNavigation.Show(Page::Home);
         g_pageSlide = {};
@@ -3047,10 +3192,12 @@ int main()
         TestInterruptedStartup();
         TestMenuBlur();
         TestPresentedMenuInput();
+        TestPresentedMenuOpening();
         TestPresentedMenuClose();
         TestMenuSliders();
         TestScrolledPageReversal();
         TestPresentedPageReversal();
+        TestQueuedHomeDestinations();
         TestQueuedMenuNavigation();
         TestQueuedSwitchNavigation();
         TestFpsCounterConfig();

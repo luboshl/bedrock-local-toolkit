@@ -59,7 +59,7 @@ namespace
     constexpr ULONGLONG kDefaultZoomTransitionDurationMs = 75;
     constexpr double kFovHalfAngleRadians = 0.0087266462599716478846;
 
-    double ZoomTimeMs()
+    double PerformanceTimeMs(LARGE_INTEGER counter)
     {
         static const double ticksPerMs = []
         {
@@ -67,9 +67,14 @@ namespace
             QueryPerformanceFrequency(&frequency);
             return static_cast<double>(frequency.QuadPart) / 1000.0;
         }();
+        return static_cast<double>(counter.QuadPart) / ticksPerMs;
+    }
+
+    double ZoomTimeMs()
+    {
         LARGE_INTEGER counter{};
         QueryPerformanceCounter(&counter);
-        return static_cast<double>(counter.QuadPart) / ticksPerMs;
+        return PerformanceTimeMs(counter);
     }
 
     void WaitForWorkerInput(HANDLE timer, DWORD delayMs)
@@ -348,6 +353,7 @@ namespace
     Navigation g_menuNavigation;
     Painter g_menuPainter;
     Motion g_menuVisibility;
+    bool g_menuOpeningPending = false;
     SwitchMotion g_switchMotion;
     bool g_switchesMoving = false;
     std::optional<MenuPage> g_displayedPage, g_outgoingPage;
@@ -4086,6 +4092,27 @@ namespace
         FinishSliderDrag(releaseX);
     }
 
+    void BeginMenuOpening(double now, float opacity = 0)
+    {
+        // A transparent draw cannot confirm that any menu pixels appeared.
+        // Keep the first sample faintly visible until a successful Present.
+        g_menuVisibility = {opacity > 0 ? opacity : .02f, 1, now, 150 * (1. - opacity)};
+        g_menuOpeningPending = opacity < 1;
+        menuOpacity.store(g_menuVisibility.from);
+    }
+
+    float SampleMenuVisibility(double now)
+    {
+        if (g_menuOpeningPending)
+        {
+            const auto first = menupresent::presentedMenu.FirstShown();
+            if (!first) return g_menuVisibility.from;
+            g_menuVisibility.start = PerformanceTimeMs(*first);
+            g_menuOpeningPending = false;
+        }
+        return g_menuVisibility.At(now, true);
+    }
+
     bool StartMenuDrawing(HWND gameWindow, bool reopening = false)
     {
         if (!g_menuCursorClip.Release(gameWindow)) return false;
@@ -4104,12 +4131,14 @@ namespace
         if (g_menuSuspended) return;
         g_menuSuspended = true;
         menupresent::drawing.store(false);
-        g_menuSession = menupresent::presentedMenu.Reset();
+        float opacity = g_menuVisibility.from;
+        g_menuSession = menupresent::presentedMenu.Reset(&opacity);
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuPointer.Request(nullptr);
         // Keep the original in-game clip until this menu is dismissed. Focus
         // loss can release the OS clip before Minecraft has reestablished it.
         DropPendingMenuInput();
+        BeginMenuOpening(ZoomTimeMs(), opacity);
         LogZoomStatus("client-menu-suspended");
     }
 
@@ -4119,6 +4148,7 @@ namespace
         g_menuSession = menupresent::presentedMenu.Reset();
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuVisibility = {};
+        g_menuOpeningPending = false;
         g_switchMotion = {};
         g_switchesMoving = false;
         g_displayedPage.reset();
@@ -4151,6 +4181,7 @@ namespace
         g_menuKeyboardSelection = state.keyboard;
         g_homeMotion = frame.bitmap->geometry->home;
         SetMenuScroll(state.primary.scroll);
+        g_menuOpeningPending = false;
         g_menuVisibility = {frame.opacity, frame.opacity};
         g_menuVisibility.Animate(0, ZoomTimeMs(), 140, true);
         return true;
@@ -4257,8 +4288,7 @@ namespace
     void ReverseMenuClose(double now)
     {
         const float displayed = menupresent::presentedMenu.Reopen();
-        g_menuVisibility = {displayed, displayed};
-        g_menuVisibility.Animate(1, now, 150, true);
+        BeginMenuOpening(now, displayed);
         // The closing bitmap kept the page stationary while opacity changed.
         const float offset = g_displayedPage->offset;
         g_pageSlide = {offset, 0, now, 150 * std::abs(offset)};
@@ -4308,8 +4338,7 @@ namespace
             g_menuFpsEnabled = fpsSettings.enabled;
             g_menuFpsSize = fpsSettings.fontSize;
             if (!StartMenuDrawing(menupresent::window.load())) return;
-            g_menuVisibility.Animate(1, now, 150, true);
-            menuOpacity.store(g_menuVisibility.At(now, true));
+            BeginMenuOpening(now);
             g_displayedPage.reset();
             g_outgoingPage.reset();
             g_pendingNavigation.reset();
@@ -4424,7 +4453,31 @@ namespace
             return;
         }
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
-        if (!input.Fits(width, height) || input.geometry->page != g_menuNavigation.page) return;
+        if (!input.Fits(width, height)) return;
+        if (input.geometry->page != g_menuNavigation.page || ChangingMenuPage() || g_pendingNavigation)
+        {
+            // The player can pick another destination before the first slide
+            // appears. Only navigate from the captured page. Never apply its
+            // index to another page's toggles, settings or slider tracks.
+            if (g_menuDrag || !input.state || event.kind == MenuMouseEvent::Wheel) return;
+            const int hit = input.Hit(event.x, event.y, width, height);
+            if (hit < 0) return;
+            Navigation target{input.geometry->page, hit};
+            const auto control = target.Selected();
+            if (target.page == Page::Home)
+            {
+                if ((event.kind == MenuMouseEvent::Left) != (control == Settings) || !target.OpenSettings()) return;
+            }
+            else if (event.kind == MenuMouseEvent::Left && control == Avatar) target.Show(Page::Home);
+            else return;
+            if (target.page == (g_pendingNavigation ? g_pendingNavigation->page : g_menuNavigation.page)) return;
+            g_menuNavigation = target;
+            g_menuHasSelection = g_menuKeyboardSelection = false;
+            g_menuFeedback.clear();
+            AnimatePageChange(input);
+            g_menuDirty = true;
+            return;
+        }
         if (g_menuDrag)
         {
             if (event.kind != MenuMouseEvent::Left) return;
@@ -4478,6 +4531,7 @@ namespace
                         // so the thumb stays under the grab point until release.
                         const float offset = frame.offset;
                         if (frame.outgoingHome) g_outgoingPage = MenuPage{*frame.outgoingHome, 0, offset - 1};
+                        g_menuOpeningPending = false;
                         g_menuVisibility = {opacity, opacity};
                         g_pageSlide = {offset, offset};
                         g_menuDrag = SliderDrag{control, event.x, parts.track.Width * MenuScale(opacity),
@@ -4535,7 +4589,7 @@ namespace
             std::move(g_menuMouseEvents.begin(), g_menuMouseEvents.begin() + count, events.begin());
         }
         // Each event retains the presentation visible when it was queued.
-        for (size_t i = 0; i < count && g_displayedPage && !ChangingMenuPage(); ++i) UseMenuMouseEvent(events[i]);
+        for (size_t i = 0; i < count && g_displayedPage; ++i) UseMenuMouseEvent(events[i]);
     }
 
     bool PublishClientMenu(HWND window)
@@ -4558,7 +4612,7 @@ namespace
         // including ticks with no new bitmap to prepare.
         ContinueNavigation();
         const double now = ZoomTimeMs();
-        const float opacity = g_menuVisibility.At(now, true);
+        const float opacity = SampleMenuVisibility(now);
         menuOpacity.store(opacity);
         const bool animate = now - g_menuFrameTime >= 8 && ((g_outgoingPage && !g_menuDrag) || g_switchesMoving);
         g_menuDirty |= animate;

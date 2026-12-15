@@ -7,6 +7,7 @@
 #include <array>
 #include <intrin.h>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 namespace clientmenu
@@ -218,12 +219,20 @@ namespace clientmenu
         class PresentedMenu
         {
         public:
-            uint64_t Reset()
+            uint64_t Reset(float* lastOpacity = nullptr)
             {
                 std::lock_guard lock(mutex_);
+                if (lastOpacity && shown_.bitmap) *lastOpacity = shown_.opacity;
                 visible_ = {};
                 shown_ = {};
+                firstShown_.reset();
                 return ++session_;
+            }
+
+            std::optional<LARGE_INTEGER> FirstShown()
+            {
+                std::lock_guard lock(mutex_);
+                return firstShown_;
             }
 
             MenuFrame Begin()
@@ -237,6 +246,7 @@ namespace clientmenu
                 std::lock_guard lock(mutex_);
                 // Discard pending input and any completion already in flight.
                 visible_ = {};
+                firstShown_.reset();
                 last_ = menuSerial.load();
                 session = ++session_;
                 std::atomic_store(&pixels, shown_.bitmap);
@@ -274,7 +284,10 @@ namespace clientmenu
                     // The frozen closing bitmap can update the displayed
                     // opacity but cannot restore its expired input session.
                     if (current && shown_.bitmap)
+                    {
+                        if (!firstShown_) QueryPerformanceCounter(&firstShown_.emplace());
                         input = {rendered.bitmap->geometry, rendered.opacity, rendered.bitmap->state};
+                    }
                 }
                 if (visible_.geometry == input.geometry && visible_.opacity == input.opacity) return false;
                 visible_ = std::move(input);
@@ -285,6 +298,7 @@ namespace clientmenu
             std::mutex mutex_;
             MenuInput visible_;
             MenuFrame shown_;
+            std::optional<LARGE_INTEGER> firstShown_;
             uint64_t session_ = 0, last_ = 0;
         };
         inline PresentedMenu presentedMenu;

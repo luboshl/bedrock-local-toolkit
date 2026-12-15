@@ -4595,6 +4595,7 @@ namespace
             const auto now = double(GetTickCount64());
             animation.Update(true, closing, now, previous ? previous->Progress(now) : 0);
             notice->animation = animation;
+            notice->presentationTimed = !closing;
             if (animation.outgoing > 0) notice->outgoing = previous;
             std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(std::move(notice)));
             return true;

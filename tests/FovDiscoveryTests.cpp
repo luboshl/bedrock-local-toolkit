@@ -766,6 +766,7 @@ namespace
             "an unprepared painter leaves startup available for a later attempt");
         auto stale = std::make_shared<NoticePixels>();
         stale->animation.Update(true, false, 1);
+        stale->presentationTimed = true;
         session.animation = stale->animation;
         session.gate = CreateMutexW(nullptr, TRUE, nullptr);
         std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(stale));
@@ -775,6 +776,8 @@ namespace
         stale->Presented(1, S_OK, S_OK, true, 50);
         auto pixels = std::make_shared<NoticePixels>();
         pixels->animation.Update(true, false, 100);
+        Check(pixels->Progress(400) == 1, "standalone composition can sample the fully visible startup hold");
+        pixels->presentationTimed = true;
         session.animation = pixels->animation;
         const auto edge = pixels->Progress(100);
         pixels->Presented(0, S_OK, S_OK, true, 110);

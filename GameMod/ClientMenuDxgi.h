@@ -34,13 +34,16 @@ namespace clientmenu
         static constexpr UINT width = 864, height = 264;
         BYTE bgra[width * height * 4];
         Notification animation;
+        // Standalone composition samples the supplied timeline. A live
+        // startup notice uses the first confirmed presentation as its origin.
+        bool presentationTimed = false;
         std::shared_ptr<const NoticePixels> outgoing;
         mutable std::atomic<ULONGLONG> firstPresented{0};
         mutable std::atomic<bool> failed{false};
 
         float Progress(double now) const
         {
-            if (animation.kind != Notice::Started) return animation.Progress(now);
+            if (!presentationTimed || animation.kind != Notice::Started) return animation.Progress(now);
             // Until the first successful frame, offer the same partially
             // visible leading edge. Preparation time cannot spend the hold.
             const auto first = firstPresented.load();

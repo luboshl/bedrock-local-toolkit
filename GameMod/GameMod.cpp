@@ -541,18 +541,26 @@ namespace
     ZoomWheelInput g_pendingZoomWheel;
     LONG g_zoomWheelRemainder = 0;
     LONG g_blockedWheelDirection = 0;
+    bool g_approachingWheelLimit = false;
     std::mutex g_zoomWheelMutex;
 
     void PublishWheelLimit(const FovZoomState& zoom)
     {
-        // Share only the saturated direction with input callbacks. Drop excess
-        // complete and fractional travel even when it arrived during validation.
+        // A completed reversal cancels an unfinished approach, including a
+        // reversal queued while the worker was validating the previous batch.
         const auto target = zoom.transitionActive ? zoom.transitionTargetValue : zoom.displayedValue;
         const LONG blocked = target == kZoomMinimumFov ? 1 : target == kZoomMaximumFov ? -1 : 0;
         std::lock_guard lock(g_zoomWheelMutex);
+        g_approachingWheelLimit = blocked && target != zoom.displayedValue;
+        const auto pendingDirection = static_cast<long long>(blocked) * g_pendingZoomWheel.steps;
+        if (g_approachingWheelLimit && (pendingDirection < 0 || g_pendingZoomWheel.reversed))
+        {
+            g_blockedWheelDirection = 0;
+            return;
+        }
         g_blockedWheelDirection = blocked;
         if (blocked * g_zoomWheelRemainder > 0) g_zoomWheelRemainder = 0;
-        if (static_cast<long long>(blocked) * g_pendingZoomWheel.steps > 0) g_pendingZoomWheel = {};
+        if (pendingDirection > 0) g_pendingZoomWheel = {};
     }
 
     ZoomWheelInput TakeZoomWheelInput()
@@ -567,6 +575,7 @@ namespace
         g_pendingZoomWheel = {};
         g_zoomWheelRemainder = 0;
         g_blockedWheelDirection = 0;
+        g_approachingWheelLimit = false;
     }
 
     volatile LONG g_rawWheelEventLogged = 0;
@@ -1174,17 +1183,28 @@ namespace
             !readZoomFloat(L"CameraSmoothingStrength", 1.0f, 10.0f, loaded.cameraSmoothingStrength)) return false;
         // Distinct keys disambiguate signed values from old positive percentages.
         // Each control can migrate independently, without rewriting the user's INI.
-        const auto sensitivity = [&](const wchar_t* key, const wchar_t* legacy, float& target,
-            const wchar_t* older = nullptr)
+        const auto sensitivity = [&](const wchar_t* key, const wchar_t* legacy, float& target)
         {
             if (readValue(L"Zoom", key, value)) return parseFloat(value, -50, 50, target);
-            if (!readValue(L"Zoom", legacy, value) && !(older && readValue(L"Zoom", older, value))) return true;
+            if (!readValue(L"Zoom", legacy, value)) return true;
             if (!parseFloat(value, 0, 100, target)) return false;
             target -= 50;
             return true;
         };
+        // The old midpoint capped the implicit deep value. Keep that fallback
+        // independent of subsequent edits to either signed setting.
+        if (readValue(L"Zoom", L"SensitivityAtFov45", value) || readValue(L"Zoom", L"SensitivityAtFov25", value))
+        {
+            float percent;
+            if (parseFloat(value, 0, 100, percent))
+            {
+                loaded.sensitivityAtFov30 = percent - 50;
+                loaded.sensitivityAtFov1 = (std::min)(loaded.sensitivityAtFov1, loaded.sensitivityAtFov30);
+            }
+            else if (!readValue(L"Zoom", L"SensitivityOffsetAtFov30", value)) return false;
+        }
         if (!sensitivity(L"SensitivityOffsetAtFov100", L"SensitivityAtFov100", loaded.sensitivityAtFov100) ||
-            !sensitivity(L"SensitivityOffsetAtFov30", L"SensitivityAtFov45", loaded.sensitivityAtFov30, L"SensitivityAtFov25") ||
+            !readZoomFloat(L"SensitivityOffsetAtFov30", -50, 50, loaded.sensitivityAtFov30) ||
             !sensitivity(L"SensitivityOffsetAtFov1", L"SensitivityAtFov1", loaded.sensitivityAtFov1)) return false;
         const auto readDuration = [&](const wchar_t* key, const wchar_t* legacy, ULONGLONG& target)
         {
@@ -1996,6 +2016,9 @@ namespace
         g_zoomWheelRemainder = accumulated % WHEEL_DELTA;
         const LONG steps = accumulated / WHEEL_DELTA;
         if (!steps) return;
+        // Only a complete notch away makes travel back toward a pending
+        // target meaningful. At the actual stop, excess input stays inert.
+        if (g_approachingWheelLimit) g_blockedWheelDirection = 0;
         const bool wake = !g_pendingZoomWheel.steps;
         if (!wake && (steps < 0) != (g_pendingZoomWheel.steps < 0))
         {

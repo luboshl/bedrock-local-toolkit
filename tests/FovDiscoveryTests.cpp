@@ -554,6 +554,22 @@ namespace
         Check(!g_zoomConfig.allowUnsupportedGameVersion, "unsupported game version is refused by default");
         Check(!g_zoomConfig.cameraSmoothingEnabled && g_zoomConfig.cameraSmoothingStrength == 5,
             "existing configurations keep camera rotation smoothing disabled");
+        for (const auto key : {L"SensitivityAtFov25", L"SensitivityAtFov45"})
+        {
+            TemporaryToolkitConfig legacy;
+            legacy.Set(L"Zoom", key, L"3");
+            FovZoomState zoom;
+            zoom.displayedValue = 1;
+            Check(LoadZoomConfigFromPath(legacy.Path()) && SettingForRow(MenuSensitivity30).value == -47 &&
+                SettingForRow(MenuSensitivity1).value == -47 && ZoomCameraScale(zoom, g_zoomConfig) == .03f,
+                "legacy midpoint also supplies the missing deep sensitivity in the menu and camera");
+            legacy.Set(L"Zoom", L"SensitivityOffsetAtFov30", L"-50");
+            Check(LoadZoomConfigFromPath(legacy.Path()) && SettingForRow(MenuSensitivity30).value == -50 &&
+                SettingForRow(MenuSensitivity1).value == -47, "editing the midpoint leaves the imported deep value intact");
+            legacy.Set(L"Zoom", L"SensitivityOffsetAtFov1", L"50");
+            Check(LoadZoomConfigFromPath(legacy.Path()) && ZoomCameraScale(zoom, g_zoomConfig) == 1,
+                "explicit signed deep sensitivity remains independent");
+        }
         {
             TemporaryToolkitConfig mixed;
             mixed.Set(L"Zoom", L"SensitivityAtFov100", L"71");
@@ -1816,6 +1832,29 @@ namespace
         {
             ClearZoomWheelInput();
             const auto stop = direction > 0 ? kZoomMinimumFov : kZoomMaximumFov;
+            for (const bool queuedDuringValidation : {false, true})
+            {
+                fixture.Value(60);
+                g_zoom.displayedValue = 60;
+                Check(ScheduleZoomWheelTransition(g_zoom, direction * 100, 0), "target the wheel limit");
+                AdvanceZoomTransition(g_zoom.transitionDurationMs / 10);
+                const float interior = fixture.Value();
+                Check(interior == g_zoom.displayedValue && interior != stop && g_zoom.transitionTargetValue == stop,
+                    "the option is still moving toward a saturated target");
+                if (!queuedDuringValidation) PublishWheelLimit(g_zoom);
+                QueueZoomWheel(-direction * WHEEL_DELTA);
+                QueueZoomWheel(direction * WHEEL_DELTA);
+                if (queuedDuringValidation) PublishWheelLimit(g_zoom);
+                FovZoomState expected;
+                expected.displayedValue = interior;
+                Check(ScheduleZoomWheelTransition(expected, direction, 0) && TakeZoomWheelInput().Schedule(g_zoom) &&
+                    g_zoom.transitionTargetValue == expected.transitionTargetValue && g_zoom.initialSlope == 0,
+                    "the last complete reversal during approach starts a fresh notch from the written FOV");
+                AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
+                Check(fixture.Value() == expected.transitionTargetValue && fixture.Value() == g_zoom.displayedValue,
+                    "the option follows the final notch without carrying the earlier burst");
+                ClearZoomWheelInput();
+            }
             fixture.Value(60);
             g_zoom.displayedValue = 60;
             Check(ScheduleZoomWheelTransition(g_zoom, direction * 100, 0), "schedule a saturated wheel burst");

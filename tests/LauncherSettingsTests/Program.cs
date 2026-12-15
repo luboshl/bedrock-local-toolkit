@@ -76,6 +76,18 @@ try
     File.WriteAllText(path, "[Zoom]\r\n[zoom]\r\nFov=12\r\n");
     Check(Find(ToolkitSettings.Load(path).ZoomFields, "FirstPersonFov").Value == "25",
         "conventional INI uses the first section, as Win32 does");
+    foreach (var key in new[] { "SensitivityAtFov25", "SensitivityAtFov45" })
+    {
+        File.WriteAllText(path, $"[Zoom]\n{key}=3\n");
+        settings = ToolkitSettings.Load(path);
+        Check(settings.Validate() && Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value == "-47" &&
+            Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47", "legacy midpoint caps the missing deep default");
+        Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value = "-50";
+        settings = settings.Save();
+        Check(Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47", "signed midpoint edits preserve the imported deep value");
+        Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value = "50";
+        Check(Find(settings.Save().ZoomFields, "SensitivityOffsetAtFov1").Value == "50", "explicit deep sensitivity remains independent");
+    }
     File.WriteAllText(path, "[Zoom]\nSensitivityAtFov25=3\nSensitivityAtFov1=2.5\nTransitionDurationMs=125\nZoomOutDurationAtFov1Ms=850\n");
     settings = ToolkitSettings.Load(path);
     Check(settings.Validate() && Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value == "-47" &&

@@ -45,12 +45,14 @@ internal sealed class ToolkitSettings
         Add(Zoom, "ZoomOutDurationMs", "Out animation time (0–500 ms)",
             LegacyDuration("ZoomOutDurationAtFov1Ms", "500"), IntegerInRange(0, 500));
         var sensitivity = NumberInRange(-50, 50);
+        var legacyMiddle = LegacySensitivity(document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25"), "-20");
+        var deepDefault = float.TryParse(legacyMiddle, NumberStyles.Float, CultureInfo.InvariantCulture, out var middle) &&
+            middle < -45 ? legacyMiddle : "-45";
         Add(Zoom, "SensitivityOffsetAtFov100", "100 FOV Sensitivity (−50 to 50)",
             LegacySensitivity(document.Get(Zoom, "SensitivityAtFov100"), "30"), sensitivity);
-        Add(Zoom, "SensitivityOffsetAtFov30", "30 FOV Sensitivity (−50 to 50)",
-            LegacySensitivity(document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25"), "-20"), sensitivity);
+        Add(Zoom, "SensitivityOffsetAtFov30", "30 FOV Sensitivity (−50 to 50)", legacyMiddle, sensitivity);
         Add(Zoom, "SensitivityOffsetAtFov1", "1 FOV Sensitivity (−50 to 50)",
-            LegacySensitivity(document.Get(Zoom, "SensitivityAtFov1"), "-45"), sensitivity);
+            LegacySensitivity(document.Get(Zoom, "SensitivityAtFov1"), deepDefault), sensitivity);
         Add(Zoom, "CameraSmoothingEnabled", "Smooth mouse rotation during Zoom", "false", NormalizeBoolean, toggle: true);
         Add(Zoom, "CameraSmoothingStrength", "Camera smoothing (1–10)", "5", NumberInRange(1, 10));
         Add("nametag", "show_when_hud_hidden", "Show your nametag when the HUD is hidden", "true",

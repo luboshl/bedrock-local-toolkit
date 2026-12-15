@@ -11,7 +11,7 @@ internal static class GameModuleLauncher
 {
     internal const string ProcessName = "Minecraft.Windows";
     internal const string PackageFamily = "Microsoft.MinecraftUWP_8wekyb3d8bbwe";
-    private const string ExpectedPackageFullName = "Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe";
+    internal const string ExpectedPackageFullName = "Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe";
     private const ushort ImageFileMachineUnknown = 0;
     private const ushort ImageFileMachineAmd64 = 0x8664;
     private const uint ErrorInsufficientBuffer = 122;
@@ -169,6 +169,7 @@ internal static class GameModuleLauncher
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot load the local GameMod.dll to inspect its exports.");
         }
 
+        var started = false;
         try
         {
             var kernel32 = NativeMethods.GetModuleHandleW("kernel32.dll");
@@ -315,6 +316,7 @@ internal static class GameModuleLauncher
                 throw;
             }
 
+            started = true;
             // Initialization is asynchronous. Report actual readiness, never
             // equate a successfully created worker with a verified FOV target.
             var remoteReadiness = RelocateAddress(targetProcess, localReadiness);
@@ -357,6 +359,13 @@ internal static class GameModuleLauncher
                 3 => "Full Bright rejected: profile validation or safe installation failed. See the log for details.",
                 _ => "Full Bright is preparing; check the Client Menu and diagnostic log for status."
             });
+        }
+        catch (Exception ex) when (started && !targetProcess.HasExited &&
+            ex is InvalidOperationException or Win32Exception or TimeoutException)
+        {
+            // Losing optional status readback after the client started must
+            // not display ERROR on top of a working client or its F10 notice.
+            log($"Module started, but feature readiness diagnostics failed: {ex.Message}");
         }
         finally
         {

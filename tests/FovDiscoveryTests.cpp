@@ -806,6 +806,20 @@ namespace
         SetMenuScroll(0);
         const Layout zoom(1280, 720, g_menuNavigation);
         const RowParts fov(zoom.Find(MenuFirstFov)->rect, MenuFirstFov);
+        const auto initial = g_zoomConfig.firstPersonFov;
+        menuOpacity.store(.25f);
+        g_displayedPage = MenuPage{MenuView(), 0, .1f};
+        const float visibleThumb = fov.track.X + .1f * zoom.panel.Width +
+            SettingForRow(MenuFirstFov).Progress() * fov.track.Width;
+        const int pressedX = int(640 + (visibleThumb - 640) * MenuScale(.25f));
+        UseMenuMouseEvent({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
+        Check(g_menuDrag && g_menuDrag->control == MenuFirstFov, "the animated thumb accepts a press at its visible position");
+        menuOpacity.store(1);
+        g_displayedPage.reset();
+        g_menuDrag->track = fov.track;
+        MoveSlider(pressedX);
+        FinishSliderDrag(pressedX);
+        Check(g_zoomConfig.firstPersonFov == initial, "a stationary grab during slide and scale preserves the exact value");
         const int center = int(fov.track.X + fov.track.Width / 2);
         UseMenuMouseEvent({MenuMouseEvent::Left, center, int(fov.track.Y)});
         Check(g_menuDrag && g_zoomConfig.firstPersonFov == 70 && MenuView().values[MenuFirstFov] == L"70",
@@ -874,9 +888,23 @@ namespace
             Check(g_menuNavigation.Selected() == control, "keyboard reaches the slider after its switch");
         }
         g_menuNavigation.Show(Page::Home);
+        g_displayedPage = MenuPage{MenuView(), 0, 0};
         const auto gear = Layout(1280, 720, g_menuNavigation).Find(Settings)->rect;
         UseMenuMouseEvent({MenuMouseEvent::Left, int(gear.X + gear.Width / 2), int(gear.Y + gear.Height / 2)});
         Check(g_menuNavigation.page == Page::General, "clicking the gear opens General immediately");
+        Check(g_outgoingPage && g_outgoingPage->view.navigation.page == Page::Home &&
+            g_pageSlide.At(g_pageSlide.start + 75) == .5f, "Home exits left as General arrives");
+        g_menuNavigation.Show(Page::Home);
+        AnimatePageChange();
+        Check(!g_outgoingPage && g_pageSlide.At(g_pageSlide.start) == 0,
+            "returning before a paint cancels the queued slide");
+        g_menuNavigation.Show(Page::General);
+        g_displayedPage = MenuPage{MenuView(), 0, .25f};
+        g_menuNavigation.Show(Page::Home);
+        AnimatePageChange();
+        Check(g_pageSlide.from == -.75f && g_pageSlide.to == 0, "return animation starts at the displayed offset");
+        ClearMenuFrame();
+        g_pageSlide = {};
         ApplyLiveZoomConfig(previousConfig);
         g_toolkitConfigPath = previousPath;
         g_menuNavigation.Show(Page::Home);
@@ -1317,6 +1345,39 @@ namespace
         Queue first, second;
         Check(SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&first))) &&
             SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&second))), "create test queues");
+        DXGI_SWAP_CHAIN_DESC1 surface{};
+        surface.Width = 640;
+        surface.Height = 360;
+        surface.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        surface.SampleDesc.Count = 1;
+        surface.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        surface.BufferCount = 2;
+        surface.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        ComPtr<IDXGISwapChain1> chain;
+        ComPtr<IDXGISwapChain3> chain3;
+        if (SUCCEEDED(factory->CreateSwapChainForComposition(first.Get(), &surface, nullptr, &chain)) &&
+            SUCCEEDED(chain.As(&chain3)))
+        {
+            DxgiPainter testPainter;
+            auto banner = std::make_shared<NoticePixels>();
+            banner->animation.Update(true, false, double(GetTickCount64()) - 500);
+            Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), {}, banner)),
+                "render a rounded notification over the scene without opening Client Menu");
+            auto menu = std::make_shared<MenuPixels>();
+            menu->width = 320;
+            menu->height = 180;
+            menu->blur = 3;
+            menu->bgra.resize(menu->width * menu->height * 4);
+            menuOpacity.store(.5f);
+            Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, banner)),
+                "render an animated menu under a notification");
+            menuOpacity.store(1);
+            Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, {})),
+                "menu continues after a notification leaves");
+            testPainter.Reset();
+            std::puts("Client Menu D3D12 WARP composition tests passed.");
+        }
+        else std::puts("Client Menu composition skipped (composition swap chain unavailable).");
 
         RecordSubmission(first.Get());
         bool isolated = false;

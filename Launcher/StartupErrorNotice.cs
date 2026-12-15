@@ -1,0 +1,134 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+
+namespace MinecraftClient.Launcher;
+
+// Keep the failure path independent of the DLL and of the game's graphics device.
+internal static class StartupErrorNotice
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Bounds { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Bounds bounds);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref System.Drawing.Point point);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
+    [DllImport("user32.dll")] private static extern nint GetWindowLongPtrW(nint window, int index);
+    [DllImport("user32.dll")] private static extern nint SetWindowLongPtrW(nint window, int index, nint value);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetPackagePathByFullName(string package, ref uint length, StringBuilder path);
+
+    private static Typeface TitleFont()
+    {
+        // Never resolve a font relative to a process that failed verification.
+        // The supported package may still be installed if module loading failed.
+        var path = new StringBuilder(32768);
+        var length = (uint)path.Capacity;
+        if (GetPackagePathByFullName(GameModuleLauncher.ExpectedPackageFullName, ref length, path) == 0)
+        {
+            var file = Path.Combine(path.ToString(), @"data\resource_packs\vanilla\font\minecraft-ten.ttf");
+            try
+            {
+                if (File.Exists(file))
+                {
+                    var family = new FontFamily(new Uri(file).AbsoluteUri + "#Minecraft Ten");
+                    var font = new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+                    if (font.TryGetGlyphTypeface(out _)) return font;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Incomplete installations may be the reason we are showing ERROR.
+            }
+        }
+        return new Typeface("Minecraftia, Segoe UI Bold");
+    }
+
+    private static Rect Anchor(nint game, Matrix toDip)
+    {
+        var origin = new System.Drawing.Point();
+        if (game != 0 && !IsIconic(game) && GetClientRect(game, out var client) &&
+            client.Right >= 120 && client.Bottom >= 120 && ClientToScreen(game, ref origin))
+        {
+            return new Rect(toDip.Transform(new Point(origin.X, origin.Y)),
+                toDip.Transform(new Point(origin.X + client.Right, origin.Y + client.Bottom)));
+        }
+        return new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+    }
+
+    internal static async Task ShowAsync(nint game)
+    {
+        var window = new Window
+        {
+            WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true,
+            Background = Brushes.Transparent, ShowActivated = false, ShowInTaskbar = false, Topmost = true,
+            Focusable = false, IsHitTestVisible = false, Opacity = 0, WindowStartupLocation = WindowStartupLocation.Manual
+        };
+        try
+        {
+            var handle = new WindowInteropHelper(window).EnsureHandle();
+            const int extendedStyle = -20, transparent = 0x20, toolWindow = 0x80, noActivate = 0x08000000;
+            var styles = GetWindowLongPtrW(handle, extendedStyle);
+            SetWindowLongPtrW(handle, extendedStyle, styles | transparent | toolWindow | noActivate);
+            if ((GetWindowLongPtrW(handle, extendedStyle) & (transparent | noActivate)) != (transparent | noActivate))
+                throw new InvalidOperationException("Could not make the error notice click-through.");
+
+            var source = HwndSource.FromHwnd(handle);
+            var area = Anchor(game, source.CompositionTarget.TransformFromDevice);
+            var h = Math.Min(Math.Max(36, area.Height * .068), Math.Min(area.Height * .14, area.Width * .18));
+            window.Width = 4.32 * h;
+            window.Height = 1.32 * h;
+            window.Left = area.Left + (area.Width - window.Width) / 2;
+            window.Top = area.Top - window.Height;
+            var panel = new Grid { Margin = new Thickness(.16 * h) };
+            var shape = new RectangleGeometry(new Rect(0, 0, 4 * h, h), .2 * h, .2 * h);
+            var shadow = new RectangleGeometry(new Rect(0, .106 * h, 4 * h, h), .2 * h, .2 * h);
+            panel.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = new CombinedGeometry(GeometryCombineMode.Exclude, shadow, shape),
+                Fill = new SolidColorBrush(Color.FromArgb(173, 0, 0, 0))
+            });
+            panel.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = shape, Fill = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255)),
+                Effect = new DropShadowEffect { BlurRadius = h * .14, Opacity = .85, ShadowDepth = 0 }
+            });
+            var text = new FormattedText("ERROR", System.Globalization.CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight, TitleFont(),
+                120, Brushes.White, VisualTreeHelper.GetDpi(window).PixelsPerDip);
+            panel.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = text.BuildGeometry(new Point()), Fill = Brushes.White, Stretch = Stretch.Uniform,
+                Height = h * .46, HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Effect = new DropShadowEffect { BlurRadius = h * .08, Opacity = .65, ShadowDepth = 0 }
+            });
+            window.Content = panel;
+            window.Show();
+            // Ask DWM for the transient window backdrop where available. The
+            // rounded translucent panel and shadow also work without composition.
+            int backdrop = 3;
+            _ = DwmSetWindowAttribute(handle, 38, ref backdrop, sizeof(int));
+            var watch = Stopwatch.StartNew();
+            void Render(object? sender, EventArgs args)
+            {
+                var elapsed = watch.Elapsed.TotalMilliseconds;
+                var t = Math.Clamp(Math.Min(elapsed, 5440 - elapsed) / 220, 0, 1);
+                var progress = 1 - Math.Pow(1 - t, 3);
+                window.Opacity = progress;
+                window.Top = area.Top - window.Height + 1.56 * h * progress;
+            }
+            CompositionTarget.Rendering += Render;
+            try { await Task.Delay(5440); }
+            finally { CompositionTarget.Rendering -= Render; }
+        }
+        finally { window.Close(); }
+    }
+}

@@ -18,9 +18,9 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            var logged = LauncherLog.Write($"Startup failed: {ex}");
-            var message = logged ? $"{ex.Message}\n\nLog: {LauncherLog.FilePath}" : ex.Message;
-            MessageBox.Show(message, "Bedrock Local Toolkit", MessageBoxButton.OK, MessageBoxImage.Error);
+            await StartupFailure.ReportAsync(ex, LauncherLog.Write,
+                () => StartupErrorNotice.ShowAsync(GameStartup.GameWindow),
+                message => MessageBox.Show(message, "Bedrock Local Toolkit", MessageBoxButton.OK, MessageBoxImage.Error));
             Shutdown(1);
         }
     }

@@ -7,6 +7,7 @@ internal static class GameStartup
 {
     private const string GameAppId = GameModuleLauncher.PackageFamily + "!Game";
     private static readonly TimeSpan GameWait = TimeSpan.FromSeconds(90);
+    internal static nint GameWindow { get; private set; }
 
     internal static Task RunAsync(CancellationToken cancellationToken = default) =>
         Task.Run(async () =>
@@ -33,6 +34,8 @@ internal static class GameStartup
 
             Trace("Waiting for the Minecraft window (up to 90 seconds)…");
             var processId = await WaitForGameWindowAsync(cancellationToken).ConfigureAwait(false);
+            using (var game = Process.GetProcessById(processId))
+                GameWindow = game.MainWindowHandle;
             Trace(reused ? "Checking the existing Minecraft session…" : "Checking the new Minecraft session…");
             if (settings.AllowUnsupportedVersion)
                 Trace("Experimental compatibility enabled. Feature validation remains mandatory.");

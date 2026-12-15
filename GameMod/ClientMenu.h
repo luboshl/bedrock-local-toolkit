@@ -9,6 +9,73 @@ namespace clientmenu
     constexpr int kDefaultBlur = 3;
     constexpr int kMaxBlur = 8;
 
+    struct Motion
+    {
+        float from = 0, to = 0;
+        double start = 0, duration = 0;
+
+        float At(double now, bool easeOut = false) const
+        {
+            if (duration <= 0 || now >= start + duration) return to;
+            const float t = std::clamp(float((now - start) / duration), 0.f, 1.f);
+            const float eased = easeOut ? 1 - (1 - t) * (1 - t) * (1 - t) : t * t * (3 - 2 * t);
+            return from + (to - from) * eased;
+        }
+
+        void Animate(float target, double now, double milliseconds, bool easeOut = false)
+        {
+            if (target == to) return;
+            from = At(now, easeOut);
+            to = target;
+            start = now;
+            duration = milliseconds * std::abs(to - from);
+        }
+    };
+
+    inline float MenuScale(float opacity) { return .9f + .1f * opacity; }
+
+    inline float ToMenuCoordinate(int point, int extent, float opacity)
+    {
+        const float center = extent * .5f;
+        return center + (point - center) / MenuScale(opacity);
+    }
+
+    enum class Notice { None, Started, Closing };
+
+    struct Notification
+    {
+        static constexpr double kSlideMs = 220;
+        Notice kind = Notice::None;
+        double start = 0;
+        bool announced = false;
+
+        void Update(bool ready, bool closing, double now)
+        {
+            if (closing && kind != Notice::Closing)
+            {
+                kind = Notice::Closing;
+                announced = true;
+                start = now;
+            }
+            else if (!announced && ready)
+            {
+                kind = Notice::Started;
+                announced = true;
+                start = now;
+            }
+        }
+
+        double Duration() const { return 2 * kSlideMs + (kind == Notice::Closing ? 600 : 5000); }
+
+        float Progress(double now) const
+        {
+            if (kind == Notice::None) return 0;
+            const double elapsed = now - start;
+            const float t = std::clamp(float((std::min)(elapsed, Duration() - elapsed) / kSlideMs), 0.f, 1.f);
+            return 1 - (1 - t) * (1 - t) * (1 - t);
+        }
+    };
+
     enum class Page { Home, General, Zoom, Nametag, Fps };
     enum Control {
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,

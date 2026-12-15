@@ -110,7 +110,24 @@ try
         Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47.5" &&
         Find(settings.ShortcutsFields, "ClientMenu").Value == "F12" && File.ReadAllText(path).Contains("SensitivityAtFov25=3"),
         "new bindings and midpoint persist without overwriting legacy keys");
-    Console.WriteLine("Launcher settings tests passed.");
+    foreach (var failure in new Exception[] { new FileNotFoundException("Missing module"),
+        new InvalidOperationException("Unsupported package"), new TimeoutException("Initialization timeout") })
+    {
+        var entries = new List<string>();
+        await StartupFailure.ReportAsync(failure, message => { entries.Add(message); return true; },
+            () => { entries.Add("ERROR"); return Task.CompletedTask; }, entries.Add);
+        Check(entries.Count == 2 && entries[0].Contains(failure.Message) && entries[1] == "ERROR",
+            "a failed start logs the cause and displays one error without a modal dialog");
+        entries.Clear();
+        await StartupFailure.ReportAsync(failure, _ => false,
+            () => { entries.Add("ERROR"); return Task.CompletedTask; }, entries.Add);
+        Check(entries.SequenceEqual(["ERROR", failure.Message]), "retain the original error when logging fails");
+        entries.Clear();
+        await StartupFailure.ReportAsync(failure, _ => true,
+            () => Task.FromException(new InvalidOperationException()), entries.Add);
+        Check(entries.SequenceEqual([failure.Message]), "retain the original error when display fails");
+    }
+    Console.WriteLine("Launcher settings and startup error tests passed.");
 }
 finally
 {

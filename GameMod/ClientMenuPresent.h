@@ -136,6 +136,7 @@ namespace clientmenu
         }
 
         inline std::shared_ptr<const MenuPixels> pixels;
+        inline std::shared_ptr<const NoticePixels> noticePixels;
         inline DxgiPainter painter;
 
         struct Callback
@@ -175,15 +176,19 @@ namespace clientmenu
                         SUCCEEDED(chain3->GetDevice(IID_PPV_ARGS(&fromChain))) && fromQueue.Get() == fromChain.Get())
                     {
                         lastFrame.store(GetTickCount64());
-                        if (drawing.load() && GetForegroundWindow() == gameWindow)
+                        if (GetForegroundWindow() == gameWindow)
                         {
-                            const auto menu = std::atomic_load(&pixels);
-                            if (menu)
+                            const auto menu = drawing.load() ? std::atomic_load(&pixels) : nullptr;
+                            const auto notice = std::atomic_load(&noticePixels);
+                            if (menu || notice)
                             {
                                 std::lock_guard lock(graphicsMutex);
-                                const auto result = painter.Draw(chain3.Get(), candidate.Get(), menu);
-                                drawResult.store(result);
-                                if (SUCCEEDED(result)) lastDraw.store(GetTickCount64());
+                                const auto result = painter.Draw(chain3.Get(), candidate.Get(), menu, notice);
+                                if (menu)
+                                {
+                                    drawResult.store(result);
+                                    if (SUCCEEDED(result)) lastDraw.store(GetTickCount64());
+                                }
                             }
                         }
                     }
@@ -256,6 +261,7 @@ namespace clientmenu
             lastFrame.store(0);
             lastDraw.store(0);
             std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>{});
+            std::atomic_store(&noticePixels, std::shared_ptr<const NoticePixels>{});
             return true;
         }
     }

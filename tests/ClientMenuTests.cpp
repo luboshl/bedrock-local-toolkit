@@ -12,6 +12,53 @@ void Check(bool ok, const char* message)
     if (!ok) throw std::runtime_error(message);
 }
 
+void TestMotion()
+{
+    Motion opening;
+    opening.Animate(1, 100, 150, true);
+    Check(MenuScale(opening.At(100, true)) == .9f && opening.At(175, true) == .875f &&
+        opening.At(250, true) == 1, "menu fades from 90 percent scale and eases out");
+    opening.Animate(0, 175, 140, true);
+    Check(opening.At(175, true) == .875f && opening.At(320, true) == 0,
+        "interrupted opening closes from its current opacity");
+    Motion slide{1, 0, 100, 150};
+    Check(slide.At(125) > .9f && slide.At(175) == .5f && slide.At(225) < .1f && slide.At(250) == 0,
+        "Settings slide eases in and out over 150 ms");
+    for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud})
+    {
+        View view;
+        SwitchMotion switches;
+        view.navigation.Show(control == MenuNametagHud ? Page::Nametag : Page::Zoom);
+        Check(!switches.Sample(view, 100), "switches start at the stored state");
+        view.enabled[control] = true;
+        Check(switches.Sample(view, 150) && switches.Sample(view, 210) && view.switchPosition[control] == .5f,
+            "all switches share the same eased travel");
+        view.enabled[control] = false;
+        Check(switches.Sample(view, 210) && view.switchPosition[control] == .5f &&
+            !switches.Sample(view, 270) && view.switchPosition[control] == 0.f,
+            "reversed switches stay continuous and finish on the correct side");
+    }
+
+    Notification banner;
+    banner.Update(false, false, 1);
+    Check(banner.kind == Notice::None && !banner.announced, "preparing and failed startup never celebrate success");
+    banner.Update(true, false, 100);
+    Check(banner.kind == Notice::Started && banner.Progress(100) == 0 && banner.Progress(210) == .875f &&
+        banner.Progress(320) == 1 && banner.Progress(5320) == 1 && banner.Progress(5430) == .875f &&
+        banner.Progress(5540) == 0, "arrival and departure surround a five-second hold");
+    banner.Update(true, false, 8000);
+    Check(banner.Progress(8000) == 0 && banner.start == 100, "normal gameplay cannot replay the notice");
+    banner = {};
+    banner.Update(true, false, 0);
+    banner.Update(true, true, 600);
+    banner.Update(true, true, 800);
+    Check(banner.kind == Notice::Closing && banner.start == 600 && banner.Progress(850) == 1 &&
+        banner.Progress(1640) == 0, "F10 replaces success without overlap or an unbounded wait");
+    banner = {};
+    banner.Update(true, false, 2000);
+    Check(banner.kind == Notice::Started && banner.Progress(2300) == 1, "a new session announces separately");
+}
+
 void TestLayout()
 {
     Navigation nav;
@@ -267,6 +314,44 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
 {
     Painter painter;
     Check(painter.Start(avatarPath, fontPath, titlePath), "load avatar and game font");
+    {
+        View home, settings;
+        settings.navigation.Show(Page::Zoom);
+        Layout left(1280, 720, home.navigation, 0, -.5f), right(1280, 720, settings.navigation, 0, .5f);
+        Gdiplus::Bitmap transition(1280, 720, PixelFormat32bppPARGB);
+        Check(painter.Draw(transition, right, settings, &left, &home), "draw both pages during a slide");
+        const auto& panel = right.panel;
+        const auto& tile = left.Find(MenuDay)->rect;
+        const auto& row = right.Find(ActivationKey)->rect;
+        Gdiplus::Color oldPage, newPage, outside;
+        transition.GetPixel(int(tile.X + 8), int(tile.Y + tile.Height / 2), &oldPage);
+        transition.GetPixel(int(row.X + 5), int(row.Y + row.Height / 2), &newPage);
+        transition.GetPixel(int(panel.GetRight() + 40), int(row.Y + row.Height / 2), &outside);
+        Check(oldPage.GetA() >= 190 && newPage.GetA() >= 190 && !outside.GetA() &&
+            right.Hit(row.X + 5, row.Y + 5) == 1 && right.Hit(panel.GetRight() + 40, row.Y + 5) == -1,
+            "both page contents move inside the fixed panel and hidden portions cannot receive input");
+    }
+    for (const auto kind : {Notice::Started, Notice::Closing})
+    {
+        Gdiplus::Bitmap banner(864, 264, PixelFormat32bppPARGB);
+        Check(painter.DrawNotice(banner, kind), "rasterize a status notification");
+        int left = 864, right = 0, top = 264, bottom = 0, cyan = 0, white = 0;
+        for (int y = 0; y < 264; ++y)
+            for (int x = 0; x < 864; ++x)
+            {
+                Gdiplus::Color pixel;
+                banner.GetPixel(x, y, &pixel);
+                if (pixel.GetA() < 250) continue;
+                if (pixel.GetValue() == 0xff00ccff) ++cyan;
+                if (pixel.GetValue() == 0xffffffff) ++white;
+                left = (std::min)(left, x);
+                right = (std::max)(right, x);
+                top = (std::min)(top, y);
+                bottom = (std::max)(bottom, y);
+            }
+        Check(white && (cyan > 0) == (kind == Notice::Started) && std::abs(left + right - 863) < 4 &&
+            std::abs(top + bottom - 263) < 4, "centered notification ink uses cyan only for the startup brand");
+    }
     for (const auto [width, height] : {std::pair{320, 200}, {480, 320}, {320, 720}, {1280, 320}})
     {
         View view;
@@ -377,6 +462,14 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 bitmap.GetPixel(x, y, &left);
                 bitmap.GetPixel(other, y, &right);
                 Check(left.GetR() > right.GetR() && left.GetA() < 255, "OFF indicator on the left");
+                view.switchPosition[MenuNametagHud] = .5f;
+                Check(painter.Draw(bitmap, layout, view), "draw moving Nametag switch");
+                Gdiplus::Color middle;
+                bitmap.GetPixel((x + other) / 2, y, &middle);
+                bitmap.GetPixel(x, y, &left);
+                Check(middle.GetR() > 175 && left.GetR() < middle.GetR() && left.GetB() > left.GetR() &&
+                    left.GetA() < 255, "moving switch shows a centered indicator and intermediate tint together");
+                view.switchPosition[MenuNametagHud].reset();
                 view.enabled[MenuNametagHud] = true;
                 Check(painter.Draw(bitmap, layout, view), "draw enabled Nametag switch");
                 bitmap.GetPixel(x, y, &left);
@@ -467,6 +560,7 @@ int wmain(int argc, wchar_t** argv)
 {
     try
     {
+        TestMotion();
         TestLayout();
         if (argc >= 3)
         {

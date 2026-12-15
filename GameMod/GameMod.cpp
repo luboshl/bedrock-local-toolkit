@@ -544,13 +544,12 @@ namespace
     bool g_approachingWheelLimit = false;
     std::mutex g_zoomWheelMutex;
 
-    void PublishWheelLimit(const FovZoomState& zoom)
+    void PublishWheelLimitLocked(const FovZoomState& zoom)
     {
         // A completed reversal cancels an unfinished approach, including a
         // reversal queued while the worker was validating the previous batch.
         const auto target = zoom.transitionActive ? zoom.transitionTargetValue : zoom.displayedValue;
         const LONG blocked = target == kZoomMinimumFov ? 1 : target == kZoomMaximumFov ? -1 : 0;
-        std::lock_guard lock(g_zoomWheelMutex);
         g_approachingWheelLimit = blocked && target != zoom.displayedValue;
         const auto pendingDirection = static_cast<long long>(blocked) * g_pendingZoomWheel.steps;
         if (g_approachingWheelLimit && (pendingDirection < 0 || g_pendingZoomWheel.reversed))
@@ -561,6 +560,12 @@ namespace
         g_blockedWheelDirection = blocked;
         if (blocked * g_zoomWheelRemainder > 0) g_zoomWheelRemainder = 0;
         if (pendingDirection > 0) g_pendingZoomWheel = {};
+    }
+
+    void PublishWheelLimit(const FovZoomState& zoom)
+    {
+        std::lock_guard lock(g_zoomWheelMutex);
+        PublishWheelLimitLocked(zoom);
     }
 
     ZoomWheelInput TakeZoomWheelInput()
@@ -1213,11 +1218,11 @@ namespace
             value = TrimWhitespace(value);
             wchar_t* end = nullptr;
             errno = 0;
-            const unsigned long parsed = std::wcstoul(value.c_str(), &end, 10);
+            const long parsed = std::wcstol(value.c_str(), &end, 10);
             if (errno == ERANGE || end == value.c_str() || *end != L'\0' ||
-                (current ? parsed > 500 : parsed < 1 || parsed > 10'000))
+                (current ? parsed < 0 || parsed > 500 : parsed < 1 || parsed > 10'000))
                 return false;
-            target = (std::min)(parsed, 500UL);
+            target = (std::min)(parsed, 500L);
             return true;
         };
         if (!readDuration(L"ZoomInDurationMs", L"TransitionDurationMs", loaded.transitionDurationMs) ||
@@ -3360,14 +3365,25 @@ namespace
         if (nextValue != g_zoom.displayedValue)
         {
             const uintptr_t valueAddress = g_zoom.target.pattern + sizeof(float) * 2;
+            const bool firstWrite = g_zoom.displayedValue == g_zoom.transitionStartValue;
+            // A float sample can reach the limit before the timer expires.
+            // Serialize just that write and its publication with incoming notches.
+            std::unique_lock limitLock(g_zoomWheelMutex, std::defer_lock);
+            if (!g_zoom.restoring && (nextValue == kZoomMinimumFov || nextValue == kZoomMaximumFov))
+                limitLock.lock();
             if (!CompareExchangeFloat(valueAddress, g_zoom.displayedValue, nextValue))
             {
                 g_zoomRestorePending = true;
                 return;
             }
-            if (g_zoom.displayedValue == g_zoom.transitionStartValue)
-                LogZoomStatus(g_zoom.restoring ? "zoom-restore-first-fov-write" : "zoom-transition-first-fov-write");
             g_zoom.displayedValue = nextValue;
+            if (limitLock.owns_lock())
+            {
+                PublishWheelLimitLocked(g_zoom);
+                limitLock.unlock();
+            }
+            if (firstWrite)
+                LogZoomStatus(g_zoom.restoring ? "zoom-restore-first-fov-write" : "zoom-transition-first-fov-write");
         }
 
         if (complete)

@@ -570,6 +570,19 @@ namespace
             Check(LoadZoomConfigFromPath(legacy.Path()) && ZoomCameraScale(zoom, g_zoomConfig) == 1,
                 "explicit signed deep sensitivity remains independent");
         }
+        for (const auto key : {L"ZoomInDurationMs", L"ZoomOutDurationMs",
+            L"TransitionDurationMs", L"ZoomOutDurationAtFov1Ms"})
+        {
+            TemporaryToolkitConfig durations;
+            durations.Set(L"Zoom", key, L"125");
+            Check(LoadZoomConfigFromPath(durations.Path()), "load a valid duration before a bad edit");
+            const auto previous = g_zoomConfig;
+            durations.Set(L"Zoom", key, L"-4294967295");
+            Check(!LoadZoomConfigFromPath(durations.Path()) &&
+                g_zoomConfig.transitionDurationMs == previous.transitionDurationMs &&
+                g_zoomConfig.zoomOutDurationMs == previous.zoomOutDurationMs,
+                "a negative duration cannot wrap to one millisecond or replace the last valid settings");
+        }
         {
             TemporaryToolkitConfig mixed;
             mixed.Set(L"Zoom", L"SensitivityAtFov100", L"71");
@@ -1832,6 +1845,21 @@ namespace
         {
             ClearZoomWheelInput();
             const auto stop = direction > 0 ? kZoomMinimumFov : kZoomMaximumFov;
+            // The final sample can round to the exact float bound before the timer expires.
+            g_zoom.displayedValue = direction > 0 ? .505f : 139.f;
+            fixture.Value(g_zoom.displayedValue);
+            Check(ScheduleZoomWheelTransition(g_zoom, direction, 0), "schedule a notch close to the limit");
+            PublishWheelLimit(g_zoom);
+            AdvanceZoomTransition(g_zoom.transitionDurationMs * .99);
+            Check(fixture.Value() == stop && g_zoom.displayedValue == stop, "the option reaches the exact bound early");
+            QueueZoomWheel(-direction * WHEEL_DELTA);
+            QueueZoomWheel(direction * WHEEL_DELTA);
+            Check(TakeZoomWheelInput().Schedule(g_zoom), "excess input at the rounded limit cannot erase a reverse notch");
+            PublishWheelLimit(g_zoom);
+            AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
+            Check((fixture.Value() - stop) * direction > 0 && g_zoom.displayedValue == fixture.Value(),
+                "the first reverse notch moves the option away from the rounded limit");
+            ClearZoomWheelInput();
             for (const bool queuedDuringValidation : {false, true})
             {
                 fixture.Value(60);

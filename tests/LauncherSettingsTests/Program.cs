@@ -24,6 +24,12 @@ try
     Find(defaults.ZoomFields, "SensitivityOffsetAtFov1").Value = "50.01";
     Check(!defaults.Validate(), "out-of-range sensitivity rejected");
 
+    foreach (var key in new[] { "ZoomInDurationMs", "ZoomOutDurationMs", "TransitionDurationMs", "ZoomOutDurationAtFov1Ms" })
+    {
+        File.WriteAllText(path, $"[Zoom]\n{key}=-4294967295\n");
+        Check(!ToolkitSettings.Load(path).Validate(), "a large negative duration cannot wrap to one millisecond");
+    }
+
     var iniEncoding = new UTF8Encoding(true);
     const string original = """
         [Zoom]

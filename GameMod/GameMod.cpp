@@ -4147,9 +4147,13 @@ namespace
             g_menuNavigation = g_displayedPage->view.navigation;
             return;
         }
+        // A reversal brings back the rows that are still on screen. Capture
+        // their exact scroll before replacing or dropping the outgoing view.
+        const bool reversing = g_outgoingPage && g_outgoingPage->view.navigation.page == g_menuNavigation.page;
+        const float scroll = reversing ? g_outgoingPage->scroll : 0.f;
         // A second keyboard change may arrive before the first page was
         // painted. Preserve the last visible page or cancel a round trip.
-        if (!g_displayedPage && g_outgoingPage && g_outgoingPage->view.navigation.page == g_menuNavigation.page)
+        if (!g_displayedPage && reversing)
         {
             g_outgoingPage.reset();
             g_pageSlide = {};
@@ -4164,7 +4168,7 @@ namespace
         g_displayedPage.reset();
         g_homeMotion = {};
         g_switchMotion = {};
-        SetMenuScroll(0);
+        SetMenuScroll(scroll);
     }
 
     void ContinueNavigation()

@@ -4,6 +4,7 @@ using MinecraftClient.Launcher;
 var directory = Directory.CreateTempSubdirectory();
 try
 {
+    TestFreshStartup();
     File.WriteAllBytes(Path.Combine(directory.FullName, "GameMod.dll"), []);
     try
     {
@@ -35,7 +36,8 @@ try
     {
         using var active = new EventWaitHandle(false, EventResetMode.ManualReset,
             $@"Local\BedrockLocalToolkit-Active-{Environment.ProcessId}");
-        Check(!ModuleStartup.Active(Environment.ProcessId), "a closing session is not ready");
+        Check(ModuleStartup.HasSession(Environment.ProcessId) && !ModuleStartup.Active(Environment.ProcessId),
+            "a closing session is still owned and cannot be treated as an unused load");
         active.Set();
         Check(ModuleStartup.Active(Environment.ProcessId), "a completed session is ready for reuse");
         active.Reset();
@@ -203,6 +205,121 @@ finally
 }
 
 static SettingField Find(IEnumerable<SettingField> fields, string key) => fields.Single(field => field.Key == key);
+
+static void TestFreshStartup()
+{
+    var image = new ModuleStartup.Image("toolkit/GameMod.dll", 4096, 1024);
+    var reads = 0;
+    var observed = ModuleStartup.WaitForImage(() => ++reads == 1
+        ? throw new System.ComponentModel.Win32Exception() : image, TimeSpan.FromSeconds(1));
+    Check(observed == image && reads == 2, "a transient first inspection can recover within its deadline");
+    reads = 0;
+    try
+    {
+        ModuleStartup.WaitForImage(() =>
+        {
+            ++reads;
+            throw new InvalidOperationException("different module path");
+        }, TimeSpan.FromSeconds(1));
+        throw new Exception("explicit mismatch was ignored");
+    }
+    catch (InvalidOperationException) { }
+    Check(reads == 1, "an explicit path mismatch is never retried");
+    try
+    {
+        ModuleStartup.WaitForImage(() => null, TimeSpan.FromMilliseconds(50));
+        throw new Exception("missing proof of ownership was accepted");
+    }
+    catch (TimeoutException) { }
+    var loaded = true;
+    var released = 0;
+    var messages = new List<string>();
+    bool Release(nint address)
+    {
+        Check(loaded && address == image.Address, "only the fresh load can be released");
+        ++released;
+        loaded = false;
+        return true;
+    }
+
+    uint Start(Func<nint, uint> schedule, Func<ModuleStartup.Image?>? inspect = null,
+        Func<nint, bool>? releaseLoad = null, Func<nint>? resolve = null, uint receipt = 4096,
+        string? path = null) =>
+        ModuleStartup.StartFresh(image, path ?? image.Path, receipt, inspect ?? (() => loaded ? image : null),
+            resolve ?? (() => image.Address + 32), schedule, releaseLoad ?? Release, messages.Add);
+
+    static uint Rejected(nint entry) => throw new ModuleStartup.NotScheduled(5);
+    try { Start(Rejected); throw new Exception("scheduling failure was lost"); }
+    catch (ModuleStartup.NotScheduled) { }
+    Check(released == 1 && ModuleStartup.NeedsStart(() => loaded, () => false,
+        CancellationToken.None, TimeSpan.FromSeconds(1)), "a known unused load allows a fresh retry");
+    loaded = true;
+    Check(Start(_ => 1) == 1 && released == 1, "corrected launch starts once and keeps its module");
+    try { Start(Rejected, resolve: () => throw new IOException("transient lookup failure")); }
+    catch (IOException) { }
+    Check(released == 2, "an entry lookup failure before scheduling releases the verified unused load");
+    loaded = true;
+    foreach (var other in new ModuleStartup.Image?[]
+             { null, image with { Address = 8192 }, image with { Size = 512 }, image with { Path = "other/GameMod.dll" } })
+    {
+        var checks = 0;
+        try { Start(Rejected, () => ++checks == 1 ? image : other); }
+        catch (ModuleStartup.NotScheduled) { }
+        Check(checks == 2 && released == 2, "lost ownership or a changed image prevents cleanup");
+    }
+    foreach (var mismatch in new[] { "path", "receipt", "entry", "session" })
+    {
+        try
+        {
+            Start(_ => throw new Exception("unverified dispatch"),
+                () => mismatch == "session" ? null : image,
+                resolve: () => mismatch == "entry" ? 8192 : 4128,
+                receipt: mismatch == "receipt" ? 8192u : 4096u, path: mismatch == "path" ? "other.dll" : image.Path);
+            throw new Exception("expected rejection");
+        }
+        catch (InvalidOperationException) { }
+    }
+    foreach (var failure in new Exception[] { new TimeoutException(), new InvalidOperationException(),
+        new System.ComponentModel.Win32Exception() })
+    {
+        try { Start(_ => throw failure); }
+        catch (Exception ex) when (ReferenceEquals(ex, failure)) { }
+    }
+    Check(Start(_ => 0) == 0 && released == 2, "an uncertain or completed startup never gets launcher cleanup");
+
+    foreach (var same in new[] { false, true })
+    {
+        reads = 0;
+        try
+        {
+            Start(_ => throw new Exception("verification did not finish"), () =>
+                ++reads == 1 ? throw new IOException("transient inspection") : same ? image : null);
+            throw new Exception("inspection failure was lost");
+        }
+        catch (IOException) { }
+        Check(reads == 2 && released == (same ? 3 : 2),
+            "cleanup after a verification error requires a fresh, conclusive ownership check");
+        loaded = true;
+    }
+
+    foreach (var timeout in new[] { false, true })
+    {
+        var attempts = 0;
+        messages.Clear();
+        try
+        {
+            Start(Rejected, releaseLoad: _ =>
+            {
+                ++attempts;
+                if (timeout) throw new TimeoutException();
+                return false;
+            });
+            throw new Exception("expected scheduling failure");
+        }
+        catch (ModuleStartup.NotScheduled) { }
+        Check(attempts == 1 && messages.Count == 1, "failed cleanup is logged once and preserves the original error");
+    }
+}
 
 static void Check(bool condition, string description)
 {

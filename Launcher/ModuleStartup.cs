@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 
@@ -18,6 +19,92 @@ internal static class ModuleStartup
         if (!EventWaitHandle.TryOpenExisting($@"Local\BedrockLocalToolkit-Active-{processId}", out var signal))
             return false;
         using (signal) return signal.WaitOne(waitMs);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal static bool HasSession(int processId)
+    {
+        if (!EventWaitHandle.TryOpenExisting($@"Local\BedrockLocalToolkit-Active-{processId}", out var signal))
+            return false;
+        signal.Dispose();
+        return true; // An unsignaled session can be starting or closing.
+    }
+
+    internal readonly record struct Image(string Path, nint Address, int Size)
+    {
+        internal bool Matches(Image? current) => current is { } other &&
+            Address == other.Address && Size == other.Size &&
+            string.Equals(Path, other.Path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static Image WaitForImage(Func<Image?> inspect, TimeSpan timeout)
+    {
+        var clock = Stopwatch.StartNew();
+        do
+        {
+            try
+            {
+                if (inspect() is { } image) return image;
+            }
+            catch (Exception ex) when (ex is Win32Exception or IOException)
+            {
+                // Retry a transient inspection within the original deadline.
+                // An explicit identity mismatch is rejected by the caller.
+            }
+            Thread.Sleep(50);
+        }
+        while (clock.Elapsed < timeout);
+        throw new TimeoutException("The newly loaded toolkit could not be verified in time.");
+    }
+
+    internal sealed class NotScheduled(int error)
+        : Win32Exception(error, "Could not schedule toolkit initialization.") { }
+
+    // This transaction applies only to a confirmed fresh load. Once startup
+    // might have begun, its lifetime belongs exclusively to the worker.
+    internal static uint StartFresh(Image loaded, string expectedPath, uint loadResult,
+        Func<Image?> inspectUnused, Func<nint> resolve, Func<nint, uint> start,
+        Func<nint, bool> release, Action<string> log)
+    {
+        if (loadResult == 0 || loaded.Address == 0 || loaded.Size <= 0 ||
+            unchecked((uint)loaded.Address) != loadResult ||
+            !string.Equals(loaded.Path, expectedPath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The newly loaded toolkit could not be verified.");
+
+        void ReleaseUnused()
+        {
+            try
+            {
+                if (!loaded.Matches(inspectUnused()) || !release(loaded.Address))
+                    log("Could not confirm cleanup of the unused toolkit load.");
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or TimeoutException
+                or IOException or UnauthorizedAccessException)
+            {
+                log("Could not confirm cleanup of the unused toolkit load.");
+            }
+        }
+
+        nint entry;
+        Image? current;
+        try
+        {
+            entry = resolve();
+            current = inspectUnused();
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException)
+        {
+            ReleaseUnused();
+            throw;
+        }
+        if (entry < loaded.Address || entry - loaded.Address >= loaded.Size || !loaded.Matches(current))
+            throw new InvalidOperationException("The toolkit session changed before startup.");
+        try { return start(entry); }
+        catch (NotScheduled)
+        {
+            ReleaseUnused();
+            throw;
+        }
     }
 
     // Only the fresh-load path initializes a module. A same-path session

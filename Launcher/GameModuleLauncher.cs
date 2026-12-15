@@ -209,6 +209,7 @@ internal static class GameModuleLauncher
 
             var loadThreadCreated = false;
             var loadThreadFinished = false;
+            uint loadExitCode;
             try
             {
                 if (!NativeMethods.WriteProcessMemory(
@@ -251,7 +252,7 @@ internal static class GameModuleLauncher
                 }
 
                 loadThreadFinished = true;
-                if (!NativeMethods.GetExitCodeThread(loadThread, out var loadExitCode))
+                if (!NativeMethods.GetExitCodeThread(loadThread, out loadExitCode))
                 {
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot read the result of the remote call to LoadLibraryW.");
                 }
@@ -277,11 +278,31 @@ internal static class GameModuleLauncher
                 }
             }
 
-            _ = WaitForModule(targetProcess, "GameMod.dll", dllPath, TimeSpan.FromSeconds(5))
-                ?? throw new InvalidOperationException("GameMod.dll did not appear in the game module list after LoadLibraryW completed.");
+            static ModuleStartup.Image Identity(ProcessModule module) =>
+                new(Path.GetFullPath(module.FileName), module.BaseAddress, module.ModuleMemorySize);
 
-            var remoteStart = RelocateAddress(targetProcess, localStart);
-            var result = RunRemoteThread(game, remoteStart, IntPtr.Zero, "StartGameMod");
+            var loaded = ModuleStartup.WaitForImage(
+                () => currentModule() is { } module ? Identity(module) : null, TimeSpan.FromSeconds(5));
+
+            ModuleStartup.Image? InspectUnused()
+            {
+                EnsureSupportedTarget(InspectProcess(game, targetProcess.Id), allowUnsupportedGameVersion);
+                var current = currentModule();
+                return current is null || ModuleStartup.HasSession(targetProcess.Id) ? null : Identity(current);
+            }
+
+            bool ReleaseUnused(nint address)
+            {
+                var free = NativeMethods.GetProcAddress(kernel32, "FreeLibrary");
+                if (free == IntPtr.Zero) return false;
+                var remoteFree = RelocateAddress(targetProcess, free);
+                return RunRemoteThread(game, remoteFree, address, "FreeLibrary") != 0;
+            }
+
+            var result = ModuleStartup.StartFresh(loaded, dllPath, loadExitCode, InspectUnused,
+                () => RelocateAddress(targetProcess, localStart),
+                entry => RunRemoteThread(game, entry, IntPtr.Zero, "StartGameMod"),
+                ReleaseUnused, log);
             if (result != 1 || !ModuleStartup.Active(targetProcess.Id, 5000))
                 throw new InvalidOperationException("Toolkit initialization failed. Check the module logs.");
             log("The worker started. Check Client Menu or the feature logs for readiness.");
@@ -301,6 +322,7 @@ internal static class GameModuleLauncher
         using var thread = NativeMethods.CreateRemoteThread(process, IntPtr.Zero, UIntPtr.Zero, startAddress, parameter, 0, out _);
         if (thread.IsInvalid)
         {
+            if (operation == "StartGameMod") throw new ModuleStartup.NotScheduled(Marshal.GetLastWin32Error());
             throw new Win32Exception(Marshal.GetLastWin32Error(), $"Cannot create a remote thread for {operation}.");
         }
 
@@ -364,29 +386,6 @@ internal static class GameModuleLauncher
                 return module;
             }
         }
-
-        return null;
-    }
-
-    private static ProcessModule? WaitForModule(Process process, string moduleName, string expectedPath, TimeSpan timeout)
-    {
-        var deadline = DateTime.UtcNow + timeout;
-        do
-        {
-            var module = FindModule(process, moduleName);
-            if (module is not null)
-            {
-                if (!string.Equals(Path.GetFullPath(module.FileName), expectedPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException($"A different module with the same name is already loaded in the process: {module.FileName}");
-                }
-
-                return module;
-            }
-
-            Thread.Sleep(100);
-        }
-        while (DateTime.UtcNow < deadline);
 
         return null;
     }

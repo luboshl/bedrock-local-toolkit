@@ -894,6 +894,65 @@ namespace
         g_menuNavigation.Show(Page::Home);
     }
 
+    void TestScrolledPageReversal()
+    {
+        g_menuOpen.store(true);
+        menuOpacity.store(1);
+        g_menuSize = {1280, 720};
+        const auto click = [](const Gdiplus::RectF& rect, MenuMouseEvent::Kind kind)
+        {
+            UseMenuMouseEvent({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2)});
+        };
+        g_menuNavigation.Show(Page::Zoom);
+        const float bottom = static_cast<float>(Layout(1280, 720, g_menuNavigation).maxScroll);
+        for (const float scroll : {178.25f, bottom})
+        {
+            g_menuNavigation.Show(Page::Zoom);
+            SetMenuScroll(scroll);
+            const Layout zoom(1280, 720, g_menuNavigation, scroll);
+            g_displayedPage = MenuPage{MenuView(), scroll, 0};
+            click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
+            Check(g_menuNavigation.page == Page::Home && g_outgoingPage && g_outgoingPage->scroll == scroll,
+                "returning by avatar preserves the scrolled outgoing Zoom view");
+
+            ApplyMenuKey(VK_DOWN, true);
+            ApplyMenuKey(VK_APPS, true);
+            Check(g_menuNavigation.page == Page::Zoom && !g_outgoingPage && g_menuScroll == scroll &&
+                g_menuScrollTarget == scroll, "keyboard reversal before repaint keeps the original rows");
+
+            g_displayedPage = MenuPage{MenuView(), scroll, 0};
+            click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
+            constexpr float homeOffset = -.1f;
+            g_displayedPage = MenuPage{MenuView(), 0, homeOffset};
+            const Layout home(1280, 720, g_menuNavigation, 0, homeOffset);
+            click(home.Find(MenuZoom)->rect, MenuMouseEvent::Right);
+            const Layout reversed(1280, 720, g_menuNavigation, g_menuScroll, g_pageSlide.from);
+            Check(g_menuNavigation.page == Page::Zoom && !g_pendingNavigation &&
+                g_pageSlide.from == homeOffset + 1 && g_menuScroll == scroll && g_menuScrollTarget == scroll &&
+                g_menuScrollVelocity == 0 && reversed.scrollThumb.Y == zoom.scrollThumb.Y &&
+                reversed.Find(MenuSensitivity100) && reversed.Find(MenuSensitivity100)->rect.Y ==
+                    zoom.Find(MenuSensitivity100)->rect.Y,
+                "right-clicking the incoming Zoom tile keeps the visible row and thumb positions");
+
+            g_displayedPage = MenuPage{MenuView(), scroll, 0};
+            g_outgoingPage.reset();
+            click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
+            g_displayedPage = MenuPage{MenuView(), 0, homeOffset};
+            click(home.Find(Settings)->rect, MenuMouseEvent::Left);
+            Check(g_pendingNavigation && g_outgoingPage && g_outgoingPage->scroll == scroll,
+                "a different settings request preserves the outgoing rows while Home returns");
+            g_displayedPage->offset = 0;
+            g_outgoingPage.reset();
+            ContinueNavigation();
+            Check(g_menuNavigation.page == Page::General && g_menuScroll == 0,
+                "a different settings page starts at the top");
+            ClearMenuFrame();
+        }
+        g_menuOpen.store(false);
+        g_menuNavigation.Show(Page::Home);
+        g_pageSlide = {};
+    }
+
     void TestMenuSliders()
     {
         TemporaryToolkitConfig config;
@@ -2450,6 +2509,7 @@ int main()
         TestNoticePresentation();
         TestMenuBlur();
         TestMenuSliders();
+        TestScrolledPageReversal();
         TestFpsCounterConfig();
         TestFpsCounterPresentation();
         TestFpsCounterOverlayLifecycle();

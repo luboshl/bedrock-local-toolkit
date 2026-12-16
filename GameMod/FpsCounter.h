@@ -334,9 +334,12 @@ namespace fpscounter
                 SetThreadDpiAwarenessContext(previousDpiContext);
                 return;
             }
+            // During an F11 transition Windows can leave an unowned popup behind
+            // Minecraft even after a request for HWND_TOPMOST. An owned popup
+            // stays above this game window without activating or moving it.
             HWND window = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                kWindowClass, L"FPS counter", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, module_, nullptr);
+                kWindowClass, L"FPS counter", WS_POPUP, 0, 0, 0, 0, initialGameWindow, nullptr, module_, nullptr);
             if (window == nullptr)
             {
                 ReportStatus("fps-overlay-window-failed", true);
@@ -457,7 +460,7 @@ namespace fpscounter
                     }
                     if (!shown || !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST))
                         SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
                 }
                 else ShowWindow(window, SW_HIDE);
             }

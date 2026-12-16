@@ -1532,7 +1532,7 @@ namespace
                 std::memcmp(actual, expected, sizeof(expected)) == 0;
         };
         constexpr unsigned char wheelCall[] = {0xE8, 0x0D, 0x71, 0x26, 0x00};
-        constexpr unsigned char eventCall[] = {0xE8, 0x2C, 0x49, 0x66, 0x00};
+        constexpr unsigned char eventCall[] = {0xE8, 0x5C, 0x49, 0x66, 0x00};
         constexpr unsigned char wheelDelta[] = {
             0x8B, 0x9D, 0x20, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x85, 0xE8, 0x00, 0x00, 0x00, 0x2B, 0x58, 0x40,
             0x66, 0x85, 0xDB,
@@ -1540,10 +1540,10 @@ namespace
         // The native event now takes a 32-bit field before its final flag.
         constexpr unsigned char eventDataLoad[] = {0x44, 0x8B, 0xB4, 0x24, 0xC8, 0x00, 0x00, 0x00};
         constexpr unsigned char eventFlagLoad[] = {0x0F, 0xB6, 0x84, 0x24, 0xD0, 0x00, 0x00, 0x00};
-        if (!matchesCode(0xF256DB, eventDataLoad) || !matchesCode(0xF256FE, eventFlagLoad) ||
-            !matchesCode(0xB27E60, kNativeMouseEntries[0]) || !matchesCode(0xF256C0, kNativeMouseEntries[1]) ||
-            !matchesCode(0x8C0D4E, wheelCall) || !matchesCode(0x8C0D8F, eventCall) ||
-            !matchesCode(0x8C0CD1, wheelDelta)) return false;
+        if (!matchesCode(0xF4A64B, eventDataLoad) || !matchesCode(0xF4A66E, eventFlagLoad) ||
+            !matchesCode(0xB4CDA0, kNativeMouseEntries[0]) || !matchesCode(0xF4A630, kNativeMouseEntries[1]) ||
+            !matchesCode(0x8E5C8E, wheelCall) || !matchesCode(0x8E5CCF, eventCall) ||
+            !matchesCode(0x8E5C11, wheelDelta)) return false;
         if (!screens::Initialize(g_gameModuleBase, true))
         {
             LogZoomStatus("screen-profile-rejected", true);
@@ -2395,9 +2395,9 @@ namespace
             unsigned int index;
         };
         Hook hooks[] = {
-            { 0xB27E60, reinterpret_cast<void*>(&FilteredNativeMouseWheel),
+            { 0xB4CDA0, reinterpret_cast<void*>(&FilteredNativeMouseWheel),
                 reinterpret_cast<void**>(&g_originalNativeMouseWheel), &g_nativeMouseWheelTarget, 0 },
-            { 0xF256C0, reinterpret_cast<void*>(&FilteredNativeMouseEvent),
+            { 0xF4A630, reinterpret_cast<void*>(&FilteredNativeMouseEvent),
                 reinterpret_cast<void**>(&g_originalNativeMouseEvent), &g_nativeMouseEventTarget, 1 }
         };
         for (const Hook& hook : hooks)

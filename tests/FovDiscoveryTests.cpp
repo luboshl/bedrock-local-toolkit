@@ -488,17 +488,24 @@ namespace
 
     void TestToolkitConfig()
     {
-        BuildIdentity supportedIdentity{fov::kPackage, true, true, IMAGE_FILE_MACHINE_AMD64,
-            IMAGE_NT_OPTIONAL_HDR64_MAGIC, fov::kImageTimestamp, fov::kImageSize};
+        BuildIdentity supportedIdentity{L"Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe",
+            true, true, IMAGE_FILE_MACHINE_AMD64, IMAGE_NT_OPTIONAL_HDR64_MAGIC, 0x6B1C57C1, 0x149EE000};
         Check(EvaluateBuildStartup(supportedIdentity, false) == BuildStartupMode::Supported,
             "supported package and PE identity pass strict startup");
 
         BuildIdentity otherPackageVersion = supportedIdentity;
         otherPackageVersion.packageFullName =
-            L"Microsoft.MinecraftUWP_1.26.5204.0_x64__8wekyb3d8bbwe";
+            L"Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe";
         Check(EvaluateBuildStartup(otherPackageVersion, false) == BuildStartupMode::Rejected &&
             EvaluateBuildStartup(otherPackageVersion, true) == BuildStartupMode::Supported,
             "package version mismatch is strict by default and opt-in only when PE identity matches");
+
+        BuildIdentity previousBuild = otherPackageVersion;
+        previousBuild.timestamp = 0x6AFF85C6;
+        previousBuild.imageSize = 0x149C6000;
+        Check(EvaluateBuildStartup(previousBuild, false) == BuildStartupMode::Rejected &&
+            EvaluateBuildStartup(previousBuild, true) == BuildStartupMode::Diagnostic,
+            "26.70 cannot use 26.71 feature profiles");
 
         BuildIdentity otherPeIdentity = supportedIdentity;
         ++otherPeIdentity.timestamp;
@@ -1015,8 +1022,16 @@ namespace
         waitFor([&] { return !counter.Enabled(); }, "counter thread reloads disabled without restarting");
         config.Set(L"fps_counter", L"enabled", L"true");
         waitFor([&] { return counter.Enabled(); }, "counter thread reloads enabled without restarting");
+        // F11 can move the game in front of the hidden overlay before screen discovery finishes.
+        Check(GetWindow(counter.Window(), GW_OWNER) == gameWindow &&
+            SetWindowPos(gameWindow, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE),
+            "the hidden FPS popup belongs to the game during a display change");
         counter.Publish(gameWindow, true, true);
         waitFor([&] { return IsWindowVisible(counter.Window()); }, "verified source shows the FPS panel");
+        Check(GetWindow(counter.Window(), GW_OWNER) == gameWindow &&
+            (GetWindowLongPtrW(counter.Window(), GWL_EXSTYLE) & WS_EX_NOACTIVATE) &&
+            !(GetWindowLongPtrW(gameWindow, GWL_EXSTYLE) & WS_EX_TOPMOST),
+            "showing the owned non-activating FPS popup does not promote the game");
         const HWND firstPanel = counter.Window();
         RECT anchor{};
         Check(GetWindowRect(firstPanel, &anchor) &&
@@ -1045,7 +1060,8 @@ namespace
         counter.Publish(foregroundWindow, true, true);
         waitFor([&] { return IsWindowVisible(counter.Window()); }, "replacement target shows the FPS panel");
         RECT panel{}, target{};
-        Check(GetWindowRect(counter.Window(), &panel) && GetWindowRect(foregroundWindow, &target) &&
+        Check(GetWindow(counter.Window(), GW_OWNER) == foregroundWindow &&
+            GetWindowRect(counter.Window(), &panel) && GetWindowRect(foregroundWindow, &target) &&
             panel.left == target.left + 8 && panel.bottom == target.bottom - 8,
             "replacement panel is anchored inside the new target");
         Check(SetWindowPos(foregroundWindow, nullptr, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),

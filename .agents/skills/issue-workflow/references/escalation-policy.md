@@ -23,8 +23,9 @@ five review reservations. Leave room for verification after a fix.
 
 Immediately pause on CannotFix, conflicting requirements, missing permissions, exhausted
 limits or unresolved disagreement. Follow the disclosure check before reporting any evidence,
-attempted solutions, thread links or decisions. For missing live evidence, first have the
-implementer exercise the reviewed build on the dedicated test machine. If blocked, give the
+attempted solutions, thread links or decisions. For missing live evidence, follow the
+offline-first verification order in SKILL.md. Have the implementer exercise only the
+remaining game-dependent scenarios on the reviewed build when authorized. If blocked, give the
 maintainer a reproducible scenario and expected observation. Record who verified what.
 Optional live gaps belong in the report. A missing observation alone does not require a code fix.
 

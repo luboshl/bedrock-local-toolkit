@@ -15,9 +15,6 @@ namespace fov
     constexpr uintptr_t kOptionsVtableRva = 0x10463A30;
     constexpr uintptr_t kValueVtableRva = 0x10379490;
     constexpr uintptr_t kFovOptionOffset = 0x198;
-    // In the 1.26.7101.0 Options object, Camera sensitivity (mouse) is the
-    // FloatOption named ctrl_sensitivity2 / options.sensitivity. Its vtable
-    // and strings are matched before reading its live value.
     constexpr uintptr_t kPatternOffset = 0x10;
     constexpr uintptr_t kOwnerOffset = 0x8;
     constexpr uintptr_t kKeyOffset = 0x188;

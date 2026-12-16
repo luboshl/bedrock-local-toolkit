@@ -26,7 +26,9 @@ internal static class NoticeArtworkTests
         foreach (var (width, height, dpi) in new[] { (640, 360, 1.0), (1280, 720, 1.5), (3840, 2036, 2.5) })
         {
             var viewport = new NoticeArtwork(new Typeface("Segoe UI"), dpi);
-            foreach (var progress in new[] { 0, .5, 1, .7, .25, 0 })
+            VisualTreeHelper.SetRootDpi(viewport, new DpiScale(dpi, dpi));
+            var ink = new Dictionary<double, double>();
+            foreach (var progress in new[] { 0, .5, .65, 1, .7, .25, 0 })
             {
                 var layout = NoticeLayout.At(0, 0, width, height, 1 / dpi, 1 / dpi, progress);
                 viewport.Position(layout, progress);
@@ -45,7 +47,8 @@ internal static class NoticeArtworkTests
                     (int)(x * h) * 4 + 3];
                 void Expect(bool valid, string detail)
                 {
-                    if (!valid) throw new InvalidOperationException($"{detail} at {width}x{height}, progress {progress}");
+                    if (!valid) throw new InvalidOperationException(
+                        $"{detail} at {width}x{height}, {96 * dpi} DPI, progress {progress}");
                 }
 
                 if (progress == 0)
@@ -66,8 +69,29 @@ internal static class NoticeArtworkTests
                 if (progress < .5) continue;
                 Expect(Alpha(.45, .90) >= 25 * progress && Alpha(.45, .90) <= 80 * progress,
                     "the panel remains translucent during the fade");
-                var peak = pixels.Where((_, i) => i % 4 == 3).Max();
-                Expect(Math.Abs(peak - progress * 255) < 10, "white lettering fades with the panel and shadow");
+
+                // Cached glyph edges are resampled at the host DPI. Compare
+                // the premultiplied white ink above the panel fill while the
+                // entire label is visible, independent of any one pixel.
+                double total = 0;
+                var bright = 0;
+                var fill = Math.Ceiling(32 * progress);
+                for (var i = 0; i < pixels.Length; i += 4)
+                {
+                    var white = Math.Min(pixels[i], Math.Min(pixels[i + 1], pixels[i + 2]));
+                    total += Math.Max(0, white - fill);
+                    if (white >= 180 * progress) ++bright;
+                }
+                Expect(bright > .04 * h * h, $"expected visible white lettering, found {bright} bright pixels");
+                if (progress >= .65) ink.Add(progress, total); // The top of the text is clipped at .5.
+            }
+            foreach (var (progress, total) in ink)
+            {
+                var fraction = total / ink[1];
+                if (Math.Abs(fraction - progress) > .04)
+                    throw new InvalidOperationException(
+                        $"ERROR lettering at {width}x{height}, {96 * dpi} DPI, progress {progress}: " +
+                        $"observed {fraction:F3} of settled ink ({total}/{ink[1]})");
             }
         }
     }

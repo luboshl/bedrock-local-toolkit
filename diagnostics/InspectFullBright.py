@@ -50,7 +50,7 @@ def inspect_read(read, base):
 def inspect_snapshot(directory):
     root = Path(directory)
     metadata = json.loads((root / "image.json").read_text())
-    if metadata.get("timestamp") != "0x6aff85c6" or metadata.get("imageSize") != "0x149c6000":
+    if metadata.get("timestamp") != "0x6b1c57c1" or metadata.get("imageSize") != "0x149ee000":
         raise RuntimeError("Unsupported snapshot identity")
     code = (root / "text.bin").read_bytes()
     rva, size = next((rva, size) for name, rva, size in metadata["sections"] if name == ".text")

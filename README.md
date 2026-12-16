@@ -16,9 +16,9 @@ Use this software at your own risk. It is provided "as is", without warranties o
 
 ## Current build status
 
-The launcher supports **Bedrock v26.70 (package 1.26.7003.0 x64)**. The native profiles passed 161 static checks against the installed game image.
+The launcher supports **Bedrock v26.71 (package 1.26.7101.0 x64)**. The native profiles passed 165 static checks against the installed game image.
 
-In a local Overworld, the launcher started in strict mode. Live checks covered Zoom activation and restoration with the default T shortcut, ordinary T input in chat, the FPS display, both third-person Nametags with hidden HUD, the F7 toggle, the F6 sky and cloud change, the F8 lighting change, Client Menu rendering and blur settings, and safe detach. See the [specification](SPECIFICATION.md) for the verification limits.
+The launcher started Minecraft and reloaded the module in an existing session with strict checks enabled. Local Overworld checks covered held Zoom, wheel adjustment and restoration, ordinary T and K input in chat, the FPS display in windowed and F11 modes, both third-person Nametags with hidden HUD, the F7 toggle, the F6 sky and cloud change, the F8 lighting change, Client Menu rendering and blur settings, and safe detach. See the [specification](SPECIFICATION.md) for the verification limits.
 
 ## Features
 
@@ -112,7 +112,7 @@ Module shortcuts work only on verified gameplay screens. In chat, menus, and oth
 ## Compatibility
 
 - **Operating system:** Windows, x64.
-- **Verified game build:** `Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe`. Other versions are unsupported; the opt-in below permits an experimental launch attempt only.
+- **Verified game build:** `Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe`. Other versions are unsupported; the opt-in below permits an experimental launch attempt only.
 - **Game modes:** The toolkit targets local single-player and multiplayer without server setup or operator privileges. In-game verification to date covers local worlds.
 
 The launcher checks the exact game build and rejects unsupported versions by default. Do not assume another game version is compatible.
@@ -185,7 +185,7 @@ GitHub Actions builds the project and runs the automated tests for pull requests
 
 ## Troubleshooting
 
-- **The launcher rejects the game:** Check that the installed package is exactly `Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe`. Other builds are unsupported unless the experimental `[Compatibility] AllowUnsupportedGameVersion=true` setting is enabled.
+- **The launcher rejects the game:** Check that the installed package is exactly `Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe`. Other builds are unsupported unless the experimental `[Compatibility] AllowUnsupportedGameVersion=true` setting is enabled.
 - **A shortcut does not work:** Return to gameplay, release the key and press it again. If the keyboard hook missed the menu key, the toolkit can reinstall it automatically. The missed press is never replayed. Check [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini) for distinct shortcuts under `[Shortcuts]`. Shortcuts also remain disabled while screen discovery is incomplete or cannot safely identify the active screen. With diagnostics enabled, see `screen_profile` and `screen_client` in `logs/zoom-status-<PID>.log`.
 - **Logs:** The launcher creates `logs/latest.log` on errors. Native feature failures produce per-feature files in the same folder. Set `Enabled=true` under `[Diagnostics]` before launching the toolkit to collect detailed startup and runtime traces.
 - **A feature behaves differently than expected:** Check its verification status in [Features](#features); some behavior has not yet been tested in-game.

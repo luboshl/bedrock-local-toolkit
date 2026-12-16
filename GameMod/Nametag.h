@@ -14,9 +14,9 @@
 
 namespace nametag
 {
-    constexpr uintptr_t kOwnSkipRva = 0x5D2E080;
+    constexpr uintptr_t kOwnSkipRva = 0x5D53530;
     constexpr uintptr_t kPerspectiveOffset = 0x38;
-    constexpr uintptr_t kEnumVtableRva = 0x10351350;
+    constexpr uintptr_t kEnumVtableRva = 0x10379580;
     constexpr size_t kAllocationSize = 8192;
     constexpr size_t kDataOffset = 4096;
     constexpr unsigned char kOwnOriginal[] = {0x48, 0x3B, 0x9D, 0xB8, 0, 0, 0, 0x74, 0xDA};

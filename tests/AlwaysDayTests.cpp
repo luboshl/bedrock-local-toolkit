@@ -42,15 +42,15 @@ void CheckNativeNoon(const alwaysday::BridgeData& templateState) {
             const uintptr_t target = kFunctionRva + i + 8 + relative;
             float value = 0;
             switch (target) {
-            case 0x1035BE60: value = 24000.0f; break;
-            case 0x104380E8: value = -0.25f; break;
-            case 0x100CD070: value = 1.0f; break;
-            case 0x100FCE20: value = -1.0f; break;
-            case 0x100FDB10: value = 3.1415927410125732f; break;
-            case 0x1027929C: value = 10430.3779296875f; break;
-            case 0x102792A0: value = 16384.0f; break;
-            case 0x100FDC90: value = -0.5f; break;
-            case 0x100FD024: value = 3.0f; break;
+            case 0x10384090: value = 24000.0f; break;
+            case 0x10460318: value = -0.25f; break;
+            case 0x100F3070: value = 1.0f; break;
+            case 0x10122E20: value = -1.0f; break;
+            case 0x10123B10: value = 3.1415927410125732f; break;
+            case 0x102A149C: value = 10430.3779296875f; break;
+            case 0x102A14A0: value = 16384.0f; break;
+            case 0x10123C90: value = -0.5f; break;
+            case 0x10123024: value = 3.0f; break;
             default: Check(false, "unrecognized native constant");
             }
             const size_t offset = 1024 + i * 4;

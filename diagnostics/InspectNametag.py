@@ -15,9 +15,9 @@ import json
 import struct
 from pathlib import Path
 
-PACKAGE = "Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe"
-IMAGE_SIZE = 0x149c6000
-TIMESTAMP = 0x6aff85c6
+PACKAGE = "Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe"
+IMAGE_SIZE = 0x149ee000
+TIMESTAMP = 0x6b1c57c1
 
 
 def inspect(args):
@@ -114,12 +114,12 @@ def inspect(args):
                 value["state"] = "unexpected"
             return value
 
-        own = site(0x5D2E09D, bytes.fromhex("48 3b 9d b8 00 00 00 74 da"))
-        depth = site(0x307527D, bytes.fromhex("c6 44 24 50 00"))
-        hud = site(0x5D2DFB5, bytes.fromhex("34 01 41 20 c6"))
-        loop_exit = site(0x5D2E093, bytes.fromhex("0f 84 0a 09 00 00"))
-        names_mask = site(0x5D2ADBB, bytes.fromhex("34 01 88 85 e1 2d 00 00"))
-        name_refresh = site(0x5D2E212, bytes.fromhex("80 bd 80 01 00 00 01 75 67"))
+        own = site(0x5D5354D, bytes.fromhex("48 3b 9d b8 00 00 00 74 da"))
+        depth = site(0x309A73D, bytes.fromhex("c6 44 24 50 00"))
+        hud = site(0x5D53465, bytes.fromhex("34 01 41 20 c6"))
+        loop_exit = site(0x5D53543, bytes.fromhex("0f 84 0a 09 00 00"))
+        names_mask = site(0x5D5026B, bytes.fromhex("34 01 88 85 e1 2d 00 00"))
+        name_refresh = site(0x5D536C2, bytes.fromhex("80 bd 80 01 00 00 01 75 67"))
         result = {"pid": args.pid, "package": package.value, "moduleBase": hex(base),
                   "timestamp": hex(timestamp), "imageSize": hex(image_size),
                   "sites": {"ownPlayer": own, "depthMaterialArgument": depth,
@@ -133,9 +133,9 @@ def inspect(args):
                 result["bridge"] = {
                     "address": hex(bridge), "activeCallbacks": active,
                     "ownCallback": hex(own_cb), "depthCallback": hex(depth_cb),
-                    "destinationsVerified": (continuation == base+0x5D2E0A6 and
-                                             skip == base+0x5D2E080 and
-                                             depth_continuation == base+0x3075282)}
+                    "destinationsVerified": (continuation == base+0x5D53556 and
+                                             skip == base+0x5D53530 and
+                                             depth_continuation == base+0x309A742)}
                 if hud["state"] == loop_exit["state"] == "jump":
                     hud_cb, loop_cb, hud_continue, loop_continue, other_labels, cleanup = struct.unpack(
                         "<6Q", read(bridge+4096+48, 48))
@@ -144,19 +144,19 @@ def inspect(args):
                     result["bridge"]["hudDestinationsVerified"] = (
                         int(hud["destination"], 16) == bridge+1024 and
                         int(loop_exit["destination"], 16) == bridge+1536 and
-                        hud_continue == base+0x5D2DFBA and loop_continue == base+0x5D2E099 and
-                        other_labels == base+0x5D2E9A3 and cleanup == base+0x5D2ED9D)
+                        hud_continue == base+0x5D5346A and loop_continue == base+0x5D53549 and
+                        other_labels == base+0x5D53E53 and cleanup == base+0x5D5424D)
                     if names_mask["state"] == "jump":
                         mask_cb, mask_continue = struct.unpack("<2Q", read(bridge+4096+96, 16))
                         result["bridge"]["namesMaskCallback"] = hex(mask_cb)
                         result["bridge"]["namesMaskDestinationVerified"] = (
-                            int(names_mask["destination"], 16) == bridge+2048 and mask_continue == base+0x5D2ADC3)
+                            int(names_mask["destination"], 16) == bridge+2048 and mask_continue == base+0x5D50273)
                     if name_refresh["state"] == "jump":
                         cb, compare, skip, cleanup = struct.unpack("<4Q", read(bridge+4096+112, 32))
                         result["bridge"]["nameRefreshCallback"] = hex(cb)
                         result["bridge"]["nameRefreshDestinationsVerified"] = (
                             int(name_refresh["destination"], 16) == bridge+2560 and
-                            compare == base+0x5D2E21B and skip == base+0x5D2E282 and cleanup == base+0x5D2E296)
+                            compare == base+0x5D536CB and skip == base+0x5D53732 and cleanup == base+0x5D53746)
         if args.options:
             options = args.options
             option = struct.unpack("<Q", read(options+0x38, 8))[0]
@@ -164,8 +164,8 @@ def inspect(args):
             pointer, _, key_length, capacity = struct.unpack("<4Q", read(owner+0x188, 32))
             values = struct.unpack("<4i", read(option+16, 16))
             name = read(pointer, 17) if key_length == 16 and 16 <= capacity <= 4096 else b""
-            verified = (struct.unpack("<Q", read(options, 8))[0] == base+0x1043B800 and
-                        vtable == base+0x10351350 and name == b"game_thirdperson"+bytes([0]) and
+            verified = (struct.unpack("<Q", read(options, 8))[0] == base+0x10463A30 and
+                        vtable == base+0x10379580 and name == b"game_thirdperson"+bytes([0]) and
                         values[0:2] == (2, 0) and 0 <= values[2] <= 2 and 0 <= values[3] <= 2)
             result["camera"] = {"options": hex(options), "verified": verified,
                                 "perspective": values[2] if verified else None}

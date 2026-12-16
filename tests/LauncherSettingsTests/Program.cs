@@ -1,9 +1,90 @@
+using System.IO;
 using System.Text;
 using MinecraftClient.Launcher;
 
 var directory = Directory.CreateTempSubdirectory();
 try
 {
+    TestFreshStartup();
+#if WINDOWS
+    NoticeArtworkTests.Run();
+#endif
+    File.WriteAllBytes(Path.Combine(directory.FullName, "GameMod.dll"), []);
+    try
+    {
+        ModuleStartup.RequireAssets(directory.FullName);
+        throw new Exception("incomplete toolkit accepted");
+    }
+    catch (FileNotFoundException ex)
+    {
+        Check(ex.FileName == "menu-avatar.bmp", "a missing portrait is a startup error");
+    }
+    File.WriteAllBytes(Path.Combine(directory.FullName, "menu-avatar.bmp"), []);
+    ModuleStartup.RequireAssets(directory.FullName);
+
+    var polls = 0;
+    Check(ModuleStartup.NeedsStart(() => ++polls < 3, () => false, CancellationToken.None, TimeSpan.FromSeconds(2))
+          && polls == 3, "closing waits for actual unload, then permits one fresh start");
+    Check(!ModuleStartup.NeedsStart(() => true, () => true, CancellationToken.None, TimeSpan.FromSeconds(2)),
+        "an active worker is reused without starting a second one");
+    polls = 0;
+    Check(!ModuleStartup.NeedsStart(() => true, () => ++polls == 2, CancellationToken.None, TimeSpan.FromSeconds(2)),
+        "an initializing worker can finish and be reused");
+    try
+    {
+        ModuleStartup.NeedsStart(() => true, () => false, CancellationToken.None, TimeSpan.FromMilliseconds(100));
+        throw new Exception("unresolved shutdown unexpectedly succeeded");
+    }
+    catch (TimeoutException) { }
+    if (OperatingSystem.IsWindows())
+    {
+        using var active = new EventWaitHandle(false, EventResetMode.ManualReset,
+            $@"Local\BedrockLocalToolkit-Active-{Environment.ProcessId}");
+        Check(ModuleStartup.HasSession(Environment.ProcessId) && !ModuleStartup.Active(Environment.ProcessId),
+            "a closing session is still owned and cannot be treated as an unused load");
+        active.Set();
+        Check(ModuleStartup.Active(Environment.ProcessId), "a completed session is ready for reuse");
+        active.Reset();
+    }
+
+    using var held = new ManualResetEventSlim();
+    using var release = new ManualResetEventSlim();
+    var gateName = "NoticeTest-" + Guid.NewGuid();
+    var inGame = Task.Run(() =>
+    {
+        using var owner = new Mutex(false, gateName);
+        if (!StartupFailure.TryClaim(owner)) return false;
+        held.Set();
+        try { return release.Wait(TimeSpan.FromSeconds(5)); }
+        finally { owner.ReleaseMutex(); }
+    });
+    using var error = new Mutex(false, gateName);
+    Check(held.Wait(TimeSpan.FromSeconds(2)), "a simulated in-game notice owns the claim");
+    Check(!StartupFailure.TryClaim(error), "ERROR waits for a preceding notice");
+    release.Set();
+    Check(await inGame && StartupFailure.TryClaim(error), "ERROR follows the preceding notice");
+    error.ReleaseMutex();
+    await TestNoticePresentation();
+
+    foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0, 2.5 })
+    {
+        var banner = NoticeLayout.At(-960, 50, 960, 540, 1 / scale, 1 / scale, 1);
+        Check(Math.Abs(banner.Height * scale / 1.32 - 36.72) < .001 &&
+              Math.Abs((banner.Left + banner.Width / 2) * scale + 480) < .001 &&
+              Math.Abs(banner.Top * scale - (50 + .24 * 36.72)) < .001,
+            "ERROR matches the native 960x540 panel and top-center anchor at each DPI");
+        foreach (var progress in new[] { 0, .005, .25, .6, .84, .85, 1, .7, .1, 0 })
+        {
+            var moved = NoticeLayout.At(70, -90, 640, 360, 1 / scale, 1 / scale, progress);
+            var artworkY = (-1.32 + 1.56 * progress) * 36;
+            Check(Math.Abs(moved.Width * scale / 4.32 - 36) < .001 &&
+                  Math.Abs((moved.Left + moved.Width / 2) * scale - 390) < .001 &&
+                  Math.Abs(moved.Top * scale - (-90 + Math.Max(0, artworkY))) < .001 &&
+                  Math.Abs(moved.Height * scale - 1.32 * 36) < .001 &&
+                  Math.Abs((moved.Top + moved.ArtworkTop) * scale - (-90 + artworkY)) < .001,
+                "ERROR slides both ways in a fixed-height viewport inside the moved client");
+        }
+    }
     var path = Path.Combine(directory.FullName, "bedrock-toolkit.ini");
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
@@ -110,7 +191,32 @@ try
         Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47.5" &&
         Find(settings.ShortcutsFields, "ClientMenu").Value == "F12" && File.ReadAllText(path).Contains("SensitivityAtFov25=3"),
         "new bindings and midpoint persist without overwriting legacy keys");
-    Console.WriteLine("Launcher settings tests passed.");
+    ModuleStartup.ConfirmStart(1, () => true);
+    var rejectedBuild = StartupRejection(4);
+    Check(rejectedBuild.Message.Contains("rejected this Minecraft build") &&
+        !rejectedBuild.Message.Contains("logs") && StartupRejection(0).Message.Contains("start the toolkit worker"),
+        "build validation and worker creation are distinct failures before feature logs exist");
+    foreach (var result in new uint[] { 1, 2, 3, 99 })
+        Check(StartupRejection(result).Message.Contains("did not confirm startup"),
+            "unconfirmed startup is never reported as a build rejection");
+    foreach (var failure in new Exception[] { rejectedBuild, new FileNotFoundException("Missing module"),
+        new InvalidOperationException("Unsupported package"), new TimeoutException("Initialization timeout") })
+    {
+        var entries = new List<string>();
+        await StartupFailure.ReportAsync(failure, message => { entries.Add(message); return true; },
+            () => { entries.Add("ERROR"); return Task.CompletedTask; }, entries.Add);
+        Check(entries.Count == 2 && entries[0].Contains(failure.Message) && entries[1] == "ERROR",
+            "a failed start logs the cause and displays one error without a modal dialog");
+        entries.Clear();
+        await StartupFailure.ReportAsync(failure, _ => false,
+            () => { entries.Add("ERROR"); return Task.CompletedTask; }, entries.Add);
+        Check(entries.SequenceEqual(["ERROR", failure.Message]), "retain the original error when logging fails");
+        entries.Clear();
+        await StartupFailure.ReportAsync(failure, _ => true,
+            () => Task.FromException(new InvalidOperationException()), entries.Add);
+        Check(entries.SequenceEqual([failure.Message]), "retain the original error when display fails");
+    }
+    Console.WriteLine("Launcher settings, relaunch and startup error tests passed.");
 }
 finally
 {
@@ -118,6 +224,166 @@ finally
 }
 
 static SettingField Find(IEnumerable<SettingField> fields, string key) => fields.Single(field => field.Key == key);
+
+static async Task TestNoticePresentation()
+{
+    var failure = new InvalidOperationException("Unsupported package");
+    foreach (var (frames, rendered, expectDialog) in new (double[] Frames, bool Rendered, bool ExpectDialog)[]
+    {
+        ([], false, true),                    // No rendering ticks.
+        ([0, .000042], true, true),          // Stall at the leading edge.
+        ([0, .5, 0], true, true),            // Only part of the word appeared.
+        ([0, 0], true, true),                // Jump directly to the endpoint.
+        ([0, 1], false, true),               // A readable frame was only scheduled.
+        ([0, .65], true, false),             // Stall after the label became visible.
+        ([0, .7, 1, .25, 0], true, false)    // Ordinary dismissal.
+    })
+    {
+        var log = new List<string>();
+        var dialogs = new List<string>();
+        var presentation = new NoticePresentation();
+        await StartupFailure.ReportAsync(failure, message => { log.Add(message); return true; }, () =>
+        {
+            foreach (var progress in frames)
+            {
+                var frame = NoticeLayout.At(0, 0, 1280, 720, 1 / 1.5, 1 / 1.5, progress);
+                presentation.Observe(frame, confirm => { if (rendered) confirm(); });
+            }
+            presentation.RequireShown();
+            return Task.CompletedTask;
+        }, dialogs.Add);
+        Check(log[0].Contains(failure.Message) && (expectDialog
+            ? log.Count == 2 && log[1].Contains("readable frame") && dialogs.SequenceEqual([failure.Message])
+            : log.Count == 1 && dialogs.Count == 0),
+            $"only an unseen ERROR needs the original dialog, frames [{string.Join(", ", frames)}], rendered {rendered}");
+    }
+}
+
+static InvalidOperationException StartupRejection(uint result)
+{
+    try
+    {
+        ModuleStartup.ConfirmStart(result, () => result == 1 ? false : throw new Exception("unexpected worker check"));
+        throw new Exception("unconfirmed startup accepted");
+    }
+    catch (InvalidOperationException failure) { return failure; }
+}
+
+static void TestFreshStartup()
+{
+    var image = new ModuleStartup.Image("toolkit/GameMod.dll", 4096, 1024);
+    var reads = 0;
+    var observed = ModuleStartup.WaitForImage(() => ++reads == 1
+        ? throw new System.ComponentModel.Win32Exception() : image, TimeSpan.FromSeconds(1));
+    Check(observed == image && reads == 2, "a transient first inspection can recover within its deadline");
+    reads = 0;
+    try
+    {
+        ModuleStartup.WaitForImage(() =>
+        {
+            ++reads;
+            throw new InvalidOperationException("different module path");
+        }, TimeSpan.FromSeconds(1));
+        throw new Exception("explicit mismatch was ignored");
+    }
+    catch (InvalidOperationException) { }
+    Check(reads == 1, "an explicit path mismatch is never retried");
+    try
+    {
+        ModuleStartup.WaitForImage(() => null, TimeSpan.FromMilliseconds(50));
+        throw new Exception("missing proof of ownership was accepted");
+    }
+    catch (TimeoutException) { }
+    var loaded = true;
+    var released = 0;
+    var messages = new List<string>();
+    bool Release(nint address)
+    {
+        Check(loaded && address == image.Address, "only the fresh load can be released");
+        ++released;
+        loaded = false;
+        return true;
+    }
+
+    uint Start(Func<nint, uint> schedule, Func<ModuleStartup.Image?>? inspect = null,
+        Func<nint, bool>? releaseLoad = null, Func<nint>? resolve = null, uint receipt = 4096,
+        string? path = null) =>
+        ModuleStartup.StartFresh(image, path ?? image.Path, receipt, inspect ?? (() => loaded ? image : null),
+            resolve ?? (() => image.Address + 32), schedule, releaseLoad ?? Release, messages.Add);
+
+    static uint Rejected(nint entry) => throw new ModuleStartup.NotScheduled(5);
+    try { Start(Rejected); throw new Exception("scheduling failure was lost"); }
+    catch (ModuleStartup.NotScheduled) { }
+    Check(released == 1 && ModuleStartup.NeedsStart(() => loaded, () => false,
+        CancellationToken.None, TimeSpan.FromSeconds(1)), "a known unused load allows a fresh retry");
+    loaded = true;
+    Check(Start(_ => 1) == 1 && released == 1, "corrected launch starts once and keeps its module");
+    try { Start(Rejected, resolve: () => throw new IOException("transient lookup failure")); }
+    catch (IOException) { }
+    Check(released == 2, "an entry lookup failure before scheduling releases the verified unused load");
+    loaded = true;
+    foreach (var other in new ModuleStartup.Image?[]
+             { null, image with { Address = 8192 }, image with { Size = 512 }, image with { Path = "other/GameMod.dll" } })
+    {
+        var checks = 0;
+        try { Start(Rejected, () => ++checks == 1 ? image : other); }
+        catch (ModuleStartup.NotScheduled) { }
+        Check(checks == 2 && released == 2, "lost ownership or a changed image prevents cleanup");
+    }
+    foreach (var mismatch in new[] { "path", "receipt", "entry", "session" })
+    {
+        try
+        {
+            Start(_ => throw new Exception("unverified dispatch"),
+                () => mismatch == "session" ? null : image,
+                resolve: () => mismatch == "entry" ? 8192 : 4128,
+                receipt: mismatch == "receipt" ? 8192u : 4096u, path: mismatch == "path" ? "other.dll" : image.Path);
+            throw new Exception("expected rejection");
+        }
+        catch (InvalidOperationException) { }
+    }
+    foreach (var failure in new Exception[] { new TimeoutException(), new InvalidOperationException(),
+        new System.ComponentModel.Win32Exception() })
+    {
+        try { Start(_ => throw failure); }
+        catch (Exception ex) when (ReferenceEquals(ex, failure)) { }
+    }
+    Check(Start(_ => 0) == 0 && Start(_ => 4) == 4 && released == 2,
+        "an uncertain or completed startup never gets launcher cleanup");
+
+    foreach (var same in new[] { false, true })
+    {
+        reads = 0;
+        try
+        {
+            Start(_ => throw new Exception("verification did not finish"), () =>
+                ++reads == 1 ? throw new IOException("transient inspection") : same ? image : null);
+            throw new Exception("inspection failure was lost");
+        }
+        catch (IOException) { }
+        Check(reads == 2 && released == (same ? 3 : 2),
+            "cleanup after a verification error requires a fresh, conclusive ownership check");
+        loaded = true;
+    }
+
+    foreach (var timeout in new[] { false, true })
+    {
+        var attempts = 0;
+        messages.Clear();
+        try
+        {
+            Start(Rejected, releaseLoad: _ =>
+            {
+                ++attempts;
+                if (timeout) throw new TimeoutException();
+                return false;
+            });
+            throw new Exception("expected scheduling failure");
+        }
+        catch (ModuleStartup.NotScheduled) { }
+        Check(attempts == 1 && messages.Count == 1, "failed cleanup is logged once and preserves the original error");
+    }
+}
 
 static void Check(bool condition, string description)
 {

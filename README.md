@@ -40,7 +40,9 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
 Press the menu key (default **K**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
-Use the Windows mouse pointer to interact. Left-click a module to toggle it, right-click
+The menu fades and scales into view. The Windows hand pointer marks clickable controls.
+Settings pages slide in from the right and return in the opposite direction. Switches animate as you change them.
+Left-click a module to toggle it, right-click
 Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
 Click the gear above the modules to open general Settings. The list scrolls smoothly and can stop between rows. The hotbar keeps its slot.
 Click a switch to toggle it, or click a track or drag its white thumb to change a number.
@@ -121,9 +123,13 @@ To use a prebuilt package, download a `win-x64` ZIP from [GitHub Releases](https
 
 1. Download the `win-x64` ZIP and extract it into a permanent, writable folder.
 2. Install the [x64 .NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and Minecraft for Windows if needed.
-3. Double-click `Launcher.exe` in File Explorer. The launcher starts Minecraft for Windows or reuses the running session, starts the toolkit module, and exits silently. If startup fails, the launcher displays an error and records details in its log. Press **F10** in gameplay to detach the toolkit, then open the launcher again to start a new toolkit session.
+3. Double-click `Launcher.exe` in File Explorer. The launcher starts Minecraft for Windows or reuses the running session, starts the toolkit module, and exits silently. Press **F10** in gameplay to detach the toolkit, then open the launcher again to start a new toolkit session.
 
-While the game runs, **Minecraft is running** is disabled on the **Startup** tab. When Minecraft closes, the button changes to **Start Minecraft** so you can launch it again from the same window.
+The top-center **SkyDon Client** banner appears once for five seconds when the toolkit is ready. **Closing** replaces it when you detach. These messages use the verified game renderer and leave input with Minecraft. If only some features are available, check Client Menu or the logs for their status. A failed startup displays **ERROR** even when the game or module could not load. Check `logs/latest.log` beside the launcher for the cause.
+
+If you launch again during **Closing**, the launcher waits up to ten seconds for safe shutdown and then starts the toolkit once. If shutdown is still pending, the launcher reports **ERROR** and leaves restoration running. Allow it to finish before trying again.
+
+Keep the extracted files together, including `menu-avatar.bmp`. A missing portrait is reported as an incomplete installation. If another toolkit copy is already active, its current banner finishes before the launcher shows the error. Check Client Menu and the per-feature logs for readiness after startup.
 
 To pin the toolkit, right-click its open taskbar icon and choose **Pin to taskbar**. To add it to Start, create a shortcut to `Launcher.exe` in your user Start Menu Programs folder, then find **Bedrock Local Toolkit** in Start and pin it. Keep the extracted folder in place so the shortcut continues to work.
 

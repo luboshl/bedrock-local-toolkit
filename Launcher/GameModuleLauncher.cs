@@ -11,7 +11,7 @@ internal static class GameModuleLauncher
 {
     internal const string ProcessName = "Minecraft.Windows";
     internal const string PackageFamily = "Microsoft.MinecraftUWP_8wekyb3d8bbwe";
-    private const string ExpectedPackageFullName = "Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe";
+    internal const string ExpectedPackageFullName = "Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe";
     private const ushort ImageFileMachineUnknown = 0;
     private const ushort ImageFileMachineAmd64 = 0x8664;
     private const uint ErrorInsufficientBuffer = 122;
@@ -55,24 +55,26 @@ internal static class GameModuleLauncher
         log("Remote-load access check passed.");
 
         var dllPath = Path.Combine(AppContext.BaseDirectory, "GameMod.dll");
-        if (!File.Exists(dllPath))
-            throw new FileNotFoundException("GameMod.dll is missing. Re-extract the complete release ZIP.", dllPath);
+        ModuleStartup.RequireAssets(AppContext.BaseDirectory);
 
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "zoom-pointer.ini")))
             log("Saved pointer chain not found; using automatic FOV validation for the supported build.");
 
         using var targetProcess = Process.GetProcessById(processId);
-        var preloadedModule = FindModule(targetProcess, "GameMod.dll");
-        if (preloadedModule is not null &&
-            !string.Equals(Path.GetFullPath(preloadedModule.FileName), dllPath, StringComparison.OrdinalIgnoreCase))
+        ProcessModule? CurrentModule()
         {
-            throw new InvalidOperationException(
-                $"GameMod.dll from another toolkit folder is already loaded: {preloadedModule.FileName}. " +
-                "Save and restart Minecraft before using this copy.");
+            var module = FindModule(targetProcess, "GameMod.dll");
+            if (module is not null &&
+                !string.Equals(Path.GetFullPath(module.FileName), dllPath, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"GameMod.dll from another toolkit folder is already loaded: {module.FileName}. " +
+                    "Save and restart Minecraft before using this copy.");
+            }
+            return module;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        LoadAndStartModule(game, targetProcess, dllPath, preloadedModule, log);
+        LoadAndStartModule(game, targetProcess, dllPath, CurrentModule, allowUnsupportedGameVersion, log, cancellationToken);
         log("GameMod.dll is loaded and initialization has started.");
         foreach (var feature in new[] { "zoom", "nametag", "always-day", "full-bright" })
             log($"Module diagnostics: {Path.Combine(LauncherLog.DirectoryPath, $"{feature}-status-{processId}.log")}");
@@ -161,7 +163,8 @@ internal static class GameModuleLauncher
         return buffer.ToString();
     }
 
-    private static void LoadAndStartModule(SafeProcessHandle game, Process targetProcess, string dllPath, ProcessModule? preloadedModule, Action<string> log)
+    private static void LoadAndStartModule(SafeProcessHandle game, Process targetProcess, string dllPath,
+        Func<ProcessModule?> currentModule, bool allowUnsupportedGameVersion, Action<string> log, CancellationToken cancellationToken)
     {
         var localModule = NativeMethods.LoadLibraryW(dllPath);
         if (localModule == IntPtr.Zero)
@@ -173,190 +176,135 @@ internal static class GameModuleLauncher
         {
             var kernel32 = NativeMethods.GetModuleHandleW("kernel32.dll");
             if (kernel32 == IntPtr.Zero)
-            {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot find kernel32.dll.");
-            }
 
             var localLoadLibrary = NativeMethods.GetProcAddress(kernel32, "LoadLibraryW");
             var localStart = NativeMethods.GetProcAddress(localModule, "StartGameMod");
-            var localReadiness = NativeMethods.GetProcAddress(localModule, "GetZoomReadiness");
-            var localNametagReadiness = NativeMethods.GetProcAddress(localModule, "GetNametagReadiness");
-            var localDayReadiness = NativeMethods.GetProcAddress(localModule, "GetAlwaysDayReadiness");
-            var localBrightReadiness = NativeMethods.GetProcAddress(localModule, "GetFullBrightReadiness");
-            if (localStart == IntPtr.Zero || localReadiness == IntPtr.Zero || localNametagReadiness == IntPtr.Zero || localDayReadiness == IntPtr.Zero || localBrightReadiness == IntPtr.Zero || (preloadedModule is null && localLoadLibrary == IntPtr.Zero))
+            if (localStart == IntPtr.Zero || localLoadLibrary == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "An expected startup export is missing.");
+
+            if (!ModuleStartup.NeedsStart(() => currentModule() is not null,
+                () => ModuleStartup.Active(targetProcess.Id), cancellationToken, TimeSpan.FromSeconds(10)))
             {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "An expected export is missing from GameMod.dll or kernel32.dll.");
+                log("The module is already running. Existing settings and state are preserved.");
+                return;
             }
 
-            if (preloadedModule is null)
+            EnsureSupportedTarget(InspectProcess(game, targetProcess.Id), allowUnsupportedGameVersion);
+            if (currentModule() is not null)
+                throw new InvalidOperationException("The toolkit session changed during startup. Please retry.");
+
+            var remoteLoadLibrary = RelocateAddress(targetProcess, localLoadLibrary);
+            var pathBytes = Encoding.Unicode.GetBytes(dllPath + '\0');
+            var remotePath = NativeMethods.VirtualAllocEx(
+                game,
+                IntPtr.Zero,
+                new UIntPtr((uint)pathBytes.Length),
+                MemReserve | MemCommit,
+                PageReadWrite);
+            if (remotePath == IntPtr.Zero)
             {
-                var remoteLoadLibrary = RelocateAddress(targetProcess, localLoadLibrary);
-                var pathBytes = Encoding.Unicode.GetBytes(dllPath + '\0');
-                var remotePath = NativeMethods.VirtualAllocEx(
-                    game,
-                    IntPtr.Zero,
-                    new UIntPtr((uint)pathBytes.Length),
-                    MemReserve | MemCommit,
-                    PageReadWrite);
-                if (remotePath == IntPtr.Zero)
-                {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot allocate a temporary path buffer in the target process.");
-                }
-
-                var loadThreadCreated = false;
-                var loadThreadFinished = false;
-                try
-                {
-                    if (!NativeMethods.WriteProcessMemory(
-                        game,
-                        remotePath,
-                        pathBytes,
-                        new UIntPtr((uint)pathBytes.Length),
-                        out var bytesWritten))
-                    {
-                        throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot write the DLL path to the target process.");
-                    }
-                    if (bytesWritten.ToUInt64() != (ulong)pathBytes.Length)
-                    {
-                        throw new InvalidOperationException($"Wrote an incomplete DLL path ({bytesWritten} of {pathBytes.Length} bytes).");
-                    }
-
-                    using var loadThread = NativeMethods.CreateRemoteThread(
-                    game,
-                    IntPtr.Zero,
-                    UIntPtr.Zero,
-                    remoteLoadLibrary,
-                    remotePath,
-                    0,
-                    out _);
-                    if (loadThread.IsInvalid)
-                    {
-                        throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot create a remote thread for LoadLibraryW.");
-                    }
-
-                    loadThreadCreated = true;
-                    var loadWaitResult = NativeMethods.WaitForSingleObject(loadThread, RemoteCallTimeoutMs);
-                    if (loadWaitResult == WaitTimeout)
-                    {
-                        throw new TimeoutException("Remote call to LoadLibraryW did not finish within 30 seconds.");
-                    }
-
-                    if (loadWaitResult != WaitObject0)
-                    {
-                        throw new Win32Exception(Marshal.GetLastWin32Error(), "Waiting for the remote call to LoadLibraryW failed.");
-                    }
-
-                    loadThreadFinished = true;
-                    if (!NativeMethods.GetExitCodeThread(loadThread, out var loadExitCode))
-                    {
-                        throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot read the result of the remote call to LoadLibraryW.");
-                    }
-
-                    if (loadExitCode == 0)
-                    {
-                        throw new InvalidOperationException(
-                            "LoadLibraryW failed in the target process. Check whether the game can read the local GameMod.dll.");
-                    }
-                }
-                finally
-                {
-                    if (!loadThreadCreated || loadThreadFinished)
-                    {
-                        if (!NativeMethods.VirtualFreeEx(game, remotePath, UIntPtr.Zero, MemRelease))
-                        {
-                            log($"Warning: could not free the temporary path buffer (Win32 {Marshal.GetLastWin32Error()}).");
-                        }
-                    }
-                    else
-                    {
-                        log("The load thread did not finish; its buffer is being retained to avoid using freed memory.");
-                    }
-                }
-
-                _ = WaitForModule(targetProcess, "GameMod.dll", dllPath, TimeSpan.FromSeconds(5))
-                    ?? throw new InvalidOperationException("GameMod.dll did not appear in the game module list after LoadLibraryW completed.");
-            }
-            else
-            {
-                log("GameMod.dll is already loaded from the same path in the process; proceeding with initialization only.");
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot allocate a temporary path buffer in the target process.");
             }
 
-            var remoteStart = RelocateAddress(targetProcess, localStart);
-
-            var startThreadCreated = false;
-            var startThreadFinished = false;
+            var loadThreadCreated = false;
+            var loadThreadFinished = false;
+            uint loadExitCode;
             try
             {
-                var startExitCode = RunRemoteThread(
+                if (!NativeMethods.WriteProcessMemory(
                     game,
-                    remoteStart,
-                    IntPtr.Zero,
-                    "StartGameMod",
-                    out startThreadCreated,
-                    out startThreadFinished);
-                if (startExitCode == 2)
+                    remotePath,
+                    pathBytes,
+                    new UIntPtr((uint)pathBytes.Length),
+                    out var bytesWritten))
                 {
-                    log("The module is already running; Zoom preparation and state are preserved.");
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot write the DLL path to the target process.");
                 }
-                else if (startExitCode != 1)
+                if (bytesWritten.ToUInt64() != (ulong)pathBytes.Length)
+                {
+                    throw new InvalidOperationException($"Wrote an incomplete DLL path ({bytesWritten} of {pathBytes.Length} bytes).");
+                }
+
+                using var loadThread = NativeMethods.CreateRemoteThread(
+                game,
+                IntPtr.Zero,
+                UIntPtr.Zero,
+                remoteLoadLibrary,
+                remotePath,
+                0,
+                out _);
+                if (loadThread.IsInvalid)
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot create a remote thread for LoadLibraryW.");
+                }
+
+                loadThreadCreated = true;
+                var loadWaitResult = NativeMethods.WaitForSingleObject(loadThread, RemoteCallTimeoutMs);
+                if (loadWaitResult == WaitTimeout)
+                {
+                    throw new TimeoutException("Remote call to LoadLibraryW did not finish within 30 seconds.");
+                }
+
+                if (loadWaitResult != WaitObject0)
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Waiting for the remote call to LoadLibraryW failed.");
+                }
+
+                loadThreadFinished = true;
+                if (!NativeMethods.GetExitCodeThread(loadThread, out loadExitCode))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot read the result of the remote call to LoadLibraryW.");
+                }
+
+                if (loadExitCode == 0)
                 {
                     throw new InvalidOperationException(
-                        $"GameMod.dll initialization returned exit code {startExitCode}. The module remains loaded " +
-                        "because this code may indicate that its worker thread is already running.");
+                        "LoadLibraryW failed in the target process. Check whether the game can read the local GameMod.dll.");
                 }
             }
-            catch
+            finally
             {
-                if (startThreadCreated && !startThreadFinished)
+                if (!loadThreadCreated || loadThreadFinished)
                 {
-                    log("The initialization thread may still be running; the DLL was not unloaded to avoid canceling running code.");
+                    if (!NativeMethods.VirtualFreeEx(game, remotePath, UIntPtr.Zero, MemRelease))
+                    {
+                        log($"Warning: could not free the temporary path buffer (Win32 {Marshal.GetLastWin32Error()}).");
+                    }
                 }
-
-                throw;
+                else
+                {
+                    log("The load thread did not finish; its buffer is being retained to avoid using freed memory.");
+                }
             }
 
-            // Initialization is asynchronous. Report actual readiness, never
-            // equate a successfully created worker with a verified FOV target.
-            var remoteReadiness = RelocateAddress(targetProcess, localReadiness);
-            var preparation = Stopwatch.StartNew();
-            uint readiness;
-            do
-            {
-                readiness = RunRemoteThread(game, remoteReadiness, IntPtr.Zero, "GetZoomReadiness", out _, out _);
-                if (readiness is 2 or 3) break;
-                Thread.Sleep(100);
-            } while (preparation.Elapsed < TimeSpan.FromSeconds(2));
+            static ModuleStartup.Image Identity(ProcessModule module) =>
+                new(Path.GetFullPath(module.FileName), module.BaseAddress, module.ModuleMemorySize);
 
-            log(readiness switch
+            var loaded = ModuleStartup.WaitForImage(
+                () => currentModule() is { } module ? Identity(module) : null, TimeSpan.FromSeconds(5));
+
+            ModuleStartup.Image? InspectUnused()
             {
-                2 => $"Zoom ready: a unique FOV entry was verified (check took {preparation.ElapsedMilliseconds} ms).",
-                3 => "Zoom is refusing writes for now: the target is not uniquely verified. See the diagnostic log for details; transient failures are retried automatically.",
-                _ => "Zoom is preparing automatically in the background. The Zoom key will work only after unique verification; check the Client Menu and diagnostic log for progress."
-            });
-            var nametagReadiness = RunRemoteThread(game, RelocateAddress(targetProcess, localNametagReadiness),
-                IntPtr.Zero, "GetNametagReadiness", out _, out _);
-            log(nametagReadiness switch
+                EnsureSupportedTarget(InspectProcess(game, targetProcess.Id), allowUnsupportedGameVersion);
+                var current = currentModule();
+                return current is null || ModuleStartup.HasSession(targetProcess.Id) ? null : Identity(current);
+            }
+
+            bool ReleaseUnused(nint address)
             {
-                2 => "Nametag ready and enabled by default; its configured key toggles it.",
-                3 => "Nametag rejected: the native rendering profile was not safely verified or prepared. See the log for details.",
-                _ => "Nametag is preparing; its key will be available after the rendering profile and camera settings are verified."
-            });
-            var dayReadiness = RunRemoteThread(game, RelocateAddress(targetProcess, localDayReadiness),
-                IntPtr.Zero, "GetAlwaysDayReadiness", out _, out _);
-            log(dayReadiness switch
-            {
-                2 => "Always day: rendering profile ready and enabled by default. In-game behavior awaits verification.",
-                3 => "Always day rejected: profile validation or safe installation failed. See the log for details.",
-                _ => "Always day is preparing; check the Client Menu and diagnostic log for status."
-            });
-            var brightReadiness = RunRemoteThread(game, RelocateAddress(targetProcess, localBrightReadiness),
-                IntPtr.Zero, "GetFullBrightReadiness", out _, out _);
-            log(brightReadiness switch
-            {
-                2 => "Full Bright: rendering profile ready and enabled by default. The result awaits in-game verification.",
-                3 => "Full Bright rejected: profile validation or safe installation failed. See the log for details.",
-                _ => "Full Bright is preparing; check the Client Menu and diagnostic log for status."
-            });
+                var free = NativeMethods.GetProcAddress(kernel32, "FreeLibrary");
+                if (free == IntPtr.Zero) return false;
+                var remoteFree = RelocateAddress(targetProcess, free);
+                return RunRemoteThread(game, remoteFree, address, "FreeLibrary") != 0;
+            }
+
+            var result = ModuleStartup.StartFresh(loaded, dllPath, loadExitCode, InspectUnused,
+                () => RelocateAddress(targetProcess, localStart),
+                entry => RunRemoteThread(game, entry, IntPtr.Zero, "StartGameMod"),
+                ReleaseUnused, log);
+            ModuleStartup.ConfirmStart(result, () => ModuleStartup.Active(targetProcess.Id, 5000));
+            log("The worker started. Check Client Menu or the feature logs for readiness.");
         }
         finally
         {
@@ -368,19 +316,15 @@ internal static class GameModuleLauncher
         SafeProcessHandle process,
         IntPtr startAddress,
         IntPtr parameter,
-        string operation,
-        out bool threadCreated,
-        out bool threadFinished)
+        string operation)
     {
-        threadCreated = false;
-        threadFinished = false;
         using var thread = NativeMethods.CreateRemoteThread(process, IntPtr.Zero, UIntPtr.Zero, startAddress, parameter, 0, out _);
         if (thread.IsInvalid)
         {
+            if (operation == "StartGameMod") throw new ModuleStartup.NotScheduled(Marshal.GetLastWin32Error());
             throw new Win32Exception(Marshal.GetLastWin32Error(), $"Cannot create a remote thread for {operation}.");
         }
 
-        threadCreated = true;
         var waitResult = NativeMethods.WaitForSingleObject(thread, RemoteCallTimeoutMs);
         if (waitResult == WaitTimeout)
         {
@@ -392,7 +336,6 @@ internal static class GameModuleLauncher
             throw new Win32Exception(Marshal.GetLastWin32Error(), $"Waiting for remote call {operation} failed.");
         }
 
-        threadFinished = true;
         if (!NativeMethods.GetExitCodeThread(thread, out var exitCode))
         {
             throw new Win32Exception(Marshal.GetLastWin32Error(), $"Cannot read the result of remote call {operation}.");
@@ -442,29 +385,6 @@ internal static class GameModuleLauncher
                 return module;
             }
         }
-
-        return null;
-    }
-
-    private static ProcessModule? WaitForModule(Process process, string moduleName, string expectedPath, TimeSpan timeout)
-    {
-        var deadline = DateTime.UtcNow + timeout;
-        do
-        {
-            var module = FindModule(process, moduleName);
-            if (module is not null)
-            {
-                if (!string.Equals(Path.GetFullPath(module.FileName), expectedPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException($"A different module with the same name is already loaded in the process: {module.FileName}");
-                }
-
-                return module;
-            }
-
-            Thread.Sleep(100);
-        }
-        while (DateTime.UtcNow < deadline);
 
         return null;
     }

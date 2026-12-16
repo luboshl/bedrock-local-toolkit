@@ -4,6 +4,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <memory>
+#include <optional>
 #include <string>
 #pragma comment(lib, "gdiplus.lib")
 
@@ -84,23 +85,25 @@ namespace clientmenu
         int columns;
         std::vector<int> visualRows;
 
-        Layout(int width, int height, const Navigation& nav, float requestedScroll = 0)
+        Layout(int width, int height, const Navigation& nav, float requestedScroll = 0, float pageOffset = 0,
+            float rasterScale = 1.f)
         {
             using Gdiplus::RectF;
             // Match the reference panel aspect ratio, including on ultrawide
             // and portrait windows. Use more of the available space when small.
             const float h = (std::min)({height * .86f, width * .92f / 1.82f,
-                (std::max)(320.f, (std::min)(height * .69f, width * .70f / 1.82f))});
+                (std::max)(320.f * rasterScale, (std::min)(height * .69f, width * .70f / 1.82f))});
             const float w = h * 1.82f;
             panel = RectF((width - w) / 2, (height - h) / 2, w, h);
             const bool home = nav.page == Page::Home;
             const float gap = h * (home ? .055f : .016f);
             const float inset = h * (home ? .048f : .04f);
             const float diameter = h * (home ? .28f : .185f);
-            const float left = panel.X + inset;
+            const float shift = pageOffset * w;
+            const float left = panel.X + inset + shift;
             const float inner = w - inset * 2;
             const float above = home ? h * .029f : inset;
-            items.push_back({Avatar, RectF(home ? (width - diameter) / 2 : left,
+            items.push_back({Avatar, RectF(home ? (width - diameter) / 2 + shift : left,
                 panel.Y + above, diameter, diameter), 0});
             fontSize = h * .045f;
             const float top = panel.Y + above + diameter + (home ? above : h * .027f);
@@ -129,7 +132,7 @@ namespace clientmenu
             const float offset = (std::min)(overflow, scroll * rowPitch / WHEEL_DELTA);
             if (maxScroll > 0)
             {
-                const float thumbWidth = (std::min)(inset * .8f, (std::max)(4.f, gap * .8f));
+                const float thumbWidth = (std::min)(inset * .8f, (std::max)(4.f * rasterScale, gap * .8f));
                 const float thumbHeight = viewport.Height * viewport.Height / contentHeight;
                 const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * offset / overflow;
                 scrollThumb = RectF(viewport.GetRight() + (inset - thumbWidth) / 2, thumbTop, thumbWidth, thumbHeight);
@@ -178,6 +181,7 @@ namespace clientmenu
 
         int Hit(float x, float y, const HomeMotion* motion = nullptr) const
         {
+            if (!panel.Contains(x, y)) return -1;
             for (int i = 0; i < static_cast<int>(items.size()); ++i)
             {
                 const auto& item = items[i];
@@ -209,6 +213,43 @@ namespace clientmenu
         std::wstring feedback;
         std::wstring values[BlurStrength + 1];
         bool enabled[BlurStrength + 1]{};
+        std::optional<float> switchPosition[BlurStrength + 1];
+    };
+
+    struct SwitchMotion
+    {
+        std::optional<Motion> positions[BlurStrength + 1];
+
+        // A closing bitmap holds the last sampled position. On reversal,
+        // resume the same easing curve without spending time behind the fade.
+        void Resume(double sampledAt, double now)
+        {
+            for (auto& position : positions)
+                if (position && position->At(sampledAt) != position->to)
+                    position->start += now - sampledAt;
+        }
+
+        bool Sample(View& view, double now, View* outgoing = nullptr)
+        {
+            bool moving = false;
+            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud})
+            {
+                const auto page = control == MenuNametagHud ? Page::Nametag : Page::Zoom;
+                auto* layer = view.navigation.page == page ? &view : outgoing;
+                auto& position = positions[control];
+                if (!layer || layer->navigation.page != page)
+                {
+                    position.reset();
+                    continue;
+                }
+                const float target = layer->enabled[control] ? 1.f : 0.f;
+                if (!position) position = Motion{target, target};
+                position->Animate(target, now, 120);
+                layer->switchPosition[control] = position->At(now);
+                moving |= layer->switchPosition[control] != target;
+            }
+            return moving;
+        }
     };
 
     class Painter
@@ -252,7 +293,49 @@ namespace clientmenu
 
         bool Ready() const { return ready_; }
 
-        bool Draw(Gdiplus::Bitmap& target, const Layout& layout, const View& view) const
+        bool DrawNotice(Gdiplus::Bitmap& target, Notice kind) const
+        {
+            using namespace Gdiplus;
+            if (!family_ || !family_->IsAvailable()) return false;
+            // Transparent margins contain the same glow and displaced shadow as the main panel.
+            const RectF panel(32, 32, 800, 200);
+            if (!PaintPanel(target, panel, 40)) return false;
+            Graphics graphics(&target);
+            graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+            const auto* font = titleFamily_ ? titleFamily_.get() : family_.get();
+            GraphicsPath first, second;
+            const bool started = kind == Notice::Started;
+            const auto label = started ? L"SkyDon" : L"Closing";
+            first.AddString(label, -1, font, FontStyleRegular, 120, PointF(0,0), nullptr);
+            RectF a, b;
+            if (first.GetBounds(&a) != Ok || a.Width <= 0 || a.Height <= 0) return false;
+            float width = a.Width, top = a.Y, bottom = a.GetBottom();
+            if (started)
+            {
+                second.AddString(L"Client", -1, font, FontStyleRegular, 120, PointF(0,0), nullptr);
+                if (second.GetBounds(&b) != Ok || b.Width <= 0) return false;
+                width += 36 + b.Width;
+                top = (std::min)(top, b.Y);
+                bottom = (std::max)(bottom, b.GetBottom());
+            }
+            const float scale = (std::min)(panel.Width * .84f / width, panel.Height * .46f / (bottom - top));
+            const float left = panel.X + (panel.Width - width * scale) / 2;
+            const float baseline = panel.Y + (panel.Height - (bottom + top) * scale) / 2;
+            auto draw = [&](GraphicsPath& path, float x, Color color) {
+                Matrix place(scale, 0, 0, scale, left + x * scale, baseline);
+                path.Transform(&place);
+                SolidBrush brush(color);
+                graphics.FillPath(&brush, &path);
+            };
+            const Color white(255,255,255,255);
+            draw(first, -a.X, started ? Color(255,0,204,255) : white);
+            if (started) draw(second, a.Width + 36 - b.X, white);
+            graphics.Flush(FlushIntentionSync);
+            return graphics.GetLastStatus() == Ok;
+        }
+
+        bool Draw(Gdiplus::Bitmap& target, const Layout& layout, const View& view,
+            const Layout* previous = nullptr, const View* outgoing = nullptr) const
         {
             using namespace Gdiplus;
             if (!ready_) return false;
@@ -263,6 +346,17 @@ namespace clientmenu
             if (graphics.GetLastStatus() != Ok) return false;
             graphics.SetSmoothingMode(SmoothingModeAntiAlias);
             graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            if (previous && outgoing) DrawPage(graphics, *previous, *outgoing, radius);
+            DrawPage(graphics, layout, view, radius);
+            graphics.Flush(FlushIntentionSync);
+            return graphics.GetLastStatus() == Ok;
+        }
+
+    private:
+        void DrawPage(Gdiplus::Graphics& graphics, const Layout& layout, const View& view, float radius) const
+        {
+            using namespace Gdiplus;
+            graphics.SetClip(layout.panel);
             const Color controlFill(184, 0, 0, 0);
             auto box = [&](RectF bounds, float r, Color fill)
             {
@@ -323,7 +417,7 @@ namespace clientmenu
                             SolidBrush brush(white);
                             graphics.FillPath(&brush, &title);
                         }
-                        graphics.SetClip(layout.viewport);
+                        graphics.SetClip(layout.viewport, CombineModeIntersect);
                     }
                     continue;
                 }
@@ -404,12 +498,14 @@ namespace clientmenu
                     if (!parts.toggle.IsEmptyArea())
                     {
                         const auto& toggle = parts.toggle;
-                        const bool on = view.enabled[RowSwitch(item.control)];
-                        box(toggle, toggle.Height / 2, on ? cyan : Color(51,255,255,255));
+                        const auto key = RowSwitch(item.control);
+                        const float t = view.switchPosition[key].value_or(view.enabled[key] ? 1.f : 0.f);
+                        box(toggle, toggle.Height / 2, Color(BYTE(51 + 204*t), BYTE(255 - 255*t),
+                            BYTE(255 - 51*t), 255));
                         const float pad = toggle.Height * .12f;
                         const float d = toggle.Height - 2 * pad;
-                        SolidBrush indicator(on ? white : Color(153,255,255,255));
-                        graphics.FillEllipse(&indicator, on ? toggle.GetRight() - pad - d : toggle.X + pad,
+                        SolidBrush indicator(Color(BYTE(153 + 102*t),255,255,255));
+                        graphics.FillEllipse(&indicator, toggle.X + pad + t * (toggle.Width - toggle.Height),
                             toggle.Y + pad, d, d);
                     }
                     if (!parts.track.IsEmptyArea())
@@ -432,18 +528,16 @@ namespace clientmenu
                     }
                 }
             }
-            graphics.ResetClip();
+            graphics.SetClip(layout.panel);
             if (layout.maxScroll > 0)
             {
                 const auto& thumb = layout.scrollThumb;
                 box(thumb, thumb.Width / 2, white);
             }
             text(view.feedback, layout.footer, layout.fontSize * .8f, StringAlignmentCenter, white);
-            graphics.Flush(FlushIntentionSync);
-            return graphics.GetLastStatus() == Ok;
+            graphics.ResetClip();
         }
 
-    private:
         void DrawZoomLabel(Gdiplus::Graphics& graphics, Control control, const Gdiplus::RectF& area,
             float size, Gdiplus::Color cyan, Gdiplus::Color white) const
         {

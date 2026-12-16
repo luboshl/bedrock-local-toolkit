@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text;
 using MinecraftClient.Launcher;
 
@@ -5,6 +6,9 @@ var directory = Directory.CreateTempSubdirectory();
 try
 {
     TestFreshStartup();
+#if WINDOWS
+    NoticeArtworkTests.Run();
+#endif
     File.WriteAllBytes(Path.Combine(directory.FullName, "GameMod.dll"), []);
     try
     {
@@ -75,10 +79,9 @@ try
             Check(Math.Abs(moved.Width * scale / 4.32 - 36) < .001 &&
                   Math.Abs((moved.Left + moved.Width / 2) * scale - 390) < .001 &&
                   Math.Abs(moved.Top * scale - (-90 + Math.Max(0, artworkY))) < .001 &&
-                  Math.Abs(moved.Height * scale - Math.Max(1, 1.32 * 36 + Math.Min(0, artworkY))) < .001 &&
-                  Math.Abs((moved.Top + moved.ArtworkTop) * scale - (-90 + artworkY)) < .001 &&
-                  Math.Abs(moved.ArtworkHeight * scale - 1.32 * 36) < .001,
-                "ERROR slides both ways at full scale while its window and glow stay inside the moved client");
+                  Math.Abs(moved.Height * scale - 1.32 * 36) < .001 &&
+                  Math.Abs((moved.Top + moved.ArtworkTop) * scale - (-90 + artworkY)) < .001,
+                "ERROR slides both ways in a fixed-height viewport inside the moved client");
         }
     }
     var path = Path.Combine(directory.FullName, "bedrock-toolkit.ini");

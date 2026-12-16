@@ -7,8 +7,8 @@
 
 namespace fpsprofile
 {
-    constexpr uintptr_t kMinecraftGameUpdateRva = 0x11E1110;
-    constexpr uintptr_t kUpdateCallerRva = 0x11E0E3B;
+    constexpr uintptr_t kMinecraftGameUpdateRva = 0x12060A0;
+    constexpr uintptr_t kUpdateCallerRva = 0x1205DCB;
     constexpr size_t kUpdateCallOffset = 3;
     constexpr size_t kUpdateCallLength = 5;
 

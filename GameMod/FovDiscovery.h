@@ -9,15 +9,12 @@ namespace fov
 {
     // Read-only observations of the supported PE image and Options/FloatOption
     // objects. RVAs are relative to Minecraft.Windows.exe, never heap addresses.
-    constexpr wchar_t kPackage[] = L"Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe";
-    constexpr uint32_t kImageSize = 0x149C6000;
-    constexpr uint32_t kImageTimestamp = 0x6AFF85C6;
-    constexpr uintptr_t kOptionsVtableRva = 0x1043B800;
-    constexpr uintptr_t kValueVtableRva = 0x10351260;
+    constexpr wchar_t kPackage[] = L"Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe";
+    constexpr uint32_t kImageSize = 0x149EE000;
+    constexpr uint32_t kImageTimestamp = 0x6B1C57C1;
+    constexpr uintptr_t kOptionsVtableRva = 0x10463A30;
+    constexpr uintptr_t kValueVtableRva = 0x10379490;
     constexpr uintptr_t kFovOptionOffset = 0x198;
-    // In the 1.26.7003.0 Options object, Camera sensitivity (mouse) is the
-    // FloatOption named ctrl_sensitivity2 / options.sensitivity. Its vtable
-    // and strings are matched before reading its live value.
     constexpr uintptr_t kPatternOffset = 0x10;
     constexpr uintptr_t kOwnerOffset = 0x8;
     constexpr uintptr_t kKeyOffset = 0x188;

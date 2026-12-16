@@ -5,6 +5,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace MinecraftClient.Launcher;
 
@@ -97,6 +98,10 @@ internal static class StartupErrorNotice
             var source = HwndSource.FromHwnd(handle);
             var viewport = new NoticeArtwork(TitleFont(), VisualTreeHelper.GetDpi(window).PixelsPerDip);
             window.Content = viewport;
+            var presentation = new NoticePresentation();
+            // Rendering precedes composition. Confirm the first readable
+            // frame only after WPF has returned from that render pass.
+            void AfterRender(Action confirm) => window.Dispatcher.InvokeAsync(confirm, DispatcherPriority.Loaded);
             void Position(double progress)
             {
                 var layout = Layout(game, source.CompositionTarget.TransformFromDevice, progress);
@@ -105,6 +110,7 @@ internal static class StartupErrorNotice
                 window.Height = layout.Height;
                 window.Left = layout.Left;
                 window.Top = layout.Top;
+                presentation.Observe(layout, AfterRender);
             }
             Position(0);
             window.Show();
@@ -125,11 +131,14 @@ internal static class StartupErrorNotice
                 Position(progress);
                 cleared = elapsed >= 5440;
             }
-            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+            await Dispatcher.Yield(DispatcherPriority.Loaded);
             CompositionTarget.Rendering += Render;
             // Release the cross-copy gate even if composition stops.
             try { await Task.WhenAny(finished.Task, Task.Delay(5750)); }
             finally { CompositionTarget.Rendering -= Render; }
+            // A stalled dispatcher can also jump directly to the transparent
+            // endpoint and finish normally without displaying the message.
+            presentation.RequireShown();
         }
         finally { window.Close(); }
     }

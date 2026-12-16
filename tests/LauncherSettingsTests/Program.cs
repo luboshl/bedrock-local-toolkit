@@ -64,6 +64,7 @@ try
     release.Set();
     Check(await inGame && StartupFailure.TryClaim(error), "ERROR follows the preceding notice");
     error.ReleaseMutex();
+    await TestNoticePresentation();
 
     foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0, 2.5 })
     {
@@ -223,6 +224,40 @@ finally
 }
 
 static SettingField Find(IEnumerable<SettingField> fields, string key) => fields.Single(field => field.Key == key);
+
+static async Task TestNoticePresentation()
+{
+    var failure = new InvalidOperationException("Unsupported package");
+    foreach (var (frames, rendered, expectDialog) in new (double[] Frames, bool Rendered, bool ExpectDialog)[]
+    {
+        ([], false, true),                    // No rendering ticks.
+        ([0, .000042], true, true),          // Stall at the leading edge.
+        ([0, .5, 0], true, true),            // Only part of the word appeared.
+        ([0, 0], true, true),                // Jump directly to the endpoint.
+        ([0, 1], false, true),               // A readable frame was only scheduled.
+        ([0, .65], true, false),             // Stall after the label became visible.
+        ([0, .7, 1, .25, 0], true, false)    // Ordinary dismissal.
+    })
+    {
+        var log = new List<string>();
+        var dialogs = new List<string>();
+        var presentation = new NoticePresentation();
+        await StartupFailure.ReportAsync(failure, message => { log.Add(message); return true; }, () =>
+        {
+            foreach (var progress in frames)
+            {
+                var frame = NoticeLayout.At(0, 0, 1280, 720, 1 / 1.5, 1 / 1.5, progress);
+                presentation.Observe(frame, confirm => { if (rendered) confirm(); });
+            }
+            presentation.RequireShown();
+            return Task.CompletedTask;
+        }, dialogs.Add);
+        Check(log[0].Contains(failure.Message) && (expectDialog
+            ? log.Count == 2 && log[1].Contains("readable frame") && dialogs.SequenceEqual([failure.Message])
+            : log.Count == 1 && dialogs.Count == 0),
+            $"only an unseen ERROR needs the original dialog, frames [{string.Join(", ", frames)}], rendered {rendered}");
+    }
+}
 
 static InvalidOperationException StartupRejection(uint result)
 {

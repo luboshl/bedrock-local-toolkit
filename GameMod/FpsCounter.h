@@ -159,6 +159,87 @@ namespace fpscounter
         return true;
     }
 
+    inline BYTE HudAlpha(float menuOpacity)
+    {
+        return BYTE(std::lround(255 * (1.f - std::clamp(menuOpacity, 0.f, 1.f))));
+    }
+
+    inline std::wstring HudLabel(bool showFps, int fps, float fov)
+    {
+        std::wstring label;
+        if (showFps) label = fps < 0 ? L"FPS: --" : L"FPS: " + std::to_wstring(fps);
+        if (fov > 0 && std::isfinite(fov))
+        {
+            wchar_t number[24]{};
+            swprintf_s(number, L"FOV: %.2f", double(fov));
+            if (!label.empty()) label += L"   ";
+            label += number;
+        }
+        return label;
+    }
+
+    template<typename Present>
+    inline bool PaintHud(HDC dc, HFONT font, const RECT& client, const std::wstring& label, Present present)
+    {
+        if (label.empty()) return false;
+        HGDIOBJ oldFont = SelectObject(dc, font);
+        RECT extent{};
+        constexpr UINT flags = DT_NOPREFIX | DT_LEFT;
+        auto text = label;
+        auto measure = [&] { return DrawTextW(dc, text.c_str(), -1, &extent, flags | DT_CALCRECT); };
+        const auto divider = text.find(L"   ");
+        if (!measure())
+        {
+            SelectObject(dc, oldFont);
+            return false;
+        }
+        // Keep each counter and its value together on narrow clients.
+        if (divider != std::wstring::npos && extent.right + 32 > client.right - client.left)
+        {
+            text.replace(divider, 3, L"\n");
+            extent = {};
+            if (!measure())
+            {
+                SelectObject(dc, oldFont);
+                return false;
+            }
+        }
+        const LONG width = extent.right + 16;
+        const LONG height = extent.bottom + 12;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        bool drawn = false;
+        if (bitmap != nullptr)
+        {
+            HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+            PatBlt(dc, 0, 0, width, height, BLACKNESS);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(255, 255, 255));
+            OffsetRect(&extent, 8, 6);
+            const bool textDrawn = DrawTextW(dc, text.c_str(), -1, &extent, flags) != 0;
+            GdiFlush();
+            auto* pixels = static_cast<uint32_t*>(bits);
+            SIZE size{};
+            if (textDrawn && CenterText(pixels, width, height, size))
+            {
+                const auto panel = PanelRect(client, size.cx, size.cy);
+                drawn = panel.top >= client.top && panel.right <= client.right &&
+                    present(panel, size, pixels, width);
+            }
+            SelectObject(dc, oldBitmap);
+            DeleteObject(bitmap);
+        }
+        SelectObject(dc, oldFont);
+        return drawn;
+    }
+
     class Counter
     {
     public:
@@ -195,11 +276,13 @@ namespace fpscounter
             frames_.fetch_add(1, std::memory_order_relaxed);
         }
 
-        void Publish(HWND gameWindow, bool showCounter, bool frameSourceReady)
+        void Publish(HWND gameWindow, bool showCounter, bool frameSourceReady,
+            float menuOpacity = 0, float currentFov = 0)
         {
             gameWindow_.store(gameWindow);
-            presentation_.store(!frameSourceReady ? Presentation::Unavailable :
-                showCounter ? Presentation::Visible : Presentation::Hidden);
+            fov_.store(currentFov);
+            frameSource_.store(frameSourceReady);
+            alpha_.store(showCounter ? HudAlpha(menuOpacity) : 0);
         }
 
         void BeginShutdown()
@@ -220,8 +303,6 @@ namespace fpscounter
         }
 
     private:
-        enum class Presentation { Unavailable, Hidden, Visible };
-
         void ReportStatus(const char* event, bool error = false)
         {
             if (logger_ != nullptr) logger_(event, error);
@@ -233,57 +314,6 @@ namespace fpscounter
             if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
             if (message == WM_CLOSE) return 0;
             return DefWindowProcW(window, message, wParam, lParam);
-        }
-
-        bool Draw(HWND window, HDC dc, HFONT font, const RECT& client, int value, RECT& panel)
-        {
-            wchar_t text[16]{};
-            if (value < 0) wcscpy_s(text, L"FPS: --");
-            else swprintf_s(text, L"FPS: %d", value);
-            HGDIOBJ oldFont = SelectObject(dc, font);
-            SIZE extent{};
-            if (!GetTextExtentPoint32W(dc, text, lstrlenW(text), &extent))
-            {
-                SelectObject(dc, oldFont);
-                return false;
-            }
-            const LONG width = extent.cx + 16;
-            const LONG height = extent.cy + 12;
-            BITMAPINFO info{};
-            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            info.bmiHeader.biWidth = width;
-            info.bmiHeader.biHeight = -height;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biCompression = BI_RGB;
-            void* bits = nullptr;
-            HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-            bool drawn = false;
-            if (bitmap != nullptr)
-            {
-                HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
-                PatBlt(dc, 0, 0, width, height, BLACKNESS);
-                SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, RGB(255, 255, 255));
-                const bool textDrawn = TextOutW(dc, 8, 6, text, lstrlenW(text)) != FALSE;
-                GdiFlush();
-                auto* pixels = static_cast<uint32_t*>(bits);
-                SIZE size{};
-                if (textDrawn && CenterText(pixels, width, height, size))
-                {
-                    panel = PanelRect(client, size.cx, size.cy);
-                    POINT destination{panel.left, panel.top};
-                    POINT source{};
-                    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-                    drawn = panel.top >= client.top && panel.right <= client.right &&
-                        UpdateLayeredWindow(window, nullptr, &destination, &size,
-                            dc, &source, 0, &blend, ULW_ALPHA) != FALSE;
-                }
-                SelectObject(dc, oldBitmap);
-                DeleteObject(bitmap);
-            }
-            SelectObject(dc, oldFont);
-            return drawn;
         }
 
         static DWORD WINAPI Run(void* context)
@@ -358,7 +388,8 @@ namespace fpscounter
             bool fontConfigurationRead = false;
             RECT lastClient{};
             RECT panel{};
-            int lastValue = -1;
+            std::wstring lastLabel;
+            BYTE lastAlpha = 0;
             int value = -1;
             bool fontStatusKnown = false;
             bool fontWasAvailable = false;
@@ -388,7 +419,7 @@ namespace fpscounter
                         fontConfigurationRead = true;
                         lastClient = {};
                     }
-                    if (enabled_.load() && font == nullptr)
+                    if (font == nullptr)
                     {
                         if (fontPath_.empty()) toolkitfont::LoadGameFont(fontPath_);
                         font = createFont_(dc, fontSize);
@@ -403,9 +434,10 @@ namespace fpscounter
                     lastConfigRead = now;
                 }
                 const HWND game = initialGameWindow;
-                const Presentation presentation = presentation_.load();
+                const BYTE alpha = alpha_.load();
+                const bool showFps = frameSource_.load() && enabled_.load();
                 const uint64_t frameCount = frames_.load(std::memory_order_relaxed);
-                if (presentation == Presentation::Unavailable || !enabled_.load())
+                if (!showFps)
                 {
                     lastFrameSample = 0;
                     value = -1;
@@ -429,7 +461,8 @@ namespace fpscounter
                 const HWND foreground = foregroundWindow_();
                 RECT client{};
                 POINT origin{};
-                const bool visible = presentation == Presentation::Visible && enabled_.load() && font != nullptr &&
+                const auto label = HudLabel(showFps, value, fov_.load());
+                const bool visible = alpha && !label.empty() && font != nullptr &&
                     IsWindowVisible(game) && !IsIconic(game) &&
                     IsGameForegroundWindow(foreground, game) &&
                     GetClientRect(game, &client) &&
@@ -441,10 +474,20 @@ namespace fpscounter
                     // display changes without changing the game's client rect.
                     RECT actual{};
                     const bool shown = IsWindowVisible(window) != FALSE;
-                    if (!shown || value != lastValue || !EqualRect(&client, &lastClient) ||
+                    if (!shown || label != lastLabel || alpha != lastAlpha || !EqualRect(&client, &lastClient) ||
                         !GetWindowRect(window, &actual) || !EqualRect(&actual, &panel))
                     {
-                        if (!Draw(window, dc, font, client, value, panel))
+                        const bool drawn = PaintHud(dc, font, client, label,
+                            [&](RECT bounds, SIZE size, const uint32_t*, LONG)
+                            {
+                                panel = bounds;
+                                POINT destination{panel.left, panel.top};
+                                POINT source{};
+                                BLENDFUNCTION blend{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+                                return UpdateLayeredWindow(window, nullptr, &destination, &size,
+                                    dc, &source, 0, &blend, ULW_ALPHA) != FALSE;
+                            });
+                        if (!drawn)
                         {
                             if (!drawFailureReported)
                             {
@@ -455,7 +498,8 @@ namespace fpscounter
                             lastClient = {};
                             continue;
                         }
-                        lastValue = value;
+                        lastLabel = label;
+                        lastAlpha = alpha;
                         lastClient = client;
                     }
                     if (!shown || !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST))
@@ -485,7 +529,9 @@ namespace fpscounter
         StatusLogger logger_ = nullptr;
         SettingsPoll settingsPoll_ = nullptr;
         std::atomic<bool> enabled_{false};
-        std::atomic<Presentation> presentation_{Presentation::Unavailable};
+        std::atomic<bool> frameSource_{false};
+        std::atomic<BYTE> alpha_{0};
+        std::atomic<float> fov_{0};
         std::atomic<HWND> gameWindow_{nullptr};
         std::atomic<HWND> window_{nullptr};
         std::atomic<uint64_t> frames_{0};

@@ -89,12 +89,12 @@ try
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
     Check(Find(defaults.FpsFields, "font_size").Value == "32", "missing FPS font size defaults to 32 pixels");
-    Check(Find(defaults.ZoomFields, "ZoomInDurationMs").Value == "75" &&
-          Find(defaults.ZoomFields, "ZoomOutDurationMs").Value == "500" &&
+    Check(Find(defaults.ZoomFields, "ZoomInDurationMs").Value == "200" &&
+          Find(defaults.ZoomFields, "ZoomOutDurationMs").Value == "300" &&
           Find(defaults.ZoomFields, "ZoomInAnimationEnabled").Checked == true &&
           Find(defaults.ZoomFields, "ZoomOutAnimationEnabled").Checked == true &&
           Find(defaults.ZoomFields, "SensitivityOffsetAtFov100").Value == "30" &&
-          Find(defaults.ZoomFields, "SensitivityOffsetAtFov30").Value == "-20" &&
+          Find(defaults.ZoomFields, "SensitivityOffsetAtFov30").Value == "-10" &&
           Find(defaults.ZoomFields, "SensitivityOffsetAtFov1").Value == "-45" &&
           Find(defaults.ZoomFields, "CameraSmoothingEnabled").Checked == false, "missing Zoom settings use built-in defaults");
 

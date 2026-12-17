@@ -12,6 +12,9 @@ $options = @('/nologo', '/std:c++17', '/EHsc', '/MT', '/O2', '/W4',
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticePixels\b' -Quiet) {
     $options += '/DVISUAL_NOTICES'
 }
+if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bCurrentFov\b' -Quiet) {
+    $options += '/DVISUAL_FOV'
+}
 $options += @('/link', "/OUT:$Bin\VisualTests.exe", 'user32.lib', 'gdi32.lib')
 & $Compiler @options
 if ($LASTEXITCODE) { throw "Visual test compilation failed ($LASTEXITCODE)." }

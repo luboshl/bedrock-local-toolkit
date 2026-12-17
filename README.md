@@ -40,11 +40,11 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
 Press the menu key (default **K**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
-The menu fades and scales into view. The Windows hand pointer marks clickable controls.
+The menu fades and scales into view with the same SkyDon Client capsule as the startup banner. The Windows hand pointer marks clickable controls.
 Settings pages slide in from the right and return in the opposite direction. Switches animate as you change them.
 Left-click a module to toggle it, right-click
 Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
-Click the gear above the modules to open general Settings. The list scrolls smoothly and can stop between rows. The hotbar keeps its slot.
+Click the same avatar on Home to open general Settings. The list scrolls smoothly and can stop between rows. The hotbar keeps its slot.
 Click a switch to toggle it, or click a track or drag its white thumb to change a number.
 The box on the right shows the saved value. Click it to type an exact number or change a key.
 Camera smoothing and each animation time have separate keyboard selections for the switch and slider. Changes save silently.
@@ -52,14 +52,14 @@ Camera smoothing and each animation time have separate keyboard selections for t
 Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
 settings. Select the avatar and press **Enter** to return Home. In a settings page,
-use **Left** and **Right** to adjust a slider or **Enter** to edit the selected value or toggle a switch. **Esc** or the menu key closes the menu. While editing, **Esc** cancels the edit.
+use **Left** and **Right** to adjust a slider or **Enter** to edit a key binding or toggle a switch. Only a click inside the white number box starts numeric typing. **Esc** or the menu key closes the menu. While editing, **Esc** cancels the edit.
 The gameplay crosshair disappears while the menu is open. Closing restores it and Minecraft's mouse controls.
 Switch applications with **Alt+Tab** and return to the same page, selection, and scroll position.
-In **Settings**, drag **Background Blur Strength** or use the left and right arrows to adjust it
+In **Settings**, drag **Background blur** or use the left and right arrows to adjust it
 from 0 to 8 pixels. The default is 3. The background updates immediately and the toolkit saves
 the value in its INI file.
 
-Choose **Settings → Open Client Menu Key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **K**. Once you change it, you can use **K** for another shortcut.
+Choose **Settings → Open Client menu key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **K**. Once you change it, you can use **K** for another shortcut.
 
 All toolkit shortcuts must be distinct. The launcher logs invalid feature settings, including conflicting shortcuts. The module uses validated startup defaults when the Zoom or shortcut configuration is invalid. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 
@@ -75,18 +75,20 @@ Under `[Zoom]`, set mouse sensitivity at each displayed field of view. Each valu
 | Setting | Default | Normal mouse rotation | Legacy percentage fallback |
 | --- | ---: | ---: | --- |
 | `SensitivityOffsetAtFov100` | 30 | 80% | `SensitivityAtFov100` |
-| `SensitivityOffsetAtFov30` | −20 | 30% | `SensitivityAtFov45`, then `SensitivityAtFov25` |
+| `SensitivityOffsetAtFov30` | −10 | 40% | `SensitivityAtFov45`, then `SensitivityAtFov25` |
 | `SensitivityOffsetAtFov1` | −45 | 5% | `SensitivityAtFov1` |
 
 If an older INI sets a midpoint below 5% and omits the deep sensitivity, the deep value starts at that same percentage. For example, a 3% midpoint imports as −47 at both 30 and 1 FOV. You can edit either value independently.
 
-`ZoomInDurationMs` controls every decrease in FOV. `ZoomOutDurationMs` controls every increase. For example, activating a preset of 100 from FOV 70 uses Out, and releasing it to return to 70 uses In. Both accept whole milliseconds from 0 to 500. Use `ZoomInAnimationEnabled` and `ZoomOutAnimationEnabled` to turn either animation off without changing its duration. Zero or off makes that direction instant. The shipped durations are 125 and 500 ms. Older INIs supply `TransitionDurationMs` and `ZoomOutDurationAtFov1Ms` as fallbacks, capped at 500 ms. Editing an individual control leaves other settings and their legacy keys intact.
+`ZoomInDurationMs` controls the press animation and `ZoomOutDurationMs` controls the release. Releasing halfway from the original FOV to the target takes half the configured return time. Wheel and live preset adjustments use In for a lower FOV and Out for a higher one. Both accept whole milliseconds from 0 to 500. Use `ZoomInAnimationEnabled` and `ZoomOutAnimationEnabled` to turn either animation off without changing its duration. Zero or off makes that direction instant. The default durations are 200 and 300 ms. Older INIs supply `TransitionDurationMs` and `ZoomOutDurationAtFov1Ms` as fallbacks, capped at 500 ms. Editing an individual control leaves other settings and their legacy keys intact.
 
-Perspective settings and wheel adjustments support FOV 0.5 to 140 degrees. Press and release slow down as the view approaches its target. Wheel adjustments accelerate and decelerate smoothly. Additional scrolling into a limit has no effect. Reversing direction cancels any remaining wheel motion and starts from the displayed FOV.
+Perspective settings and wheel adjustments support FOV 0.5 to 140 degrees. Press and release accelerate briefly and gradually slow down as the view approaches its target. Wheel adjustments accelerate and decelerate smoothly. Additional scrolling into a limit has no effect. Reversing direction cancels any remaining wheel motion and starts from the displayed FOV.
 
 Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. The Zoom log reports whether the supported game's camera input profile validated.
 
 Under `[nametag]`, `show_when_hud_hidden=true` keeps your own name visible when F1 hides the HUD; it defaults to `true`. Set it to `false` to hide the name with the HUD. F7 still controls Nametag, and the name stays hidden in first person. Other actors' names and hovered-object labels retain their native HUD suppression.
+
+While zooming or returning to normal, the bottom-left overlay shows the current verified FOV even if FPS is off. Both readings fade out as the Client Menu opens. Opening the menu restores normal FOV and blocks the Zoom key. Scroll to the bottom of Zoom settings for the temporary read-only **Current FOV**. An unavailable reading appears as `--`.
 
 The FPS counter is enabled by default. In `bedrock-toolkit.ini` **next to the launcher**, configure it with:
 

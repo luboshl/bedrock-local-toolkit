@@ -22,9 +22,11 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | `Scroll` | Zoom viewport clipping at evenly spaced positions. The fixture skips production scroll easing. |
 | `Drag` | First FOV slider rendering and track hit testing. The fixture supplies display values directly and skips value application and release handling. |
 | `Open`, `Close`, `Slide`, `Return`, `Switch` | Menu visibility, Home to Zoom and back, and the Nametag HUD switch |
+| `Hud-Open`, `Hud-Close`, `Fov-Only`, `Hud-Large` | Inverse menu fade, FOV without FPS, and maximum font size. Uses the production counter raster and opacity with sample numbers, without a desktop popup. |
+| `Zoom-In`, `Zoom-Out`, `Zoom-Partial` | Projection of the grid with the production easing and release fraction. All three cover 300 ms. Use 13 frames for 25 ms steps. The first scene reaches FOV 25 from 70 after 200 ms. The second returns from 25 in 300 ms. The third returns from the FOV reached after a 40 ms hold. These scenes keep the sample FOV visible at the endpoints for comparison. |
 | `Started`, `Closing`, `Notice-Menu` | Fully visible notifications. Notice-Menu checks the banner against the same frame with a transparent, zero-blur menu layer. |
 
-The last two rows need the renderer with notification and transition support. The build detects it in `GameMod/ClientMenuDxgi.h`. Requesting an unavailable scene explicitly fails. For another trusted local checkout, supply `-SourceRoot` to compile against its GameMod headers and load its avatar.
+HUD and Zoom motion scenes require a renderer with Current FOV support. The menu and startup animations need the renderer with notification and transition support. The build detects it in `GameMod/ClientMenuDxgi.h`. Requesting an unavailable scene explicitly fails. For another trusted local checkout, supply `-SourceRoot` to compile against its GameMod headers and load its avatar.
 
 The default target is 1280 × 720 with blur 3. Use `-Width` (320–7680), `-Height` (200–4320) and `-Blur` (0–8) to vary the fixture. The default background is a synthetic grid. To check contrast against an existing local image, use e.g. `-Background .\artifacts\scene.png`. A PNG or JPEG is scaled to the target dimensions. Keep private screenshots and resulting images out of source control.
 

@@ -153,7 +153,7 @@ namespace clientmenu
                 if (drawnProgress) *drawnProgress = progress;
                 // Sample the original scene through the rounded mask before
                 // compositing either sharp foreground, even at zero menu blur.
-                if (progress > 0) BlurNotice(destination, progress);
+                if (progress > 0) BlurNotice(destination, progress, bitmap->animation.kind);
                 canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 if (menu)
                 {
@@ -162,7 +162,7 @@ namespace clientmenu
                         size.width * (1 - margin), size.height * (1 - margin));
                     canvas_->DrawBitmap(interface_.Get(), &panel, opacity, D2D1_INTERPOLATION_MODE_LINEAR);
                 }
-                if (progress > 0) DrawNotice(destination, progress);
+                if (progress > 0) DrawNotice(destination, progress, bitmap->animation.kind);
                 result = canvas_->EndDraw();
                 canvas_->SetTarget(nullptr);
             }
@@ -193,17 +193,20 @@ namespace clientmenu
         }
 
     private:
-        static D2D1_RECT_F NoticePanel(D2D1_RECT_F screen, float progress)
+        static D2D1_RECT_F NoticePanel(D2D1_RECT_F screen, float progress, Notice kind)
         {
-            const float h = NoticeHeight(screen.right, screen.bottom);
-            const float x = screen.right / 2 - 2 * h;
+            const bool started = kind == Notice::Started;
+            const float h = started ? (std::min)(screen.bottom * .18f, screen.right * .28f) :
+                NoticeHeight(screen.right, screen.bottom);
+            const float w = h * (started ? 2.74f : 4.f);
+            const float x = (screen.right - w) / 2;
             const float y = h * (-1.16f + 1.56f * progress);
-            return D2D1::RectF(x, y, x + 4*h, y + h);
+            return D2D1::RectF(x, y, x + w, y + h);
         }
 
-        void BlurNotice(D2D1_RECT_F screen, float progress)
+        void BlurNotice(D2D1_RECT_F screen, float progress, Notice kind)
         {
-            const auto panel = NoticePanel(screen, progress);
+            const auto panel = NoticePanel(screen, progress, kind);
             const float h = panel.bottom - panel.top;
             const auto transform = D2D1::Matrix3x2F::Scale(h, h) *
                 D2D1::Matrix3x2F::Translation(panel.left, panel.top);
@@ -214,12 +217,14 @@ namespace clientmenu
             canvas_->PopLayer();
         }
 
-        void DrawNotice(D2D1_RECT_F screen, float progress)
+        void DrawNotice(D2D1_RECT_F screen, float progress, Notice kind)
         {
-            const auto panel = NoticePanel(screen, progress);
+            const auto panel = NoticePanel(screen, progress, kind);
             const float pad = .16f * (panel.bottom - panel.top);
             const auto bounds = D2D1::RectF(panel.left - pad, panel.top - pad, panel.right + pad, panel.bottom + pad);
-            canvas_->DrawBitmap(noticeBitmap_.Get(), &bounds, progress, D2D1_INTERPOLATION_MODE_LINEAR);
+            const auto source = D2D1::RectF(126, 0, 738, 264);
+            canvas_->DrawBitmap(noticeBitmap_.Get(), &bounds, progress, D2D1_INTERPOLATION_MODE_LINEAR,
+                kind == Notice::Started ? &source : nullptr);
         }
 
         bool Initialize(ID3D12CommandQueue* queue)
@@ -280,12 +285,14 @@ namespace clientmenu
             }
             if (notice && notice != noticePixels_)
             {
-                if (!noticeMask_)
+                if (!noticeMask_ || !noticePixels_ || noticePixels_->animation.kind != notice->animation.kind)
                 {
                     Ptr<ID2D1Factory> factory;
                     canvas_->GetFactory(&factory);
-                    const auto rounded = D2D1::RoundedRect(D2D1::RectF(0, 0, 4, 1), .2f, .2f);
-                    const HRESULT result = factory->CreateRoundedRectangleGeometry(rounded, &noticeMask_);
+                    const auto rounded = notice->animation.kind == Notice::Started ?
+                        D2D1::RoundedRect(D2D1::RectF(0, 0, 2.74f, 1), .5f, .5f) :
+                        D2D1::RoundedRect(D2D1::RectF(0, 0, 4, 1), .2f, .2f);
+                    const HRESULT result = factory->CreateRoundedRectangleGeometry(rounded, noticeMask_.ReleaseAndGetAddressOf());
                     if (FAILED(result)) return result;
                 }
                 noticePixels_.reset();

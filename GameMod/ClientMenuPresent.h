@@ -262,6 +262,12 @@ namespace clientmenu
                 return shown_.opacity;
             }
 
+            float Opacity()
+            {
+                std::lock_guard lock(mutex_);
+                return shown_.opacity;
+            }
+
             MenuInput Read()
             {
                 std::lock_guard lock(mutex_);

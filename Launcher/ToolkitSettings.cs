@@ -25,7 +25,7 @@ internal sealed class ToolkitSettings
         DiagnosticsEnabled = bool.TryParse(document.Get("Diagnostics", "Enabled"), out var diagnostics) && diagnostics;
 
         AddShortcut("Zoom (hold)", "Zoom", "T");
-        AddShortcut("Open Client Menu Key", "ClientMenu", "K");
+        AddShortcut("Open Client menu key", "ClientMenu", "K");
         AddShortcut("Nametag", "Nametag", "F7");
         AddShortcut("Always day", "AlwaysDay", "F6");
         AddShortcut("Full Bright", "FullBright", "F8");
@@ -40,12 +40,12 @@ internal sealed class ToolkitSettings
         Add(Zoom, "ThirdPersonFov", "Third-person FOV (0.5–140°)", legacyFov ?? "29", fov);
         Add(Zoom, "ZoomInAnimationEnabled", "Enable zoom-in animation", "true", NormalizeBoolean, toggle: true);
         Add(Zoom, "ZoomInDurationMs", "In animation time (0–500 ms)",
-            LegacyDuration("TransitionDurationMs", "75"), IntegerInRange(0, 500));
+            LegacyDuration("TransitionDurationMs", "200"), IntegerInRange(0, 500));
         Add(Zoom, "ZoomOutAnimationEnabled", "Enable zoom-out animation", "true", NormalizeBoolean, toggle: true);
         Add(Zoom, "ZoomOutDurationMs", "Out animation time (0–500 ms)",
-            LegacyDuration("ZoomOutDurationAtFov1Ms", "500"), IntegerInRange(0, 500));
+            LegacyDuration("ZoomOutDurationAtFov1Ms", "300"), IntegerInRange(0, 500));
         var sensitivity = NumberInRange(-50, 50);
-        var legacyMiddle = LegacySensitivity(document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25"), "-20");
+        var legacyMiddle = LegacySensitivity(document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25"), "-10");
         var deepDefault = float.TryParse(legacyMiddle, NumberStyles.Float, CultureInfo.InvariantCulture, out var middle) &&
             middle < -45 ? legacyMiddle : "-45";
         Add(Zoom, "SensitivityOffsetAtFov100", "100 FOV Sensitivity (−50 to 50)",

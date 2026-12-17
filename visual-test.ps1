@@ -3,7 +3,7 @@
 param(
     [ValidateSet('All', 'Home', 'General', 'Zoom', 'Zoom-Bottom', 'Fps', 'Nametag',
         'Hover', 'Press', 'Scroll', 'Drag', 'Open', 'Close', 'Slide', 'Return', 'Switch',
-        'Started', 'Closing', 'Notice-Menu')]
+        'Started', 'Closing', 'Notice-Menu', 'Hud-Open', 'Hud-Close', 'Fov-Only', 'Hud-Large', 'Zoom-In', 'Zoom-Out', 'Zoom-Partial')]
     [string]$Scene = 'All',
     [ValidateRange(320, 7680)][int]$Width = 1280,
     [ValidateRange(200, 4320)][int]$Height = 720,

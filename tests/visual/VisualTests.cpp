@@ -8,6 +8,10 @@
 #include <vector>
 #include "ClientMenuPainter.h"
 #include "WarpSurface.h"
+#ifdef VISUAL_FOV
+#include "FpsCounter.h"
+#include "ZoomMotion.h"
+#endif
 
 namespace fs = std::filesystem;
 using namespace clientmenu;
@@ -89,6 +93,9 @@ namespace
         for (auto control : {MenuZoom, MenuDay, MenuBright, MenuNametag, MenuFps, MenuInEnabled, MenuOutEnabled})
             view.enabled[control] = true;
         view.values[ActivationKey] = L"T";
+#ifdef VISUAL_FOV
+        view.values[CurrentFov] = L"70";
+#endif
         view.values[OpenKey] = L"K";
         view.values[CloseKeys] = L"Esc / K";
         auto number = [&](Control key, int value, float minimum, float maximum) {
@@ -97,16 +104,79 @@ namespace
         };
         number(MenuFirstFov, 25, .5f, 140);
         number(MenuThirdFov, 29, .5f, 140);
-        number(MenuTransition, 125, 0, 500);
-        number(MenuZoomOutDuration, 500, 0, 500);
+        number(MenuTransition, 200, 0, 500);
+        number(MenuZoomOutDuration, 300, 0, 500);
         number(MenuSensitivity100, 30, -50, 50);
-        number(MenuSensitivity30, -20, -50, 50);
+        number(MenuSensitivity30, -10, -50, 50);
         number(MenuSensitivity1, -45, -50, 50);
         number(MenuSmoothingStrength, 10, 1, 10);
         number(MenuFpsSize, 32, 12, 48);
         number(BlurStrength, blur, 0, kMaxBlur);
         return view;
     }
+
+#ifdef VISUAL_FOV
+    bool IsZoomMotion(const std::wstring& scene)
+    {
+        return scene == L"zoom-in" || scene == L"zoom-out" || scene == L"zoom-partial";
+    }
+
+    // Reuse the production DIB raster and blend factor without creating a popup.
+    void CompositeHud(Pixels& image, Canvas size, bool showFps, float fov, int fontSize)
+    {
+        const auto alpha = fpscounter::HudAlpha(menuOpacity.load());
+        if (!alpha) return;
+        const auto dc = CreateCompatibleDC(nullptr);
+        const auto font = dc ? toolkitfont::Create(dc, fontSize) : nullptr;
+        const bool drawn = font && fpscounter::PaintHud(dc, font, {0, 0, size.width, size.height},
+            fpscounter::HudLabel(showFps, fontSize == 48 ? 1000 : 60, fov), [&](RECT panel, SIZE bounds, const uint32_t* pixels, LONG pitch)
+            {
+                for (int y = 0; y < bounds.cy; ++y)
+                    for (int x = 0; x < bounds.cx; ++x)
+                    {
+                        const auto source = pixels[y * pitch + x];
+                        auto dest = image.data() + ((panel.top + y) * size.width + panel.left + x) * 4;
+                        const int opacity = alpha * (source >> 24) / 255;
+                        for (int c = 0; c < 3; ++c)
+                            dest[c] = BYTE(((source & 255) * alpha + dest[c] * (255 - opacity)) / 255);
+                    }
+                return true;
+            });
+        if (font) DeleteObject(font);
+        if (dc) DeleteDC(dc);
+        Require(drawn, "Cannot render the FPS/FOV panel");
+    }
+
+    Pixels ZoomFrame(Canvas size, Pixels& background, const std::wstring& scene, float t)
+    {
+        using namespace zoom::motion;
+        constexpr float normal = 70, preset = 25;
+        const auto projection = [](float from, float to, double progress)
+        {
+            return ProjectedFov(LogFovProjection(from), LogFovProjection(to), KeyCurve(progress).progress);
+        };
+        // Each gallery sequence spans the same 300 ms, so early releases
+        // visibly settle sooner than a complete return from the preset.
+        const double elapsed = t * kDefaultOutMs;
+        const bool entering = scene == L"zoom-in";
+        const float start = entering ? normal : scene == L"zoom-partial" ? projection(normal, preset, .2) : preset;
+        const double duration = entering ? kDefaultInMs : kDefaultOutMs * ReleaseFraction(normal, start, preset);
+        const float fov = projection(start, entering ? preset : normal, (std::min)(1., elapsed / duration));
+        const float crop = float(std::exp(LogFovProjection(fov) - LogFovProjection(normal)));
+        auto image = size.Empty();
+        Gdiplus::Bitmap source(size.width, size.height, size.width * 4, PixelFormat32bppRGB,
+            background.data());
+        Gdiplus::Bitmap dest(size.width, size.height, size.width * 4, PixelFormat32bppRGB, image.data());
+        Gdiplus::Graphics graphics(&dest);
+        const Gdiplus::RectF area(0, 0, float(size.width), float(size.height));
+        Require(graphics.DrawImage(&source, area, size.width * (1 - crop) / 2, size.height * (1 - crop) / 2,
+            size.width * crop, size.height * crop, Gdiplus::UnitPixel) == Gdiplus::Ok, "Zoom projection failed");
+        graphics.Flush(Gdiplus::FlushIntentionSync);
+        menuOpacity.store(0);
+        CompositeHud(image, size, true, fov, fpscounter::kDefaultFontSize);
+        return image;
+    }
+#endif
 
     // Exercise production layout, hit testing, navigation and animation with
     // fixed data. No input is sent and no settings are loaded or saved.
@@ -115,6 +185,7 @@ namespace
     {
         const auto [width, height] = size;
         auto home = SampleView(Page::Home, blur);
+        const bool hud = scene == L"hud-open" || scene == L"hud-close" || scene == L"fov-only" || scene == L"hud-large";
         const Layout start(width, height, home.navigation);
         auto hit = [](const Layout& layout, Control control) {
             const auto* item = layout.Find(control);
@@ -135,11 +206,16 @@ namespace
             const int end = int(160 * t);
             for (int ms = 16; ms <= end; ms += 16)
                 motion.Advance(tile, ms + (scene == L"press" ? 160 : 0));
-            std::copy_n(motion.scale, Settings + 1, home.scale);
+            std::copy_n(motion.scale, MenuBright + 1, home.scale);
         }
-        else if (scene != L"home" && scene != L"open" && scene != L"close")
+        else if (!hud && scene != L"home" && scene != L"open" && scene != L"close")
         {
-            const auto tile = scene == L"general" ? Settings : scene == L"fps" ? MenuFps :
+#ifdef VISUAL_FOV
+            const auto general = Avatar;
+#else
+            const auto general = Settings;
+#endif
+            const auto tile = scene == L"general" ? general : scene == L"fps" ? MenuFps :
                 scene == L"nametag" || scene == L"switch" ? MenuNametag : MenuZoom;
             auto nav = home.navigation;
             nav.index = hit(start, tile);
@@ -159,8 +235,15 @@ namespace
         if (scene == L"drag")
         {
             const Layout zoom(width, height, view.navigation);
-            const auto index = hit(zoom, MenuFirstFov);
-            const RowParts parts(zoom.Find(MenuFirstFov)->rect, MenuFirstFov);
+            const auto* row = zoom.Find(MenuFirstFov);
+            const auto index = row->index;
+            const RowParts parts(row->rect, MenuFirstFov);
+#ifdef VISUAL_FOV
+            const float mid = row->rect.Y + row->rect.Height / 2;
+            Require(zoom.Hit(parts.label.X + 1, mid) == -1 && zoom.Hit(parts.value.X - 1, mid) == -1 &&
+                zoom.Hit(parts.value.X + parts.value.Width / 2, mid) == index,
+                "Only the value box should activate numeric editing");
+#endif
             const float x = parts.track.X + parts.track.Width * t;
             const float y = parts.track.Y + parts.track.Height / 2;
             Require(parts.OnSlider(x, y) && zoom.Hit(x, y) == index, "Slider hit test failed");
@@ -195,11 +278,11 @@ namespace
             Require(Differences(together, standalone, 2) == 0, "Zero-blur menu changed the notification");
             return together;
         }
-        if (scene == L"open" || scene == L"close")
+        if (hud || scene == L"open" || scene == L"close")
         {
-            const bool opening = scene == L"open";
+            const bool opening = scene == L"open" || scene == L"hud-open";
             Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? 150. : 140.};
-            menuOpacity.store(visibility.At(visibility.duration * t, true));
+            menuOpacity.store(scene == L"fov-only" || scene == L"hud-large" ? 0.f : visibility.At(visibility.duration * t, true));
         }
         if (scene == L"switch")
         {
@@ -225,7 +308,12 @@ namespace
 #endif
                 Require(painter.Draw(bitmap, Layout(width, height, view.navigation, scroll), view), "Menu paint failed");
         }
-        return surface.Render(menu);
+        auto image = surface.Render(menu);
+#ifdef VISUAL_FOV
+        if (scene == L"hud-large") CompositeHud(image, size, true, 140, fpscounter::kMaximumFontSize);
+        else if (hud) CompositeHud(image, size, scene != L"fov-only", 25.5f, fpscounter::kDefaultFontSize);
+#endif
+        return image;
     }
 
     struct Session
@@ -267,7 +355,7 @@ int wmain(int argc, wchar_t** argv)
         Session session;
         Require(session.painter.Start(argv[10], argv[11], argv[12]),
             "Cannot load the avatar or game font. Check Minecraftia or the installed Mojangles.ttf.");
-        const auto scenePixels = size.Background(background);
+        auto scenePixels = size.Background(background);
         WarpSurface surface(size.width, size.height, scenePixels);
         std::vector<std::wstring> scenes{L"home", L"general", L"zoom", L"zoom-bottom", L"fps",
             L"nametag", L"hover", L"press", L"scroll", L"drag"};
@@ -275,19 +363,33 @@ int wmain(int argc, wchar_t** argv)
         for (auto scene : {L"open", L"close", L"slide", L"return", L"switch", L"started", L"closing", L"notice-menu"})
             scenes.emplace_back(scene);
 #endif
+#ifdef VISUAL_FOV
+        for (auto scene : {L"hud-open", L"hud-close", L"fov-only", L"hud-large", L"zoom-in", L"zoom-out", L"zoom-partial"}) scenes.emplace_back(scene);
+        const bool privateFont = AddFontResourceExW(argv[11], FR_PRIVATE, nullptr) != 0;
+#endif
         Require(request == L"all" || std::find(scenes.begin(), scenes.end(), request) != scenes.end(),
             "Scene unavailable in this renderer version");
         bool passed = true;
         for (const auto& scene : scenes)
         {
             if (request != L"all" && request != scene) continue;
-            const bool motion = scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+#ifdef VISUAL_FOV
+            const bool zoomMotion = IsZoomMotion(scene);
+#else
+            const bool zoomMotion = false;
+#endif
+            const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
+            const bool motion = hud || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)
             {
                 const float t = count > 1 ? float(i) / (count - 1) : scene == L"press" ? .2f : .5f;
-                auto pixels = DrawFrame(size, session.painter, surface, scene, t, blur);
+                auto pixels =
+#ifdef VISUAL_FOV
+                    zoomMotion ? ZoomFrame(size, scenePixels, scene, t) :
+#endif
+                    DrawFrame(size, session.painter, surface, scene, t, blur);
                 const auto name = scene + (count > 1 ? L"-" + std::to_wstring(1000 + i).substr(1) : L"");
                 const auto file = name + L".png";
                 size.Save(output / file, pixels);
@@ -297,7 +399,7 @@ int wmain(int argc, wchar_t** argv)
                 // every channel back to the background before the final sample.
 #ifdef VISUAL_NOTICES
                 const float opacity = menuOpacity.load();
-                if (opacity == 0) Require(changed == 0, "Closed menu changed the background");
+                if (!hud && scene != L"fov-only" && scene != L"hud-large" && opacity == 0) Require(changed == 0, "Closed menu changed the background");
                 if (opacity >= .02f)
 #endif
                     Require(changed > 0, "Unexpected blank frame");
@@ -315,6 +417,9 @@ int wmain(int argc, wchar_t** argv)
                 std::wprintf(L"\n");
             }
         }
+#ifdef VISUAL_FOV
+        if (privateFont) RemoveFontResourceExW(argv[11], FR_PRIVATE, nullptr);
+#endif
         return passed ? 0 : 1;
     }
     catch (const std::exception& error)

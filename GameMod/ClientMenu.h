@@ -85,16 +85,16 @@ namespace clientmenu
     enum Control {
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
-        MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuNametagHud, MenuFpsSize,
+        MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, CurrentFov, MenuNametagHud, MenuFpsSize,
         OpenKey, CloseKeys, BlurStrength
     };
 
     inline const std::vector<Control>& Controls(Page page)
     {
-        static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings};
+        static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov,
             MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
-            MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength};
+            MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, CurrentFov};
         static const std::vector<Control> nametag{Avatar, MenuNametagHud};
         static const std::vector<Control> fps{Avatar, MenuFpsSize};
         static const std::vector<Control> general{Avatar, OpenKey, CloseKeys, BlurStrength};
@@ -122,7 +122,7 @@ namespace clientmenu
 
     struct HomeMotion
     {
-        float scale[Settings + 1]{};
+        float scale[MenuBright + 1]{};
         int pressed = -1;
         double releaseAt = 0;
         double lastFrame = 0;
@@ -140,7 +140,7 @@ namespace clientmenu
             lastFrame = now;
             if (now >= releaseAt) pressed = -1;
             bool changed = false;
-            for (int i = MenuZoom; i <= Settings; ++i)
+            for (int i = MenuZoom; i <= MenuBright; ++i)
             {
                 const float target = i == pressed ? -.03f : i == hovered ? .065f : 0;
                 const float delta = target - scale[i];
@@ -171,7 +171,7 @@ namespace clientmenu
             case MenuZoom: Show(Page::Zoom); return true;
             case MenuNametag: Show(Page::Nametag); return true;
             case MenuFps: Show(Page::Fps); return true;
-            case Settings: Show(Page::General); return true;
+            case Avatar: if (page == Page::Home) { Show(Page::General); return true; } return false;
             default: return false;
             }
         }
@@ -181,16 +181,15 @@ namespace clientmenu
             const int last = static_cast<int>(Controls(page).size()) - 1;
             if (page == Page::Home && vertical)
             {
-                if (Selected() == Settings) index = vertical > 0 ? 3 : 5;
-                else if (index == 0) index = vertical > 0 ? 1 : 4;
-                else if (vertical > 0) index = index <= 2 ? index + 3 : index == 4 ? 0 : last;
-                else index = index > 3 ? index - 3 : index == 3 ? last : 0;
+                if (index == 0) index = vertical > 0 ? 1 : 4;
+                else if (vertical > 0) index = index <= 2 ? index + 3 : 0;
+                else index = index > 3 ? index - 3 : 0;
             }
             else
             {
                 const int delta = horizontal + vertical;
                 index = (index + delta + last + 1) % (last + 1);
-                if (Selected() == CloseKeys) index += delta;
+                if (Selected() == CloseKeys || Selected() == CurrentFov) index = (index + delta + last + 1) % (last + 1);
             }
         }
     };
@@ -199,10 +198,10 @@ namespace clientmenu
     {
         static constexpr const wchar_t* labels[] = {
             L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
-            L"ACTIVATION key", L"FIRST-PERSON FOV", L"THIRD-PERSON FOV",
-            L"In animation switch", L"In ANIMATION TIME", L"Out animation switch", L"Out ANIMATION TIME",
-            L"100 FOV Sensitivity", L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera SMOOTHING",
-            L"Show when HUD hidden", L"Font size (px)", L"Open Client Menu Key", L"Close keys", L"Background Blur Strength"
+            L"Activation key", L"First-person FOV", L"Third-person FOV",
+            L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
+            L"100 FOV Sensitivity", L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Current FOV",
+            L"Show when HUD hidden", L"Font size", L"Open Client menu key", L"Close Client menu keys", L"Background blur"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

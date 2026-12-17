@@ -425,6 +425,11 @@ namespace
         g_menuHasSelection = false;
         ApplyMenuKey(VK_RETURN, false);
         Check(!g_menuHasSelection && !g_menuEditing, "Enter does not activate an unselected setting");
+        g_menuHasSelection = true;
+        g_menuNavigation.index = 2;
+        ApplyMenuKey(VK_RETURN, false);
+        Check(!g_menuEditing, "Enter cannot start a numeric edit without clicking its box");
+        g_menuNavigation.index = 1;
         g_menuEditing = true;
         g_menuFeedback.clear();
         KBDLLHOOKSTRUCT systemKey{};
@@ -557,8 +562,8 @@ namespace
         TemporaryToolkitConfig config;
         Check(LoadZoomConfigFromPath(config.Path()), "load defaults without a config");
         Check(g_zoomConfig.firstPersonFov == 25.0f && g_zoomConfig.thirdPersonFov == 29.0f &&
-            g_zoomConfig.transitionDurationMs == 75 && g_zoomConfig.sensitivityAtFov30 == -20.0f &&
-            g_zoomConfig.sensitivityAtFov1 == -45.f && g_zoomConfig.sensitivityAtFov100 == 30.f && g_zoomConfig.zoomOutDurationMs == 500 && g_zoomConfig.zoomKey == 'T', "requested Zoom defaults");
+            g_zoomConfig.transitionDurationMs == 200 && g_zoomConfig.sensitivityAtFov30 == -10.0f &&
+            g_zoomConfig.sensitivityAtFov1 == -45.f && g_zoomConfig.sensitivityAtFov100 == 30.f && g_zoomConfig.zoomOutDurationMs == 300 && g_zoomConfig.zoomKey == 'T', "requested Zoom defaults");
         Check(!g_zoomConfig.allowUnsupportedGameVersion, "unsupported game version is refused by default");
         Check(!g_zoomConfig.cameraSmoothingEnabled && g_zoomConfig.cameraSmoothingStrength == 5,
             "existing configurations keep camera rotation smoothing disabled");
@@ -1014,7 +1019,7 @@ namespace
             const int ax = screen(avatar.X + avatar.Width / 2, width);
             const int ay = screen(avatar.Y + avatar.Height / 2, height);
             const auto press = presentedMenu.Read();
-            Check(press.Hit(ax, ay, width, height) == 0 && next.Hit(ax, ay, width, height) < 0 &&
+            Check(press.Hit(ax, ay, width, height) == 0 && next.Hit(ax, ay, width, height) == 0 &&
                 press.Hit(ax, ay, width + 1, height) < 0 && press.Hit(x, y, width, height) == 3,
                 "cursor follows the visible avatar and slider even after the worker prepares a new offset");
             const auto revision = g_settingsRevision.load();
@@ -1302,7 +1307,7 @@ namespace
 
             g_displayedPage = MenuPage{MenuView(), scroll, 0};
             click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
-            constexpr float homeOffset = -.1f;
+            constexpr float homeOffset = -.06f;
             CommitMenuPage({MenuView(), 0, homeOffset});
             const Layout home(1280, 720, g_menuNavigation, 0, homeOffset);
             click(home.Find(MenuZoom)->rect, MenuMouseEvent::Right);
@@ -1317,7 +1322,7 @@ namespace
             CommitMenuPage({MenuView(), scroll, 0});
             click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
             CommitMenuPage({MenuView(), 0, homeOffset});
-            click(home.Find(Settings)->rect, MenuMouseEvent::Left);
+            click(home.Find(Avatar)->rect, MenuMouseEvent::Left);
             Check(g_pendingNavigation && g_outgoingPage && g_outgoingPage->scroll == scroll,
                 "a different settings request preserves the outgoing rows while Home returns");
             CommitMenuPage({MenuView(), 0, 0});
@@ -1366,33 +1371,33 @@ namespace
         {
             queue(Avatar, MenuMouseEvent::Left);
             DrainMenuMouse();
-            prepare(-.1f, 185);
+            prepare(-.06f, 185);
             PresentFixtureBitmap();
             prepare(0, 245);
             Check(!g_outgoingPage && presentedMenu.Read().state->outgoing,
                 "the prepared endpoint can discard a settings layer that is still visible");
         };
-        enum class Request { Mouse, Keyboard, Gear };
+        enum class Request { Mouse, Keyboard, Profile };
         for (const int width : {640, 1280, 1920})
         for (const bool presentedAfterQueue : {false, true})
         {
             for (const float scroll : {178.25f, 360.f})
-            for (const auto request : {Request::Mouse, Request::Keyboard, Request::Gear})
+            for (const auto request : {Request::Mouse, Request::Keyboard, Request::Profile})
             {
                 open(Page::Zoom, width, scroll);
                 returnHome();
                 if (request == Request::Keyboard) g_menuKeysPending = {VK_DOWN, VK_APPS};
-                else if (request == Request::Gear) queue(Settings, MenuMouseEvent::Left);
+                else if (request == Request::Profile) queue(Avatar, MenuMouseEvent::Left);
                 else queue(MenuZoom, MenuMouseEvent::Right);
                 if (presentedAfterQueue) PresentFixtureBitmap();
                 DrainMenuKeys(true);
                 DrainMenuMouse();
-                if (request == Request::Gear)
+                if (request == Request::Profile)
                 {
                     Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
-                        g_menuNavigation.page == Page::Home && g_pageSlide.from == -.1f &&
+                        g_menuNavigation.page == Page::Home && g_pageSlide.from == -.06f &&
                         g_outgoingPage && g_outgoingPage->scroll == scroll,
-                        "gear defers General while the captured Zoom rows leave");
+                        "avatar defers General while the captured Zoom rows leave");
                     prepare(-.04f, 260);
                     PresentFixtureBitmap();
                     prepare(0, 280);
@@ -1408,7 +1413,7 @@ namespace
                     continue;
                 }
                 Check(g_menuNavigation.page == Page::Zoom && !g_pendingNavigation &&
-                    g_pageSlide.from == -.1f + 1 && g_menuScroll == scroll &&
+                    g_pageSlide.from == -.06f + 1 && g_menuScroll == scroll &&
                     g_menuScrollTarget == scroll && g_menuScrollVelocity == 0 &&
                     OutgoingMenuPage()->view.navigation.page == Page::Home,
                     "mouse and keyboard reverse from the captured Home offset and scrolled Zoom rows");
@@ -1476,7 +1481,7 @@ namespace
         enum class Timing { Together, Separate, Prepared, PresentedAfterQueue };
         for (const int width : {640, 1280, 1920})
         for (const auto timing : {Timing::Together, Timing::Separate, Timing::Prepared, Timing::PresentedAfterQueue})
-        for (const auto target : {MenuZoom, MenuNametag, MenuFps, Settings})
+        for (const auto target : {MenuZoom, MenuNametag, MenuFps, Avatar})
         {
             ClearMenuFrame();
             g_menuSize = {width, width * 9 / 16};
@@ -1490,27 +1495,27 @@ namespace
             PresentFixtureBitmap();
             const auto zoom = g_zoomEnabled.load();
             const auto blur = g_menuBlur;
-            if (target == Settings) queue(MenuZoom, MenuMouseEvent::Right);
-            else queue(Settings, MenuMouseEvent::Left);
+            if (target == Avatar) queue(MenuZoom, MenuMouseEvent::Right);
+            else queue(Avatar, MenuMouseEvent::Left);
             if (timing != Timing::Together) DrainMenuMouse();
             if (timing == Timing::Prepared || timing == Timing::PresentedAfterQueue)
             {
                 CommitMenuPage({MenuView(), 0, .6f});
                 PrepareFixtureBitmap();
             }
-            queue(target, target == Settings ? MenuMouseEvent::Left : MenuMouseEvent::Right);
+            queue(target, target == Avatar ? MenuMouseEvent::Left : MenuMouseEvent::Right);
             queue(MenuZoom, MenuMouseEvent::Left);
             queue(MenuDay, MenuMouseEvent::Right);
-            queue(Settings, MenuMouseEvent::Right);
+            queue(Avatar, MenuMouseEvent::Right);
             if (timing == Timing::PresentedAfterQueue) PresentFixtureBitmap();
             DrainMenuMouse();
-            const auto expected = target == Settings ? Page::General : target == MenuZoom ? Page::Zoom :
+            const auto expected = target == Avatar ? Page::General : target == MenuZoom ? Page::Zoom :
                 target == MenuNametag ? Page::Nametag : Page::Fps;
             Check(g_menuNavigation.page == expected && !g_pendingNavigation && g_pageSlide.from == 1 &&
                 OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
                 !g_menuHasSelection && !g_menuDrag && !g_menuEditing && g_menuBlur == blur && g_zoomEnabled == zoom,
                 "distinct navigation follows the clicked Home frame without applying stale controls");
-            if (timing != Timing::Prepared || target != Settings) continue;
+            if (timing != Timing::Prepared || target != Avatar) continue;
             const auto clickZoom = [&]
             {
                 queue(MenuZoom, MenuMouseEvent::Right);
@@ -1717,7 +1722,7 @@ namespace
         const auto initial = g_zoomConfig.firstPersonFov;
         menuOpacity.store(.25f);
         g_displayedPage = MenuPage{MenuView(), 0, .1f};
-        const float visibleThumb = fov.track.X + .1f * zoom.panel.Width +
+        const float visibleThumb = fov.track.X + .075f * zoom.panel.Width +
             SettingForRow(MenuFirstFov).Progress() * fov.track.Width;
         const int pressedX = int(640 + (visibleThumb - 640) * MenuScale(.25f));
         UseFixtureMouse({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
@@ -1762,7 +1767,11 @@ namespace
         ZoomConfig saved;
         Check(!g_menuDrag && ReadZoomConfig(config.Path(), saved) && saved.firstPersonFov == kZoomMaximumFov &&
             MenuView().progress[MenuFirstFov] == 1, "drag release saves the maximum");
-        UseFixtureMouse({MenuMouseEvent::Left, int(fov.value.X + 2), int(fov.value.Y + 2)});
+        const int rowY = int(fov.value.Y + fov.value.Height / 2);
+        UseFixtureMouse({MenuMouseEvent::Left, int(fov.label.X + 4), rowY});
+        UseFixtureMouse({MenuMouseEvent::Left, int(fov.value.X - 2), rowY});
+        Check(!g_menuEditing && !g_menuDrag, "the label and row background cannot start editing");
+        UseFixtureMouse({MenuMouseEvent::Left, int(fov.value.X + fov.value.Width / 2), rowY});
         Check(g_menuEditing && !g_menuDrag, "clicking the number retains precise editing");
         g_menuEditing = false;
 
@@ -1820,9 +1829,9 @@ namespace
         }
         g_menuNavigation.Show(Page::Home);
         g_displayedPage = MenuPage{MenuView(), 0, 0};
-        const auto gear = Layout(1280, 720, g_menuNavigation).Find(Settings)->rect;
-        UseFixtureMouse({MenuMouseEvent::Left, int(gear.X + gear.Width / 2), int(gear.Y + gear.Height / 2)});
-        Check(g_menuNavigation.page == Page::General, "clicking the gear opens General immediately");
+        const auto avatar = Layout(1280, 720, g_menuNavigation).Find(Avatar)->rect;
+        UseFixtureMouse({MenuMouseEvent::Left, int(avatar.X + avatar.Width / 2), int(avatar.Y + avatar.Height / 2)});
+        Check(g_menuNavigation.page == Page::General, "clicking the avatar opens General immediately");
         Check(OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
             g_pageSlide.At(g_pageSlide.start + 75) == .5f, "Home exits left as General arrives");
         g_menuNavigation.Show(Page::Home);
@@ -1835,13 +1844,13 @@ namespace
         AnimatePageChange();
         Check(g_pageSlide.from == -.75f && g_pageSlide.to == 0, "return animation starts at the displayed offset");
         CommitMenuPage({MenuView(), 0, -.3f});
-        const auto shownGear = Layout(1280, 720, g_menuNavigation, 0, -.3f).Find(Settings)->rect;
+        const auto shownAvatar = Layout(1280, 720, g_menuNavigation, 0, -.3f).Find(Avatar)->rect;
         g_outgoingPage->view.navigation.Show(Page::Zoom);
-        UseFixtureMouse({MenuMouseEvent::Left, int(shownGear.X + shownGear.Width / 2),
-            int(shownGear.Y + shownGear.Height / 2)});
+        UseFixtureMouse({MenuMouseEvent::Left, int(shownAvatar.X + shownAvatar.Width / 2),
+            int(shownAvatar.Y + shownAvatar.Height / 2)});
         Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
             g_menuNavigation.page == Page::Home && g_outgoingPage->view.navigation.page == Page::Zoom,
-            "a visible gear click keeps the outgoing Zoom page until Home settles");
+            "a visible avatar click keeps the outgoing Zoom page until Home settles");
         CommitMenuPage({MenuView(), 0, 0});
         PrepareFixtureBitmap();
         PresentFixtureBitmap();
@@ -1999,6 +2008,11 @@ namespace
             "active gameplay without a verified frame source stays hidden and never reports an FPS sample");
         config.Set(L"fps_counter", L"enabled", L"false");
         waitFor([&] { return !counter.Enabled(); }, "counter thread reloads disabled without restarting");
+        counter.Publish(gameWindow, true, true, .5f, 25.5f);
+        waitFor([&] { return IsWindowVisible(counter.Window()); }, "Zoom shows FOV independently of FPS");
+        counter.Publish(gameWindow, true, true, 1, 25.5f);
+        waitFor([&] { return !IsWindowVisible(counter.Window()); }, "a fully open menu hides the FOV counter");
+        counter.Publish(gameWindow, false, false);
         config.Set(L"fps_counter", L"enabled", L"true");
         waitFor([&] { return counter.Enabled(); }, "counter thread reloads enabled without restarting");
         // F11 can move the game in front of the hidden overlay before screen discovery finishes.
@@ -2219,7 +2233,7 @@ namespace
         Check(zoom.transitionDurationMs == 75 && InterpolateZoomFov(zoom, 0) == 70.0f &&
             InterpolateZoomFov(zoom, 75) == 25.0f, "regular Zoom takes the configured time");
 
-        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.578125}, {0.5, 0.875}, {0.75, 0.984375}})
+        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.466064453125}, {0.5, 0.890625}, {0.75, 0.995361328125}})
         {
             const double start = LogFovProjection(70.0f);
             const double target = LogFovProjection(25.0f);
@@ -2247,12 +2261,13 @@ namespace
                 const float end = release ? 70.f : fov;
                 StartZoomTransition(zoom, end, 0, release ? ZoomTransition::Restore : ZoomTransition::Preset);
                 double last = zoom.transitionStartProjection;
-                double speed = 10;
+                double speed = 0;
                 for (int step = 1; step <= 20; ++step)
                 {
                     const double sample = LogFovProjection(InterpolateZoomFov(zoom, step * zoom.transitionDurationMs / 20));
                     const double delta = (sample - last) / (zoom.transitionTargetProjection - zoom.transitionStartProjection);
-                    Check(delta > 0 && delta < speed, "press and release decelerate throughout the FOV range");
+                    Check(delta >= 0 && (step <= 4 ? delta > speed : step == 5 || delta <= speed + .00002),
+                        "press and release accelerate briefly then approach the endpoint smoothly");
                     speed = delta;
                     last = sample;
                 }
@@ -2265,8 +2280,8 @@ namespace
     {
         FovZoomState zoom;
         ZoomConfig wide;
-        for (const auto& [fov, scale] : {std::pair{.5f, .05f}, {1.f, .05f}, {15.5f, .175f}, {30.f, .3f},
-            {65.f, .55f}, {100.f, .8f}})
+        for (const auto& [fov, scale] : {std::pair{.5f, .05f}, {1.f, .05f}, {15.5f, .225f}, {30.f, .4f},
+            {65.f, .6f}, {100.f, .8f}})
         {
             zoom.displayedValue = fov;
             const auto turn = ScaleZoomTurn({8, -4}, ZoomCameraScale(zoom, wide));
@@ -2275,9 +2290,9 @@ namespace
         wide.sensitivityAtFov30 = -50;
         zoom.displayedValue = 30;
         Check(ZoomCameraScale(zoom, wide) == 0, "the minimum midpoint stops rotation at exactly 30 FOV");
-        wide.sensitivityAtFov30 = -10;
+        wide.sensitivityAtFov30 = -20;
         zoom.displayedValue = 65;
-        Check(ZoomCameraScale(zoom, wide) == .6f, "the customized midpoint is applied to the wide range");
+        Check(ZoomCameraScale(zoom, wide) == .55f, "the customized midpoint is applied to the wide range");
         zoom.displayedValue = 140;
         Check(ZoomCameraScale(zoom, wide) == .8f, "FOV above 100 holds the wide endpoint");
         zoom.displayedValue = 1;
@@ -2989,7 +3004,9 @@ namespace
             {
                 FovZoomState state;
                 state.displayedValue = 30;
-                const int expected = target > 30 && out ? duration * 2 : target < 30 && in ? duration : 0;
+                state.transitionTargetValue = state.displayedValue;
+                const bool useOut = mode == ZoomTransition::Restore || (mode == ZoomTransition::Wheel && target > 30);
+                const int expected = target == 30 ? 0 : useOut ? (out ? duration * 2 : 0) : (in ? duration : 0);
                 StartZoomTransition(state, target, 0, mode);
                 Check(state.transitionDurationMs == expected && InterpolateZoomFov(state, expected) == target &&
                     state.restoring == (mode == ZoomTransition::Restore) &&
@@ -2997,6 +3014,19 @@ namespace
                     "each direction honors its own switch and exact duration, including zero");
             }
         }
+        g_zoomConfig.zoomOutEnabled = true;
+        g_zoomConfig.zoomOutDurationMs = 300;
+        for (const float preset : {20.f, 120.f})
+            for (const double fraction : {0., .1, .5, .9, 1.})
+            {
+                FovZoomState state;
+                state.displayedValue = 70;
+                StartZoomTransition(state, preset, 100);
+                state.displayedValue = static_cast<float>(70 + (preset - 70) * fraction);
+                StartZoomTransition(state, 70, 200, ZoomTransition::Restore);
+                Check(std::abs(state.transitionDurationMs - fraction * 300) < .001,
+                    "release duration scales with actual FOV travel in either direction");
+            }
         g_zoomConfig = previous;
     }
 
@@ -3023,15 +3053,15 @@ namespace
         g_zoomConfig.zoomOutDurationMs = 400;
 
         StartZoomTransition(g_zoom, 100, 0);
-        Check(g_zoom.transitionDurationMs == 400, "activating a wider preset uses Out");
+        Check(g_zoom.transitionDurationMs == 125, "activating a wider preset uses In");
         AdvanceZoomTransition(400);
         BeginZoomRestoreTransition(400);
-        Check(g_zoom.restoring && g_zoom.transitionDurationMs == 125, "narrowing on release uses In");
+        Check(g_zoom.restoring && g_zoom.transitionDurationMs == 400, "narrowing on release uses Out");
         AdvanceZoomTransition(450);
         Check(fixture.Value() > 70 && fixture.Value() < 100, "restoration is narrowing the view");
         StartZoomTransition(g_zoom, 100, 450);
         Check(!g_zoom.restoring && g_zoom.transitionStartValue == fixture.Value() &&
-            g_zoom.transitionDurationMs == 400, "reactivation widens from the last written FOV using Out");
+            g_zoom.transitionDurationMs == 125, "reactivation widens from the last written FOV using In");
         auto next = g_zoomConfig;
         next.firstPersonFov = 120;
         next.zoomOutEnabled = false;
@@ -3120,7 +3150,7 @@ namespace
         reversing.displayedValue = 13;
         StartZoomTransition(reversing, 1, 1900);
         Check(ScheduleZoomWheelTransition(reversing, -1, 2000) && reversing.transitionTargetValue > 13 &&
-            reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 500 && !reversing.restoring,
+            reversing.transitionStartValue == 13 && reversing.transitionDurationMs == g_zoomConfig.zoomOutDurationMs && !reversing.restoring,
             "an outward reversal immediately moves from the displayed FOV");
         StartZoomTransition(reversing, 25, 2000, ZoomTransition::Wheel);
         Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue < 13 &&
@@ -3129,7 +3159,7 @@ namespace
         BeginZoomRestoreTransition();
         const double restoreStartedAt = g_zoom.transitionStartedAt;
         const double restoreDuration = g_zoom.transitionDurationMs;
-        Check(g_zoom.transitionStartValue == kZoomMinimumFov && restoreDuration == 500,
+        Check(g_zoom.transitionStartValue == kZoomMinimumFov && restoreDuration == g_zoomConfig.zoomOutDurationMs,
             "releasing at maximum Zoom uses the configured Out duration");
         AdvanceZoomTransition(restoreStartedAt + 1.0);
         const float firstRestoreStep = fixture.Value();
@@ -3165,6 +3195,16 @@ namespace
         Fixture fixture;
         const ULONGLONG originalDuration = g_zoomConfig.transitionDurationMs;
         g_zoomConfig.transitionDurationMs = 180;
+        const auto previousResult = std::exchange(g_fovScan.result, FovScanResult::Unique);
+        const auto previousTarget = std::exchange(g_fovScan.foundTarget, fixture.target);
+        Check(ReadCurrentFov() == 70, "the current FOV is read from the verified native option");
+        fixture.Value(60);
+        Check(ReadCurrentFov() == 60, "the display follows a change outside the animation");
+        g_fovScan.foundTarget.owner = 0;
+        Check(!ReadCurrentFov(), "a stale target never produces a current FOV");
+        g_fovScan.result = previousResult;
+        g_fovScan.foundTarget = previousTarget;
+        fixture.Value(70);
         g_zoom = {};
         g_zoom.target = fixture.target;
         g_zoom.active = true;
@@ -3178,7 +3218,7 @@ namespace
             "sub-millisecond samples advance instead of sharing a coarse clock tick");
         AdvanceZoomTransition(1090.0);
         Check(std::abs(LogFovProjection(fixture.Value()) -
-            (0.125 * LogFovProjection(70.0f) + 0.875 * LogFovProjection(15.0f))) < 0.000001,
+            (0.109375 * LogFovProjection(70.0f) + 0.890625 * LogFovProjection(15.0f))) < 0.000001,
             "delayed worker updates preserve elapsed-time easing");
         AdvanceZoomTransition(1180.0);
         Check(fixture.Value() == 15.0f && !g_zoom.transitionActive,

@@ -82,28 +82,27 @@ void TestLayout()
 {
     Navigation nav;
     Layout layout(2566, 1440, nav);
-    Check(layout.panel.Width > 1790 && layout.panel.Width < 1810 && std::abs(layout.items[0].rect.Width - 277.f) < 1.f,
+    Check(layout.panel.Width > 1790 && layout.panel.Width < 1810 && std::abs(layout.items[0].rect.Width - 183.f) < 1.f,
         "reference proportions");
     for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {2566, 1440}})
     {
         Layout home(dimensions.first, dimensions.second, nav);
         const auto& tile = home.items[1].rect;
-        Check(home.items.size() == 7 && tile.Width / tile.Height > 1.8f && tile.Width / tile.Height < 2.1f &&
+        Check(home.items.size() == 6 && tile.Width / tile.Height > 1.8f && tile.Width / tile.Height < 2.1f &&
             std::abs(home.items[2].rect.X - tile.GetRight() - (home.items[4].rect.Y - tile.GetBottom())) < .01f,
             "Home retains module sizes and equal gaps");
-        const auto gear = home.Find(Settings)->rect;
-        Check(gear.GetBottom() < home.viewport.Y && gear.X > home.items.front().rect.GetRight() &&
-            home.Hit(gear.X + gear.Width / 2, gear.Y + gear.Height / 2) == Settings &&
-            home.Hit(home.items[3].rect.X + 2, home.items[4].rect.Y + 2) == -1,
-            "the header gear replaces the sixth tile without overlapping the portrait");
         const auto& avatar = home.items.front().rect;
-        Check(std::abs(avatar.Y - home.panel.Y - (home.viewport.Y - avatar.GetBottom())) < .01f &&
-            std::abs(avatar.X * 2 + avatar.Width - dimensions.first) < .01f,
-            "portrait is centered in the space above Home tiles");
+        Navigation general;
+        general.Show(Page::General);
+        const Layout settings(dimensions.first, dimensions.second, general);
+        Check(!home.Find(Settings) && avatar.Equals(settings.Find(Avatar)->rect) &&
+            home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == 0 &&
+            home.Hit(home.items[3].rect.X + 2, home.items[4].rect.Y + 2) == -1,
+            "one fixed avatar provides navigation without a separate gear or sixth tile");
         for (const auto& item : home.items)
             if (item.control != Avatar)
-                Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.footer.Y + .01f,
-                    "Home tiles leave room for feedback");
+                Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.viewport.GetBottom() + .01f,
+                    "Home tiles stay within the grid");
         Check(std::abs(home.items[1].rect.X - home.panel.X -
             (home.panel.GetBottom() - home.Find(MenuBright)->rect.GetBottom())) < .01f,
             "Home grid has equal left and bottom margins");
@@ -118,8 +117,9 @@ void TestLayout()
             const Layout end(dimensions.first, dimensions.second, nav, static_cast<float>(start.maxScroll));
             const auto& lastBox = end.items.back().rect;
             const float left = end.items[1].rect.X - end.panel.X;
+            const float right = page == Page::Home ? end.Find(MenuDay)->rect.GetRight() : lastBox.GetRight();
             Check(end.items.back().control == Controls(page).back() &&
-                std::abs(left - (end.panel.GetRight() - lastBox.GetRight())) < .01f &&
+                std::abs(left - (end.panel.GetRight() - right)) < .01f &&
                 std::abs(left - (end.panel.GetBottom() - end.viewport.GetBottom())) < .01f &&
                 std::abs(start.items[1].rect.Y - start.viewport.Y) < .01f,
                 "equal viewport margins and short lists start below the header");
@@ -140,8 +140,16 @@ void TestLayout()
             Check(rect.Width > 0 && rect.Height > 0 && (header ? compact.panel.Contains(rect) : compact.viewport.IntersectsWith(rect)), "small window bounds");
             const float y = (std::max)(rect.Y, compact.viewport.Y) +
                 ((std::min)(rect.GetBottom(), compact.viewport.GetBottom()) - (std::max)(rect.Y, compact.viewport.Y)) / 2;
-            const int index = compact.Hit(rect.X + rect.Width / 2, header ? rect.Y + rect.Height / 2 : y);
-            if (item.control == CloseKeys)
+            const RowParts parts(rect, item.control);
+            const bool numeric = page != Page::Home && !header && !parts.track.IsEmptyArea();
+            const auto& hit = numeric ? parts.value : rect;
+            const int index = compact.Hit(hit.X + hit.Width / 2, header ? rect.Y + rect.Height / 2 : y);
+            if (numeric)
+            {
+                Check(compact.Hit(parts.label.X + 1, y) < 0 && compact.Hit(parts.value.X - 1, y) < 0 &&
+                    compact.Hit(parts.value.X, parts.value.Y) < 0, "row, label and rounded corners reject editing");
+            }
+            if (item.control == CloseKeys || item.control == CurrentFov)
                 Check(index == -1, "fixed shortcuts are read-only");
             else
                 Check(index >= 0 && Controls(page)[index] == item.control, "hit test matches displayed control");
@@ -174,7 +182,7 @@ void TestLayout()
     nav.Show(Page::Zoom);
     Layout first(320, 200, nav);
     Layout last(320, 200, nav, static_cast<float>(first.maxScroll));
-    Check(first.items.size() < Controls(Page::Zoom).size() && last.scroll > 0 && last.items.back().control == MenuSmoothingStrength,
+    Check(first.items.size() < Controls(Page::Zoom).size() && last.scroll > 0 && last.items.back().control == CurrentFov,
         "scroll reveals the last setting when rows overflow");
     const Layout middle(320, 200, nav, first.maxScroll / 2.f);
     Check(std::abs(first.scrollThumb.Y - first.viewport.Y) < .01f &&
@@ -212,8 +220,8 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
         Check(!pixel.GetR() && !pixel.GetG() && !pixel.GetB(), "the exterior effects are black");
         return int(pixel.GetA());
     };
-    Check(alpha(bottom) > alpha(top) + 35, "the drop shadow darkens the lower edge");
-    Check(alpha(bottom + 2) > 160, "the solid shadow extends below the panel");
+    Check(std::abs(alpha(bottom) - alpha(top)) <= 1 && alpha(bottom) > 140,
+        "an equally bright glow on both sides replaces the downward shadow");
     const float radius = panel.Height * .052f;
     for (const float side : {panel.X + radius, panel.GetRight() - radius})
     {
@@ -221,7 +229,7 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
         const float sign = side < center ? -1.f : 1.f;
         const float y = panel.GetBottom() - radius + .9f * radius;
         Check(bitmap.GetPixel(int(side + sign * .72f * radius), int(y), &edge) == Gdiplus::Ok &&
-            edge.GetA() > 160 && !edge.GetR(), "the full shadow silhouette reaches both rounded corners");
+            edge.GetA() > 90 && !edge.GetR(), "the soft glow reaches both rounded corners");
     }
     for (const int step : {-1, 1})
     {
@@ -342,11 +350,13 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
         const auto& panel = right.panel;
         const auto& tile = left.Find(MenuDay)->rect;
         const auto& row = right.Find(ActivationKey)->rect;
-        Gdiplus::Color oldPage, newPage, outside;
-        transition.GetPixel(int(tile.X + 8), int(tile.Y + tile.Height / 2), &oldPage);
+        Gdiplus::Color oldPage, newPage, outside, oppositeGlow;
+        transition.GetPixel(int(tile.GetRight() - 12), int(tile.Y + tile.Height / 2), &oldPage);
         transition.GetPixel(int(row.X + 5), int(row.Y + row.Height / 2), &newPage);
         transition.GetPixel(int(panel.GetRight() + 40), int(row.Y + row.Height / 2), &outside);
-        Check(oldPage.GetA() >= 190 && newPage.GetA() >= 190 && !outside.GetA() &&
+        transition.GetPixel(int(panel.X) - 41, int(row.Y + row.Height / 2), &oppositeGlow);
+        Check(oldPage.GetA() > 85 && oldPage.GetA() < 150 && newPage.GetA() > 85 &&
+            newPage.GetA() < 150 && outside.GetValue() == oppositeGlow.GetValue() &&
             right.Hit(row.X + 5, row.Y + 5) == 1 && right.Hit(panel.GetRight() + 40, row.Y + 5) == -1,
             "both page contents move inside the fixed panel and hidden portions cannot receive input");
     }
@@ -380,7 +390,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
         {
             Gdiplus::Color pixel;
             Check(bitmap.GetPixel(x, y, &pixel) == Gdiplus::Ok && pixel.GetA() == 0,
-                "the glow and shadow fade to transparent before the window edge");
+                "the glow fades to transparent before the window edge");
         };
         for (int x = 0; x < width; ++x)
         {
@@ -517,13 +527,13 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                     if (y >= int(std::floor(area.Y)) && y <= int(std::ceil(area.GetBottom()))) continue;
                     const size_t start = size_t(y) * width * 4;
                     Check(std::equal(pixels.begin() + start, pixels.begin() + start + width * 4,
-                        baseline.begin() + start), "scroll leaves the header, avatar, footer and panel stationary");
+                        baseline.begin() + start), "scroll leaves the header, avatar and panel stationary");
                 }
                 if (longList)
                 {
                     Check(scrolled.Hit(area.X + 2, area.Y - 1) == -1, "hidden part of a row rejects clicks");
                     const Layout end(width, height, view.navigation, static_cast<float>(layout.maxScroll));
-                    Check(end.items.back().control == MenuSmoothingStrength &&
+                    Check(end.items.back().control == CurrentFov &&
                         std::abs(end.items.back().rect.GetBottom() - area.GetBottom()) < .01f,
                         "last setting is fully visible at the scroll limit");
                 }
@@ -539,8 +549,8 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
             const auto row = layout.items[1].rect;
             Gdiplus::Color outside, fill, control;
             Check(bitmap.GetPixel(0, 0, &outside) == Gdiplus::Ok && outside.GetA() == 0,
-                "menu bitmap is transparent outside the panel and shadows");
-            Check(bitmap.GetPixel(static_cast<int>(panel.X + panel.Width / 4),
+                "menu bitmap is transparent outside the panel and glow");
+            Check(bitmap.GetPixel(static_cast<int>(panel.X + panel.Width * .85f),
                 static_cast<int>(panel.Y + panel.Height / 5), &fill) == Gdiplus::Ok &&
                 fill.GetA() == 32 && fill.GetR() == 255 && fill.GetG() == 255 && fill.GetB() == 255,
                 "the panel is white at 12.5 percent opacity");
@@ -557,24 +567,10 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                     bitmap.GetPixel(x, y, &pixel);
                     if (pixel.GetA() > 32 && pixel.GetA() < 255) ++blended;
                 }
-            Check(blended > portrait.Width, "the circular portrait has antialiased edge coverage");
-            if (page == Page::Home)
-            {
-                Gdiplus::Bitmap withFeedback(width, height, PixelFormat32bppPARGB);
-                view.feedback = L"Could not save bedrock-toolkit.ini";
-                Check(painter.Draw(withFeedback, layout, view), "draw feedback");
-                bool changed = false;
-                for (int y = static_cast<int>(layout.footer.Y); y < layout.footer.GetBottom() && !changed; ++y)
-                    for (int x = static_cast<int>(layout.footer.X); x < layout.footer.GetRight(); ++x)
-                    {
-                        Gdiplus::Color before, after;
-                        Check(bitmap.GetPixel(x, y, &before) == Gdiplus::Ok &&
-                            withFeedback.GetPixel(x, y, &after) == Gdiplus::Ok, "read footer pixels");
-                        if (before.GetValue() != after.GetValue()) { changed = true; break; }
-                    }
-                Check(changed, "Home feedback is rendered in the footer");
-                view.feedback.clear();
-            }
+            if (page != Page::Home)
+                Check(blended > portrait.Width, "the circular portrait has antialiased edge coverage");
+            for (int y = int(std::ceil(layout.viewport.GetBottom())) + 1; y < panel.GetBottom() - 1; ++y)
+                Check(pixels[(y * width + width / 2) * 4 + 3] == 32, "the bottom margin contains no status text");
         }
     }
     painter.Stop();

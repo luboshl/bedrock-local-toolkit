@@ -958,7 +958,8 @@ namespace
         auto bitmap = std::make_shared<MenuPixels>();
         bitmap->geometry = FixtureInput().geometry;
         bitmap->state = std::make_shared<MenuState>(MenuState{*g_displayedPage, g_outgoingPage,
-            g_switchMotion, g_menuFrameTime, g_switchesMoving, g_menuHasSelection, g_menuKeyboardSelection});
+            g_switchMotion, g_menuFrameTime, g_switchesMoving, g_menuHasSelection, g_menuKeyboardSelection,
+            g_menuScrollVelocity, g_menuScrollRevision});
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>(bitmap));
         menupresent::drawing.store(true);
         return bitmap;
@@ -1135,6 +1136,64 @@ namespace
         g_menuHasSelection = g_menuKeyboardSelection = false;
         g_menuEditValue.clear();
         SetMenuScroll(0);
+    }
+
+    void TestSuspendedMenuScroll()
+    {
+        using namespace menupresent;
+        for (const bool settleBeforeSwitch : {false, true})
+        {
+            ClearMenuFrame();
+            g_menuSize = {960, 540};
+            g_menuOpen.store(true);
+            g_menuNavigation.Show(Page::Zoom);
+            SetMenuScroll(0);
+            menuOpacity.store(1);
+            UseFixtureMouse({MenuMouseEvent::Wheel, 480, 300, -WHEEL_DELTA});
+            const auto start = g_menuScrollPaintedAt;
+            const auto target = g_menuScrollTarget;
+            Check(AdvanceMenuScroll(start + 24), "start a wheel animation before losing focus");
+            const auto visible = g_menuScroll;
+            const auto velocity = g_menuScrollVelocity;
+            CommitMenuPage({MenuView(), visible, 0});
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
+            Check(AdvanceMenuScroll(start + 48), "prepare the next scroll sample without presenting it");
+            const auto expected = g_menuScroll;
+            if (settleBeforeSwitch) AdvanceMenuScroll(start + 500);
+            CommitMenuPage({MenuView(), g_menuScroll, 0});
+            PrepareFixtureBitmap();
+            const auto late = presentedMenu.Begin();
+            SuspendMenu();
+            BeginMenuDrawing(nullptr);
+            presentedMenu.Complete(late, S_OK, S_OK, true);
+            Check(!AdvanceMenuScroll(start + 5000) && g_menuScroll == visible &&
+                g_menuScrollVelocity == velocity && g_menuScrollTarget == target,
+                "focus loss restores the displayed position and velocity even if the worker has settled");
+            SuspendMenu();
+            BeginMenuDrawing(nullptr);
+            CommitMenuPage({MenuView(), g_menuScroll, 0});
+            PrepareFixtureBitmap();
+            presentedMenu.Complete(presentedMenu.Begin(), S_OK, E_FAIL, true);
+            Check(!AdvanceMenuScroll(start + 10000) && g_menuScroll == visible,
+                "interrupted recovery and a failed presentation keep the wheel animation paused");
+            PresentFixtureBitmap();
+            const auto resumed = PerformanceTimeMs(presentedMenu.FirstShown().value());
+            Check(presentedMenu.Read().state->primary.scroll == visible &&
+                !AdvanceMenuScroll(resumed) && AdvanceMenuScroll(resumed + 24) &&
+                std::abs(g_menuScroll - expected) < .001f,
+                "the first resumed frame matches the last visible one and motion excludes time away");
+            // A new editor can deliberately reveal a different row before
+            // that change is presented. Its position takes precedence.
+            SetMenuScroll(0);
+            g_menuEditing = true;
+            SuspendMenu();
+            Check(g_menuEditing && g_menuScroll == 0 && g_menuScrollTarget == 0,
+                "a deliberate editor scroll is not replaced by an older wheel sample");
+            CloseMenu();
+        }
+        g_menuNavigation.Show(Page::Home);
+        menuOpacity.store(1);
     }
 
     void TestPresentedMenuOpening()
@@ -3403,6 +3462,7 @@ int main()
         TestMenuBlur();
         TestPresentedMenuInput();
         TestMenuFocusRecovery();
+        TestSuspendedMenuScroll();
         TestPresentedMenuOpening();
         TestPresentedMenuClose();
         TestMenuSliders();

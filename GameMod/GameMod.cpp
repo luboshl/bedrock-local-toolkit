@@ -356,9 +356,14 @@ namespace
     float g_menuScrollVelocity = 0;
     float g_menuScrollTarget = 0;
     double g_menuScrollPaintedAt = 0;
+    uint64_t g_menuScrollRevision = 0;
+    bool g_menuScrollResumePending = false;
 
     void SetMenuScroll(float position)
     {
+        // Navigation, editing and layout changes supersede any older frame.
+        ++g_menuScrollRevision;
+        g_menuScrollResumePending = false;
         g_menuScroll = position;
         g_menuScrollTarget = position;
         g_menuScrollVelocity = 0;
@@ -4159,8 +4164,23 @@ namespace
         if (g_menuSuspended) return;
         g_menuSuspended = true;
         menupresent::drawing.store(false);
-        float opacity = g_menuVisibility.from;
-        g_menuSession = menupresent::presentedMenu.Reset(&opacity);
+        menupresent::MenuFrame shown;
+        g_menuSession = menupresent::presentedMenu.Reset(&shown);
+        const float opacity = shown.bitmap ? shown.opacity : g_menuVisibility.from;
+        if (shown.bitmap && shown.bitmap->state)
+        {
+            const auto& state = *shown.bitmap->state;
+            if (state.scrollRevision == g_menuScrollRevision &&
+                state.primary.view.navigation.page == g_menuNavigation.page)
+            {
+                // Keep the latest wheel target, but only resume velocity
+                // in its direction if another notch has reversed motion.
+                g_menuScroll = state.primary.scroll;
+                g_menuScrollVelocity = (g_menuScrollTarget - g_menuScroll) * state.scrollVelocity > 0
+                    ? state.scrollVelocity : 0;
+            }
+        }
+        g_menuScrollResumePending = g_menuScroll != g_menuScrollTarget;
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuPointer.Request(nullptr);
         // Keep the original in-game clip until this menu is dismissed. Focus
@@ -4625,6 +4645,13 @@ namespace
 
     bool AdvanceMenuScroll(double now)
     {
+        if (g_menuScrollResumePending)
+        {
+            const auto first = menupresent::presentedMenu.FirstShown();
+            if (!first) return false;
+            g_menuScrollPaintedAt = PerformanceTimeMs(*first);
+            g_menuScrollResumePending = false;
+        }
         if (g_menuScroll == g_menuScrollTarget || now - g_menuScrollPaintedAt < 12)
             return false;
         // Exact critically damped response. A new notch changes only the target,
@@ -4636,7 +4663,11 @@ namespace
         const float correction = rate * remaining - g_menuScrollVelocity;
         const float distance = (remaining + correction * elapsed) * decay;
         if (std::abs(distance) < .05f || distance * remaining <= 0)
-            SetMenuScroll(g_menuScrollTarget);
+        {
+            // Natural settling still belongs to the same wheel animation.
+            g_menuScroll = g_menuScrollTarget;
+            g_menuScrollVelocity = 0;
+        }
         else
         {
             g_menuScroll = g_menuScrollTarget - distance;
@@ -4756,7 +4787,7 @@ namespace
                 g_homeMotion, offset, !g_menuEditing, outgoing ? &previous->view : nullptr);
             menu->state = std::make_shared<MenuState>(MenuState{{view, g_menuScroll, offset},
                 outgoing ? previous : std::nullopt, g_switchMotion, now, g_switchesMoving,
-                g_menuHasSelection, g_menuKeyboardSelection});
+                g_menuHasSelection, g_menuKeyboardSelection, g_menuScrollVelocity, g_menuScrollRevision});
         }
         catch (const std::bad_alloc&)
         {

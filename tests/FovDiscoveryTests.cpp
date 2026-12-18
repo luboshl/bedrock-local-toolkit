@@ -225,10 +225,10 @@ namespace
         Check(ObserveMenuKey('K', true) == MenuKeyEvent::FreshPress,
             "a fresh press can enter normal menu eligibility checks after recovery");
         g_menuKeysCaptured['K'] = true;
-        Check(!monitor.Poll('K', false, 90) && CaptureMenuKey(openKey, true, false) &&
+        Check(!monitor.Poll('K', false, 90) && ObserveMenuKey('K', true) == MenuKeyEvent::Consume &&
             !monitor.Poll('K', true, 100), "observed repeat never requests hook repair");
         Check(!monitor.Poll('K', false, 110) && g_menuKeysDown['K'] &&
-            CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['K'],
+            ObserveMenuKey('K', false) == MenuKeyEvent::Consume && !g_menuKeysDown['K'],
             "an intercepted press requires a real key-up even when async state reports released");
 
         g_zoom.active = true;
@@ -1055,6 +1055,7 @@ namespace
     void TestMenuFocusRecovery()
     {
         using namespace menupresent;
+        using screens::State;
         const auto previousFrame = lastFrame.exchange(100);
         const HWND game = CreateWindowExW(0, L"STATIC", L"Menu focus test", WS_POPUP,
             0, 0, 640, 360, nullptr, nullptr, nullptr, nullptr);
@@ -1084,18 +1085,22 @@ namespace
                 g_menuKeysPending = {VK_ESCAPE};
                 g_menuKeysDown[VK_LEFT] = g_menuKeysCaptured[VK_LEFT] = true;
                 QueueMenuMouse({MenuMouseEvent::Left, 100, 100, 0, old});
-                Check(!MenuHostAvailable(false, true, true, 200) && g_menuOpen && g_menuSuspended &&
+                Check(!MenuHostAvailable(false, State::Gameplay, true, 200) && g_menuOpen && g_menuSuspended &&
                     !drawing && !presentedMenu.Read().geometry && g_menuKeysPending.empty() && !g_menuMouseCount &&
                     ObserveMenuKey(VK_LEFT, true) == MenuKeyEvent::Pass &&
                     ObserveMenuKey(VK_LEFT, false) == MenuKeyEvent::Pass,
                     "focus loss retires input even if gameplay and the last frame still look ready");
-                Check(!MenuHostAvailable(true, true, true, 300) &&
-                    !MenuHostAvailable(false, false, false, 5000) &&
-                    !MenuHostAvailable(true, false, false, 9000) && g_menuOpen && g_menuSuspended,
+                Check(!MenuHostAvailable(true, State::Gameplay, true, 300) &&
+                    !MenuHostAvailable(false, State::Uncertain, false, 5000) &&
+                    !MenuHostAvailable(true, State::Uncertain, false, 9000) && g_menuOpen && g_menuSuspended,
                     "stale frames cannot resume the menu and background time cannot expire recovery");
+                Check(!MenuHostAvailable(true, State::Uncertain, true, 9100), "uncertain return stays hidden");
                 ++lastFrame;
-                Check(!MenuHostAvailable(true, false, true, 9100) &&
-                    !MenuHostAvailable(true, true, false, 9200) && MenuHostAvailable(true, true, true, 9300),
+                Check(!MenuHostAvailable(true, State::Gameplay, true, 9200),
+                    "a foreground frame before gameplay recovery cannot resume the menu");
+                resumeFrame.Complete(resumeFrame.Pending(), true, S_OK, true);
+                Check(!MenuHostAvailable(true, State::Gameplay, false, 9250) &&
+                    MenuHostAvailable(true, State::Gameplay, true, 9300),
                     "resuming requires verified gameplay, input and a new foreground frame");
                 BeginMenuDrawing(nullptr);
                 Check(g_menuOpen && drawing && !g_menuSuspended && g_menuDirty &&
@@ -1120,13 +1125,14 @@ namespace
                 ApplyMenuKey(VK_RIGHT, true);
                 Check(g_menuNavigation.index == 3, "the keyboard navigates from the retained Home selection");
             }
-            Check(!MenuHostAvailable(true, page == Page::Home, page == Page::Zoom, 9500) && !g_menuOpen,
-                "losing gameplay or the renderer while focused still dismisses immediately");
+            Check(!MenuHostAvailable(true, State::Gameplay, false, 9500) && !g_menuOpen,
+                "losing the renderer in active gameplay still dismisses immediately");
         }
         g_menuOpen.store(true);
         g_menuEditing = true;
         SuspendMenu();
-        Check(!MenuHostAvailable(true, true, false, 100) && !MenuHostAvailable(true, true, false, 1600) &&
+        Check(!MenuHostAvailable(true, State::Gameplay, false, 100) &&
+            !MenuHostAvailable(true, State::Gameplay, false, 1600) &&
             !g_menuOpen && !g_menuEditing && !g_menuSuspended && !drawing,
             "a failed return cannot leave an invisible menu blocking gameplay indefinitely");
         DestroyWindow(game);

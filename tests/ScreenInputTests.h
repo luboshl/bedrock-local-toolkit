@@ -89,6 +89,108 @@ namespace
         }
     };
 
+    void TestMenuScreenRecovery()
+    {
+        using namespace menupresent;
+        using screens::State;
+        ScreenFixture fixture;
+        const auto previousFrame = lastFrame.exchange(100);
+        const auto previousOpacity = menuOpacity.load();
+        const auto previousSize = g_menuSize;
+        auto available = [](ULONGLONG now, bool ready = true) {
+            return MenuHostAvailable(true, screens::ReadState(), ready, now);
+        };
+        for (const char* name : {"pause_screen", "chat_screen", "inventory_screen"})
+        {
+            fixture.SetName("hud_screen");
+            ClearMenuFrame();
+            g_menuOpen.store(true);
+            g_menuSize = {960, 540};
+            g_menuNavigation = {Page::Zoom, 9};
+            g_menuHasSelection = g_menuKeyboardSelection = g_menuEditing = true;
+            g_menuEditValue = L"-1.";
+            const float scroll = static_cast<float>(Layout(960, 540, g_menuNavigation).maxScroll);
+            SetMenuScroll(scroll);
+            CommitMenuPage({MenuView(), scroll, 0});
+            menuOpacity.store(1);
+            const auto bitmap = PrepareFixtureBitmap();
+            Check(BeginForegroundFrame().bitmap == bitmap, "verified gameplay presents the menu");
+            PresentFixtureBitmap();
+            const auto session = g_menuSession;
+            KBDLLHOOKSTRUCT held{};
+            held.vkCode = 'K';
+            Check(CaptureMenuKey(held, true, false, true) && CaptureMenuKey(held, true, false, true) &&
+                g_menuKeysPending.size() == 1, "the menu captures a gameplay press and its repeat only once");
+            QueueMenuMouse({MenuMouseEvent::Wheel, 250, 250, WHEEL_DELTA, presentedMenu.Read()});
+
+            fixture.SetName(name);
+            fixture.view[screens::kViewTransitionOffset] = 1;
+            Check(!BeginForegroundFrame().bitmap && !MenuSuppressesNativeWheel() &&
+                !CaptureMenuKey(held, true, false, true) && !g_menuKeysCaptured['K'] &&
+                !CaptureMenuKey(held, false, true, true), "transition passes input and skips drawing before suspension");
+            Check(!available(100) && g_menuOpen && g_menuSuspended && !drawing &&
+                !presentedMenu.Read().geometry && g_menuKeysPending.empty() && !g_menuMouseCount,
+                "entering a screen retires geometry and pending actions without cancelling the edit");
+            fixture.view[screens::kViewTransitionOffset] = 0;
+            Check(!CaptureMenuKey(held, true, false, true) && !CaptureMenuKey(held, false, true, true) &&
+                g_menuKeysPending.empty(), "the screen receives fresh menu key presses and releases");
+            Check(!available(200) && !available(8000, false) && !MenuHostAvailable(false, State::Uncertain, false, 9000) &&
+                !available(16000) && !available(20000) && g_menuOpen && g_menuSuspended &&
+                !drawing && !MenuSuppressesNativeWheel() && !screens::AllowsShortcuts(),
+                "a stable screen keeps the menu suspended across long pauses and focus switches");
+            fixture.view[screens::kViewTransitionOffset] = 1;
+            Check(!available(20100) && g_menuSuspended, "closing screen cannot resume the menu");
+            ++lastFrame; // The closing screen presents after the last uncertain worker sample.
+            fixture.view[screens::kViewTransitionOffset] = 0;
+            fixture.SetName("hud_screen");
+            Check(!available(20200) && !drawing && !CaptureMenuKey(held, true, false, true) &&
+                !CaptureMenuKey(held, false, true, true),
+                "a frame from the closing screen cannot restore drawing or key capture");
+            const auto late = resumeFrame.Pending();
+            fixture.view[screens::kViewTransitionOffset] = 1;
+            Check(!available(20210), "renewed uncertainty cancels the gameplay frame request");
+            fixture.view[screens::kViewTransitionOffset] = 0;
+            Check(!available(20220), "returning to gameplay requests another frame");
+            resumeFrame.Complete(late, true, S_OK, true);
+            Check(!available(20230), "a late completion cannot satisfy the new request");
+            const auto request = resumeFrame.Pending();
+            resumeFrame.Complete(request, false, S_OK, true);
+            resumeFrame.Complete(request, true, E_FAIL, true);
+            resumeFrame.Complete(request, true, DXGI_STATUS_OCCLUDED, true);
+            resumeFrame.Complete(request, true, S_OK, false);
+            Check(!available(20240) && !drawing, "only successful foreground gameplay frames count");
+            ++lastFrame;
+            resumeFrame.Complete(request, true, S_OK, true);
+            Check(available(20300), "verified gameplay with a fresh frame permits resumption");
+            BeginMenuDrawing(nullptr);
+            Check(g_menuSession != session && drawing && !g_menuSuspended &&
+                g_menuNavigation.page == Page::Zoom && g_menuNavigation.Selected() == MenuSensitivity30 &&
+                g_menuHasSelection && g_menuKeyboardSelection && g_menuScroll == scroll &&
+                g_menuEditing && MenuView().values[MenuSensitivity30] == L"-1._",
+                "resumption preserves the scrolled page, keyboard selection and unfinished value");
+            ApplyMenuKey('5', true);
+            Check(g_menuEditValue == L"-1.5", "typing continues the resumed edit");
+            ApplyMenuKey(VK_ESCAPE, true);
+            Check(!g_menuEditing && g_menuOpen, "Escape cancels the edit first");
+            ApplyMenuKey(std::string_view(name) == "pause_screen" ? VK_ESCAPE : g_zoomConfig.menuKey, true);
+            Check(!g_menuOpen && !g_menuSuspended, "explicit close after resumption ends the session");
+        }
+        g_menuOpen.store(true);
+        g_menuEditing = true;
+        fixture.SetName("unknown_screen");
+        Check(!available(100) && !available(1599) && g_menuSuspended, "unknown screens stay hidden during recovery");
+        fixture.alive = 0;
+        Check(!available(1600) && !g_menuOpen && !g_menuEditing && !g_menuSuspended,
+            "uncertainty across unknown and unreadable screens expires at 1500 ms");
+        lastFrame.store(previousFrame);
+        menuOpacity.store(previousOpacity);
+        g_menuSize = previousSize;
+        g_menuNavigation.Show(Page::Home);
+        g_menuHasSelection = g_menuKeyboardSelection = false;
+        g_menuEditValue.clear();
+        SetMenuScroll(0);
+    }
+
     void TestNativeScreenStacks()
     {
         ScreenFixture fixture, crosshair, debug, toast, menu;
@@ -137,7 +239,10 @@ namespace
             menu.SetName(name);
             fixture.SetStack(fixture.local, fixture.entries.data(), 4, 4);
             const bool allowed = screens::AllowsShortcuts();
-            Check(!allowed, "live local menu above HUD denies all shortcuts");
+            const std::string_view scene(name);
+            const auto expected = scene == "chat_screen" || scene == "pause_screen" || scene == "inventory_screen"
+                ? screens::State::MinecraftScreen : screens::State::Uncertain;
+            Check(!allowed && screens::ReadState() == expected, "classify the player screen without enabling shortcuts");
             ObserveShortcut(g_zoomConfig.zoomKey, true, allowed);
             Check(ShortcutNeedsRelease(g_zoomConfig.zoomKey) && !ShouldHideZoomKeyFromGame(allowed),
                 "native chat topology passes its letter and latches the held Zoom shortcut");
@@ -146,7 +251,11 @@ namespace
                 "closing native chat requires a release before Zoom can resume");
             ObserveShortcut(g_zoomConfig.zoomKey, false, true);
             fixture.SetStack(fixture.global, shared.data(), 4, 4);
-            Check(!screens::AllowsShortcuts(), "shared menu above native overlays denies gameplay shortcuts");
+            Check(!screens::AllowsShortcuts() && screens::ReadState() == expected,
+                "classify a shared screen above native overlays without enabling shortcuts");
+            fixture.view[screens::kViewTransitionOffset] = 1;
+            Check(screens::ReadState() == screens::State::Uncertain, "a shared screen cannot mask player uncertainty");
+            fixture.view[screens::kViewTransitionOffset] = 0;
             fixture.SetStack(fixture.global, shared.data(), 3, 4);
         }
         for (ScreenFixture* layer : {&fixture, &debug, &toast})
@@ -158,7 +267,11 @@ namespace
         menu.SetName("chat_screen");
         menu.view[screens::kViewTransitionOffset] = 1;
         fixture.SetStack(fixture.local, fixture.entries.data(), 4, 4);
-        Check(!screens::AllowsShortcuts(), "closing chat is never skipped to expose the HUD underneath");
+        Check(screens::ReadState() == screens::State::Uncertain, "closing chat is never skipped to expose the HUD underneath");
+        menu.view[screens::kViewTransitionOffset] = 0;
+        toast.view[screens::kViewTransitionOffset] = 1;
+        Check(screens::ReadState() == screens::State::Uncertain, "a player screen cannot mask shared uncertainty");
+        toast.view[screens::kViewTransitionOffset] = 0;
         fixture.SetStack(fixture.local, fixture.entries.data(), 3, 4);
         shared[0].scene = reinterpret_cast<uintptr_t>(&opaque);
         Check(!screens::AllowsShortcuts(), "unknown shared bottom scene cannot substitute for the native cubemap");
@@ -175,6 +288,7 @@ namespace
     void TestScreenInput()
     {
         TestNativeScreenStacks();
+        TestMenuScreenRecovery();
         Check(!screens::Initialize(0, false) && !screens::AllowsShortcuts(), "unverified screen profile denied");
         // Execute the exact profile byte and vtable checks against synthetic PE
         // memory. MEM_PRIVATE must never substitute for the original image.
@@ -295,10 +409,10 @@ namespace
         fixture.SetName("toast_screen");
         fixture.view[screens::kViewTransitionOffset] = 0;
         Check(!screens::AllowsShortcuts(), "non-interactive layer alone cannot establish gameplay");
-        Check(screens::StackAllows(reinterpret_cast<uintptr_t>(fixture.local.data()), true),
+        Check(screens::ReadStack(reinterpret_cast<uintptr_t>(fixture.local.data()), true) == screens::State::Gameplay,
             "known non-interactive shared layer may be skipped");
         fixture.SetName("chat_screen");
-        Check(!screens::StackAllows(reinterpret_cast<uintptr_t>(fixture.local.data()), true),
+        Check(screens::ReadStack(reinterpret_cast<uintptr_t>(fixture.local.data()), true) == screens::State::MinecraftScreen,
             "non-gameplay names never authorize shortcuts");
         fixture.SetName("hud_screen");
         fixture.view[screens::kViewTransitionOffset] = 0;

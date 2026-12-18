@@ -54,7 +54,7 @@ Use the arrows to navigate Home,
 settings. Select the avatar and press **Enter** to return Home. In a settings page,
 use **Left** and **Right** to adjust a slider or **Enter** to edit a key binding or toggle a switch. Only a click inside the white number box starts numeric typing. **Esc** or the menu key closes the menu. While editing, **Esc** cancels the edit.
 The gameplay crosshair disappears while the menu is open. Closing restores it and Minecraft's mouse controls.
-Switch applications with **Alt+Tab** or click another window. When you return to gameplay, the menu resumes automatically on the same page with its selection, scroll position and unfinished edit intact. Minecraft's usual focus-loss pause applies again after you close the menu.
+If Minecraft shows pause, chat or inventory while Client Menu is open, the menu hides and leaves the keyboard and mouse to Minecraft. It stays hidden as long as that screen is recognized. Switching applications with **Alt+Tab** or clicking another window also hides the menu. Return to gameplay to resume automatically on the same page with your selection, scroll position and unfinished edit intact. Minecraft's usual focus-loss pause applies again after you close the menu.
 In **Settings**, drag **Background blur** or use the left and right arrows to adjust it
 from 0 to 8 pixels. The default is 3. The background updates immediately and the toolkit saves
 the value in its INI file.

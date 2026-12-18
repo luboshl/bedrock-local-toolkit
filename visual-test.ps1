@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('All', 'Home', 'General', 'Zoom', 'Zoom-Bottom', 'Fps', 'Nametag',
-        'Hover', 'Press', 'Scroll', 'Drag', 'Open', 'Close', 'Slide', 'Return', 'Switch',
+        'Hover', 'Press', 'Scroll', 'Drag', 'Open', 'Close', 'Suspend', 'Slide', 'Return', 'Switch',
         'Started', 'Closing', 'Notice-Menu', 'Hud-Open', 'Hud-Close', 'Fov-Only', 'Hud-Large', 'Zoom-In', 'Zoom-Out', 'Zoom-Partial', 'Zoom-Deep', 'Zoom-Linear', 'Hud-Dpi', 'Zoom-Switches')]
     [string]$Scene = 'All',
     [ValidateRange(320, 7680)][int]$Width = 1280,

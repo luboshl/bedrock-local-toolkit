@@ -182,39 +182,45 @@ namespace screens
         return name == "hud_screen" || name == "f1_screen" || name == "f3_screen" || name == "zoom_screen";
     }
 
-    // Read the shortcut policy from bounded snapshots. The native top-scene
+    enum class State { Uncertain, Gameplay, MinecraftScreen };
+
+    // Read the screen policy from bounded snapshots. The native top-scene
     // getter skips transitioning scenes, not non-interactive input overlays.
     // Only debug/toast overlays and the profiled shared bottom background are ignored.
     // Unknown scene types, pending stack changes and read errors deny shortcuts.
-    inline bool StackAllows(uintptr_t address, bool allowEmpty)
+    inline State ReadStack(uintptr_t address, bool shared)
     {
         StackHeader before{}, after{};
         uint32_t count = 0, afterCount = 0;
         std::array<SceneEntry, kMaxScenes> entries{}, again{};
         std::array<SceneState, kMaxScenes> states{};
         if (!Stack(address, before, count) ||
-            (count && !Read(before.begin, entries.data(), count * sizeof(SceneEntry)))) return false;
-        bool allowed = allowEmpty;
+            (count && !Read(before.begin, entries.data(), count * sizeof(SceneEntry)))) return State::Uncertain;
+        // An empty shared stack leaves the player's decision unchanged.
+        State result = shared ? State::Gameplay : State::Uncertain;
         size_t observed = 0;
         for (size_t i = count; i > 0; --i)
         {
             SceneState& state = states[observed++];
-            if (!Scene(entries[i - 1].scene, state)) return false;
+            if (!Scene(entries[i - 1].scene, state)) return State::Uncertain;
             if (state.background)
             {
-                allowed = allowEmpty && i == 1;
+                if (!shared || i != 1) return State::Uncertain;
                 break;
             }
-            if (state.transitioning) return false;
+            if (state.transitioning) return State::Uncertain;
             const std::string_view name(state.text.data(), state.name.size);
             if (name == "debug_screen" || name == "toast_screen") continue;
-            allowed = Gameplay(name);
+            if (Gameplay(name)) result = State::Gameplay;
+            else if (name == "pause_screen" || name == "chat_screen" || name == "inventory_screen")
+                result = State::MinecraftScreen;
+            else return State::Uncertain;
             break;
         }
-        if (!allowed || !Stack(address, after, afterCount) || count != afterCount ||
+        if (result == State::Uncertain || !Stack(address, after, afterCount) || count != afterCount ||
             std::memcmp(&before, &after, sizeof(before)) != 0 ||
             (count && (!Read(before.begin, again.data(), count * sizeof(SceneEntry)) ||
-                std::memcmp(entries.data(), again.data(), count * sizeof(SceneEntry)) != 0))) return false;
+                std::memcmp(entries.data(), again.data(), count * sizeof(SceneEntry)) != 0))) return State::Uncertain;
         for (size_t i = 0; i < observed; ++i)
         {
             SceneState current{};
@@ -222,17 +228,27 @@ namespace screens
                 current.root != states[i].root || current.transitioning != states[i].transitioning ||
                 current.background != states[i].background ||
                 std::memcmp(&current.name, &states[i].name, sizeof(Name)) != 0 || current.text != states[i].text)
-                return false;
+                return State::Uncertain;
         }
-        return true;
+        return result;
+    }
+
+    inline State ReadState()
+    {
+        const uintptr_t current = client.load();
+        uintptr_t local = 0, global = 0, localAgain = 0, globalAgain = 0;
+        if (!Client(current, local, global)) return State::Uncertain;
+        const auto player = ReadStack(local, false);
+        if (player == State::Uncertain) return State::Uncertain;
+        const auto shared = ReadStack(global, true);
+        if (shared == State::Uncertain || !Client(current, localAgain, globalAgain) ||
+            local != localAgain || global != globalAgain || client.load() != current) return State::Uncertain;
+        return player == State::Gameplay ? shared : player;
     }
 
     inline bool AllowsShortcuts()
     {
-        const uintptr_t current = client.load();
-        uintptr_t local = 0, global = 0, localAgain = 0, globalAgain = 0;
-        return Client(current, local, global) && StackAllows(local, false) && StackAllows(global, true) &&
-            Client(current, localAgain, globalAgain) && local == localAgain && global == globalAgain;
+        return ReadState() == State::Gameplay;
     }
 
     struct Discovery

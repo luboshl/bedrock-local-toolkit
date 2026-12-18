@@ -2,6 +2,7 @@
 #include <stdexcept>
 #include <cstdio>
 #include <utility>
+#include <vector>
 #include "../GameMod/ClientMenuPainter.h"
 #include "../GameMod/FpsCounter.h"
 
@@ -323,11 +324,71 @@ void CheckTitles(const Layout& layout, int width, const std::vector<BYTE>& pixel
     }
 }
 
+void TestHudFit(HDC dc)
+{
+    constexpr UINT dpi = 144;
+    constexpr LONG margin = 12;
+    const HFONT font = toolkitfont::Create(dc, fpscounter::RasterHeight(31, dpi));
+    Check(font != nullptr, "select supersampled HUD font");
+    struct Capture
+    {
+        RECT fps{}, fov{};
+        std::vector<uint32_t> fpsPixels, fovPixels;
+    };
+    const auto capture = [&](LONG width, LONG height, fpscounter::Position position, bool fps = true, bool fov = true)
+    {
+        Capture result;
+        const RECT client{0, 0, width, height};
+        Check(fpscounter::PaintHud(dc, font, client, fpscounter::HudLabel(fps, 60, fov ? 70.f : 0.f),
+            [&](RECT panel, SIZE size, const uint32_t* pixels, LONG pitch, bool right)
+            {
+                Check(panel.left >= margin && panel.top >= margin && panel.bottom <= height - margin &&
+                    panel.right <= width - margin && panel.right - panel.left == size.cx && panel.bottom - panel.top == size.cy,
+                    "HUD panels preserve DPI-scaled client margins");
+                (right ? result.fov : result.fps) = panel;
+                auto& image = right ? result.fovPixels : result.fpsPixels;
+                for (LONG y = 0; y < size.cy; ++y)
+                    image.insert(image.end(), pixels + y * pitch, pixels + y * pitch + size.cx);
+                Check(std::find(image.begin(), image.end(), fpscounter::Pixel(255)) != image.end(), "visible HUD ink");
+                return true;
+            }, dpi, position), "render narrow HUD");
+        Check(fps == !result.fpsPixels.empty() && fov == !result.fovPixels.empty(), "only requested panels are presented");
+        if (fps && fov)
+            Check(result.fps.right + margin <= result.fov.left || result.fps.bottom + margin <= result.fov.top,
+                "positioned FPS leaves a gap to FOV");
+        return result;
+    };
+    const auto full = capture(1280, 720, {});
+    const LONG pairWidth = full.fps.right + margin + 1280 - full.fov.left;
+    for (const LONG width : {pairWidth, 540L})
+    {
+        for (const int x : {0, 100})
+        {
+            const auto view = capture(width, 320, {x, 0});
+            if (width >= pairWidth)
+                Check(view.fpsPixels == full.fpsPixels && view.fovPixels == full.fovPixels,
+                    "both HUD bitmaps retain the configured size up to the exact fit boundary");
+        }
+    }
+    const auto narrow = capture(320, 200, {100, 0});
+    Check(narrow.fpsPixels.size() < full.fpsPixels.size() && narrow.fovPixels.size() < full.fovPixels.size(),
+        "both panels shrink when their combined width exceeds the client");
+    const auto raised = capture(320, 200, {100, 100});
+    const auto fpsOnly = capture(320, 200, {}, true, false);
+    const auto fovOnly = capture(320, 200, {}, false, true);
+    Check(raised.fpsPixels == fpsOnly.fpsPixels && raised.fovPixels == fovOnly.fovPixels &&
+        raised.fps.right == 320 - margin, "vertically separated labels use the whole width");
+    const auto shortView = capture(1280, full.fps.bottom - full.fps.top + 2 * margin - 1, {});
+    Check(shortView.fpsPixels.size() < full.fpsPixels.size(), "height limits also preserve client margins");
+    DeleteObject(font);
+}
+
 void TestFpsInk(const wchar_t* fontPath)
 {
     Check(AddFontResourceExW(fontPath, FR_PRIVATE, nullptr) > 0, "load private FPS font");
     const HDC dc = CreateCompatibleDC(nullptr);
     Check(dc != nullptr, "create FPS test surface");
+    TestHudFit(dc);
     for (const int height : {12, 31, 32, 48})
     {
         const HFONT font = toolkitfont::Create(dc, height);

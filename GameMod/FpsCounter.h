@@ -160,8 +160,7 @@ namespace fpscounter
         return (alpha << 24) | (uint32_t(coverage) * 0x010101);
     }
 
-    inline bool CenterText(uint32_t* pixels, LONG width, LONG height, SIZE& panel,
-        LONG padding, int samples = 1, LONG vertical = -1)
+    inline RECT InkBounds(const uint32_t* pixels, LONG width, LONG height)
     {
         RECT ink{width, height, 0, 0};
         for (LONG y = 0; y < height; ++y)
@@ -173,13 +172,26 @@ namespace fpscounter
                     ink.right = (std::max)(ink.right, x + 1);
                     ink.bottom = (std::max)(ink.bottom, y + 1);
                 }
+        return ink;
+    }
+
+    inline SIZE PanelSize(const RECT& ink, int samples, LONG padding, LONG vertical)
+    {
+        return {(ink.right - ink.left + samples - 1) / samples + 2 * padding,
+            (ink.bottom - ink.top + samples - 1) / samples + 2 * vertical};
+    }
+
+    inline bool CenterText(uint32_t* pixels, LONG width, LONG height, SIZE& panel,
+        LONG padding, int samples = 1, LONG vertical = -1, RECT ink = {})
+    {
+        if (IsRectEmpty(&ink)) ink = InkBounds(pixels, width, height);
         if (IsRectEmpty(&ink)) return false;
         const LONG inkWidth = ink.right - ink.left;
         const LONG inkHeight = ink.bottom - ink.top;
-        const LONG w = (inkWidth + samples - 1) / samples;
-        const LONG h = (inkHeight + samples - 1) / samples;
         if (vertical < 0) vertical = padding;
-        panel = {w + 2 * padding, h + 2 * vertical};
+        panel = PanelSize(ink, samples, padding, vertical);
+        const LONG w = panel.cx - 2 * padding;
+        const LONG h = panel.cy - 2 * vertical;
         if (panel.cx > width || panel.cy > height) return false;
         // Reduce into the top-left corner before shifting the smaller mask
         // down and right. No output overwrites an unread source pixel.
@@ -238,17 +250,21 @@ namespace fpscounter
         HGDIOBJ oldFont = SelectObject(dc, font);
         const LONG margin = Dip(8, dpi), padding = Dip(12, dpi), vertical = Dip(6, dpi);
         const bool both = !labels.fov.empty() && !labels.fps.empty();
-        const LONG slot = both ? (client.right - client.left - 3 * margin) / 2 : client.right - client.left - 2 * margin;
-        const LONG available = slot - 2 * padding;
-        SIZE longest{};
-        if (available <= 0 || !GetTextExtentPoint32W(dc, L"FOV: 110.00", 11, &longest))
+        SIZE fps{}, fov{};
+        const auto measure = [&](const std::wstring& text, SIZE& extent)
+        {
+            return text.empty() || GetTextExtentPoint32W(dc, text.data(), int(text.size()), &extent);
+        };
+        if (!measure(labels.fps, fps) || !measure(labels.fov, fov))
         {
             SelectObject(dc, oldFont);
             return false;
         }
-        const int samples = (std::max)(kSamples, int((longest.cx + available - 1) / available));
-        const LONG width = longest.cx + 2 * padding;
-        const LONG height = longest.cy + 2 * vertical;
+        // Keep both masks until layout is known. Each popup is still presented
+        // from the top left of this small DIB, with FOV consumed first.
+        const LONG width = (std::max)(fps.cx, fov.cx) + 2 * padding;
+        const LONG rows = (std::max)(fps.cy, fov.cy) + 2 * vertical;
+        const LONG height = both ? 2 * rows : rows;
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         info.bmiHeader.biWidth = width;
@@ -265,23 +281,48 @@ namespace fpscounter
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, RGB(255, 255, 255));
             auto* pixels = static_cast<uint32_t*>(bits);
-            RECT reserved{};
-            // Draw into two small popups rather than allocating a desktop-sized
-            // transparent surface to span opposite corners.
-            const auto render = [&](const std::wstring& text, bool fov)
+            const auto render = [&]()
             {
-                if (text.empty()) return true;
-                SIZE size{};
+                const LONG fpsOffset = both ? rows : 0;
                 if (!PatBlt(dc, 0, 0, width, height, BLACKNESS) ||
-                    !TextOutW(dc, padding, vertical, text.data(), int(text.size())) || !GdiFlush() ||
-                    !CenterText(pixels, width, height, size, padding, samples, vertical)) return false;
-                const auto panel = PanelRect(client, size.cx, size.cy, dpi, fov ? Position{100, 0} : position,
-                    !fov && both ? &reserved : nullptr);
-                if (fov) reserved = panel;
-                return panel.top >= client.top + margin && panel.right <= client.right - margin &&
-                    size.cx <= slot && present(panel, size, pixels, width, fov);
+                    (!labels.fov.empty() && !TextOutW(dc, padding, vertical, labels.fov.data(), int(labels.fov.size()))) ||
+                    (!labels.fps.empty() && !TextOutW(dc, padding, fpsOffset + vertical, labels.fps.data(), int(labels.fps.size()))) ||
+                    !GdiFlush()) return false;
+                RECT fovInk{}, fpsInk{};
+                if (!labels.fov.empty()) fovInk = InkBounds(pixels, width, rows);
+                if (!labels.fps.empty())
+                {
+                    fpsInk = InkBounds(pixels + fpsOffset * width, width, rows);
+                    OffsetRect(&fpsInk, 0, fpsOffset);
+                }
+                if ((!labels.fov.empty() && IsRectEmpty(&fovInk)) ||
+                    (!labels.fps.empty() && IsRectEmpty(&fpsInk))) return false;
+
+                // Use the configured size whenever the actual pair fits. A
+                // raised FPS panel can use the full width above the FOV panel.
+                const auto fits = [&](const RECT& panel)
+                {
+                    return panel.left >= client.left + margin && panel.right <= client.right - margin &&
+                        panel.top >= client.top + margin && panel.bottom <= client.bottom - margin;
+                };
+                const LONG limit = (std::max)(fpsInk.bottom - fpsInk.top, fovInk.bottom - fovInk.top);
+                for (int samples = kSamples; samples <= limit; ++samples)
+                {
+                    auto right = PanelSize(fovInk, samples, padding, vertical);
+                    auto left = PanelSize(fpsInk, samples, padding, vertical);
+                    const auto fovPanel = PanelRect(client, right.cx, right.cy, dpi, {100, 0});
+                    const auto fpsPanel = PanelRect(client, left.cx, left.cy, dpi, position, both ? &fovPanel : nullptr);
+                    if ((!labels.fov.empty() && !fits(fovPanel)) || (!labels.fps.empty() && !fits(fpsPanel)) ||
+                        (both && fpsPanel.bottom + margin > fovPanel.top && fpsPanel.right + margin > fovPanel.left))
+                        continue;
+                    return (labels.fov.empty() || (CenterText(pixels, width, rows, right, padding, samples, vertical, fovInk) &&
+                        present(fovPanel, right, pixels, width, true))) &&
+                        (labels.fps.empty() || (CenterText(pixels, width, rows, left, padding, samples, vertical, fpsInk) &&
+                        present(fpsPanel, left, pixels, width, false)));
+                }
+                return false;
             };
-            drawn = render(labels.fov, true) && render(labels.fps, false);
+            drawn = render();
             SelectObject(dc, oldBitmap);
             DeleteObject(bitmap);
         }

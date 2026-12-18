@@ -12,7 +12,10 @@ $options = @('/nologo', '/std:c++17', '/EHsc', '/MT', '/O2', '/W4',
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticePixels\b' -Quiet) {
     $options += '/DVISUAL_NOTICES'
 }
-if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bCurrentFov\b' -Quiet) {
+if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuShowCurrentFov\b' -Quiet) {
+    $options += '/DVISUAL_FOV', '/DVISUAL_ZOOM_SETTINGS'
+}
+elseif (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bCurrentFov\b' -Quiet) {
     $options += '/DVISUAL_FOV'
 }
 $options += @('/link', "/OUT:$Bin\VisualTests.exe", 'user32.lib', 'gdi32.lib')

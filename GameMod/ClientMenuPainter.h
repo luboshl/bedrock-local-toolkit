@@ -38,11 +38,11 @@ namespace clientmenu
             const float center = row.Y + h / 2;
             thumb = h * .44f;
             float limit = right;
-            if (control != MenuNametagHud)
+            const bool switchOnly = control == MenuNametagHud || control == MenuEaseOut || control == MenuShowCurrentFov;
+            if (!switchOnly)
             {
-                const bool key = control == ActivationKey || control == OpenKey || control == CloseKeys || control == CurrentFov;
-                const float width = h * (control == CurrentFov ? 3.5f :
-                    key && characters > 4 ? (std::min)(5.f, characters * .32f) : 1.4f);
+                const bool key = control == ActivationKey || control == OpenKey || control == CloseKeys;
+                const float width = h * (key && characters > 4 ? (std::min)(5.f, characters * .32f) : 1.4f);
                 value = {right - width, center - h * .35f, width, h * .70f};
                 limit = value.X - gap;
                 if (!key)
@@ -52,7 +52,7 @@ namespace clientmenu
                     limit = start - thumb / 2 - h * .035f;
                 }
             }
-            if (control == MenuNametagHud || RowSwitch(control) != control)
+            if (switchOnly || RowSwitch(control) != control)
             {
                 toggle = {limit - h * 1.55f, center - h * .35f, h * 1.55f, h * .70f};
                 limit = toggle.X - gap;
@@ -67,6 +67,16 @@ namespace clientmenu
             const float dx = x - std::clamp(x, value.X + r, value.GetRight() - r);
             const float dy = y - std::clamp(y, value.Y + r, value.GetBottom() - r);
             return dx * dx + dy * dy <= r * r;
+        }
+
+        float Travel() const { return track.Width - thumb; }
+        float ThumbCenter(float progress) const
+        {
+            return track.X + thumb / 2 + std::clamp(progress, 0.f, 1.f) * Travel();
+        }
+        float ProgressAt(float x) const
+        {
+            return std::clamp((x - ThumbCenter(0)) / Travel(), 0.f, 1.f);
         }
 
         bool OnSlider(float x, float y) const
@@ -108,19 +118,19 @@ namespace clientmenu
             const bool home = nav.page == Page::Home;
             const float gap = h * (home ? .055f : .016f);
             const float inset = h * (home ? .048f : .04f);
-            const float diameter = h * .185f;
-            // Keep the shared avatar fixed. Page offsets stay normalized for reversals.
+            // Both page layers share the same interpolated portrait bounds.
             const float progress = 1.f - std::clamp(std::abs(pageOffset), 0.f, 1.f);
-            // Give the outgoing tiles a head start so labels never cross the tile text.
-            const float shift = w * (home ? pageOffset * (2.f + pageOffset) : pageOffset * .75f);
-            opacity = home ? progress : std::clamp((progress - .16f) / .84f, 0.f, 1.f);
+            const float diameter = h * (.185f + .075f * (home ? progress : 1 - progress));
+            // Clear Home titles early now that Settings starts close to its destination.
+            const float shift = w * (home ? progress * progress * progress * progress - 1 : pageOffset * .25f);
+            opacity = progress;
             const float left = panel.X + inset + shift;
             const float inner = w - inset * 2;
             items.push_back({Avatar, RectF(panel.X + h * .04f, panel.Y + h * .04f, diameter, diameter), 0});
             fontSize = h * .045f;
             const float top = panel.Y + h * (home ? .338f : .252f);
             if (!home)
-                title = RectF(left + diameter + gap, panel.Y + inset, inner - 2 * (diameter + gap), diameter);
+                title = RectF(left + diameter + gap, panel.Y + inset, inner - 2 * (diameter + gap), h * .185f);
             const auto& controls = Controls(nav.page);
             columns = home ? 3 : 1;
             int count = 0;
@@ -194,7 +204,7 @@ namespace clientmenu
                 const auto rect = tile && motion ? item.Scaled((std::max)(0.f, motion->scale[item.control])) : item.rect;
                 if (!tile && item.control != Avatar && !viewport.Contains(x, y)) continue;
                 if (!rect.Contains(x, y)) continue;
-                if (item.control == CloseKeys || item.control == CurrentFov) return -1;
+                if (item.control == CloseKeys) return -1;
                 if (item.control == Avatar)
                 {
                     const float dx = (x - rect.X) / rect.Width - .5f;
@@ -241,7 +251,7 @@ namespace clientmenu
         bool Sample(View& view, double now, View* outgoing = nullptr)
         {
             bool moving = false;
-            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud})
+            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov})
             {
                 const auto page = control == MenuNametagHud ? Page::Nametag : Page::Zoom;
                 auto* layer = view.navigation.page == page ? &view : outgoing;
@@ -308,11 +318,12 @@ namespace clientmenu
             if (!family_ || !family_->IsAvailable()) return false;
             if (kind == Notice::Started)
             {
+                const RectF panel(158, 32, 548, 200);
+                if (!PaintPanel(target, panel, panel.Height / 2)) return false;
                 Graphics graphics(&target);
-                graphics.Clear(Color(0,0,0,0));
                 graphics.SetSmoothingMode(SmoothingModeAntiAlias);
                 const RectF avatar(178, 52, 160, 160);
-                DrawBrand(graphics, avatar, 1);
+                DrawBrand(graphics, avatar);
                 DrawAvatar(graphics, avatar);
                 graphics.Flush(FlushIntentionSync);
                 return graphics.GetLastStatus() == Ok;
@@ -352,8 +363,6 @@ namespace clientmenu
             Rounded(clip, panel, radius);
             graphics.SetClip(&clip);
             const auto& avatar = layout.Find(Avatar)->rect;
-            const auto* home = view.navigation.page == Page::Home ? &layout : previous;
-            if (home) DrawBrand(graphics, avatar, home->opacity * home->opacity);
             if (previous && outgoing && view.navigation.page != Page::Home)
                 DrawPage(graphics, *previous, *outgoing, radius);
             DrawPage(graphics, layout, view, radius);
@@ -385,19 +394,13 @@ namespace clientmenu
             graphics.FillEllipse(&portrait, rect);
         }
 
-        void DrawBrand(Gdiplus::Graphics& graphics, const Gdiplus::RectF& avatar, float opacity) const
+        void DrawBrand(Gdiplus::Graphics& graphics, const Gdiplus::RectF& avatar) const
         {
             using namespace Gdiplus;
             const float d = avatar.Height;
-            const BYTE alpha = BYTE(255 * opacity);
-            const RectF capsule(avatar.X, avatar.Y, d * 3.175f, d);
-            auto ring = capsule;
-            ring.Inflate(d * .125f, d * .125f);
-            GraphicsPath outer, inner;
-            Rounded(outer, ring, ring.Height / 2);
-            Rounded(inner, capsule, d / 2);
-            SolidBrush rim(Color(alpha, 157, 196, 255)), fill(Color(alpha, 41, 52, 69));
-            graphics.FillPath(&rim, &outer);
+            GraphicsPath inner;
+            Rounded(inner, RectF(avatar.X, avatar.Y, d * 3.175f, d), d / 2);
+            SolidBrush fill(Color(184, 0, 0, 0));
             graphics.FillPath(&fill, &inner);
             const auto line = [&](const wchar_t* text, float top, Color color)
             {
@@ -412,8 +415,8 @@ namespace clientmenu
                 SolidBrush brush(color);
                 graphics.FillPath(&brush, &label);
             };
-            line(L"SkyDon", .085f, Color(alpha, 0, 204, 255));
-            line(L"Client", .56f, Color(alpha, 255, 255, 255));
+            line(L"SkyDon", .085f, Color(255, 0, 204, 255));
+            line(L"Client", .56f, Color(255, 255, 255, 255));
         }
 
         void DrawPage(Gdiplus::Graphics& graphics, const Layout& layout, const View& view, float radius) const
@@ -543,7 +546,7 @@ namespace clientmenu
                     if (!parts.track.IsEmptyArea())
                     {
                         const auto& track = parts.track;
-                        const float x = track.X + view.progress[item.control] * track.Width;
+                        const float x = parts.ThumbCenter(view.progress[item.control]);
                         box(track, track.Height / 2, Color(alpha(255),161,161,161));
                         if (x > track.X)
                             box({track.X, track.Y, x - track.X, track.Height}, track.Height / 2, cyan);
@@ -554,11 +557,10 @@ namespace clientmenu
                     if (!parts.value.IsEmptyArea())
                     {
                         auto value = parts.value;
-                        if (item.control != CurrentFov)
-                            box(value, value.Height * .27f, Color(alpha(51),255,255,255));
+                        box(value, value.Height * .27f, Color(alpha(51),255,255,255));
                         value.Inflate(-value.Height * .10f, -value.Height * .05f);
                         text(view.values[item.control], value, layout.fontSize,
-                            item.control == CurrentFov ? StringAlignmentFar : StringAlignmentCenter, white);
+                            StringAlignmentCenter, white);
                     }
                 }
             }
@@ -576,7 +578,7 @@ namespace clientmenu
             using namespace Gdiplus;
             const bool suffix = control == MenuTransition || control == MenuZoomOutDuration ||
                 control == MenuSmoothingStrength || control == MenuNametagHud || control == MenuFpsSize ||
-                control == BlurStrength || control == CurrentFov;
+                control == BlurStrength || control == MenuEaseOut || control == MenuShowCurrentFov;
             const std::wstring label = Label(control);
             const auto split = control == MenuNametagHud ? label.find(L" HUD") :
                 suffix || control == OpenKey || control == CloseKeys ? label.find(' ') : label.rfind(' ');
@@ -643,7 +645,7 @@ namespace clientmenu
                     if (distance <= -.5f)
                         return panelAlpha * 0x01010101; // Premultiplied white.
                     const float glow = closing ? .28f * Fade(distance, glowWidth) :
-                        .34f * Fade(distance, glowWidth * .4f) + .32f * Fade(distance, glowWidth);
+                        .26f * Fade(distance, glowWidth * .4f) + .25f * Fade(distance, glowWidth);
                     const float shadow = closing ? .68f * std::clamp(.5f - EdgeDistance(dx, shadowY, radius), 0.f, 1.f) : 0.f;
                     const float coverage = std::clamp(.5f - distance, 0.f, 1.f);
                     const auto white = static_cast<ARGB>(panelAlpha * coverage + .5f);

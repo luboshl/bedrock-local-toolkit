@@ -22,9 +22,10 @@ void TestMotion()
     Check(opening.At(175, true) == .875f && opening.At(320, true) == 0,
         "interrupted opening closes from its current opacity");
     Motion slide{1, 0, 100, 150};
-    Check(slide.At(125) > .9f && slide.At(175) == .5f && slide.At(225) < .1f && slide.At(250) == 0,
-        "Settings slide eases in and out over 150 ms");
-    for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud})
+    Check(PageOffset(slide, 100) == 1 && PageOffset(slide, 175) == .125f && PageOffset(slide, 250) == 0 &&
+        PageOffset({-1, 0, 100, 150}, 175) == -.875f,
+        "Settings ease out over 150 ms and return in reverse");
+    for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov})
     {
         View view;
         SwitchMotion switches;
@@ -82,7 +83,7 @@ void TestLayout()
 {
     Navigation nav;
     Layout layout(2566, 1440, nav);
-    Check(layout.panel.Width > 1790 && layout.panel.Width < 1810 && std::abs(layout.items[0].rect.Width - 183.f) < 1.f,
+    Check(layout.panel.Width > 1790 && layout.panel.Width < 1810 && std::abs(layout.items[0].rect.Width - 256.f) < 1.f,
         "reference proportions");
     for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {2566, 1440}})
     {
@@ -95,10 +96,10 @@ void TestLayout()
         Navigation general;
         general.Show(Page::General);
         const Layout settings(dimensions.first, dimensions.second, general);
-        Check(!home.Find(Settings) && avatar.Equals(settings.Find(Avatar)->rect) &&
+        Check(!home.Find(Settings) && avatar.Width > 1.3f * settings.Find(Avatar)->rect.Width &&
             home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == 0 &&
             home.Hit(home.items[3].rect.X + 2, home.items[4].rect.Y + 2) == -1,
-            "one fixed avatar provides navigation without a separate gear or sixth tile");
+            "one shared avatar provides navigation without a separate gear or sixth tile");
         for (const auto& item : home.items)
             if (item.control != Avatar)
                 Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.viewport.GetBottom() + .01f,
@@ -149,7 +150,7 @@ void TestLayout()
                 Check(compact.Hit(parts.label.X + 1, y) < 0 && compact.Hit(parts.value.X - 1, y) < 0 &&
                     compact.Hit(parts.value.X, parts.value.Y) < 0, "row, label and rounded corners reject editing");
             }
-            if (item.control == CloseKeys || item.control == CurrentFov)
+            if (item.control == CloseKeys)
                 Check(index == -1, "fixed shortcuts are read-only");
             else
                 Check(index >= 0 && Controls(page)[index] == item.control, "hit test matches displayed control");
@@ -182,8 +183,12 @@ void TestLayout()
     nav.Show(Page::Zoom);
     Layout first(320, 200, nav);
     Layout last(320, 200, nav, static_cast<float>(first.maxScroll));
-    Check(first.items.size() < Controls(Page::Zoom).size() && last.scroll > 0 && last.items.back().control == CurrentFov,
+    Check(first.items.size() < Controls(Page::Zoom).size() && last.scroll > 0 && last.items.back().control == MenuShowCurrentFov,
         "scroll reveals the last setting when rows overflow");
+    const Layout entry(320, 200, nav, 0, 1);
+    Check(entry.opacity == 0 && first.opacity == 1 &&
+        std::abs(entry.viewport.X - first.viewport.X - first.panel.Width * .25f) < .001f,
+        "Settings travel the last quarter from the right and fade in from zero");
     const Layout middle(320, 200, nav, first.maxScroll / 2.f);
     Check(std::abs(first.scrollThumb.Y - first.viewport.Y) < .01f &&
         std::abs(last.scrollThumb.GetBottom() - last.viewport.GetBottom()) < .01f &&
@@ -220,7 +225,7 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
         Check(!pixel.GetR() && !pixel.GetG() && !pixel.GetB(), "the exterior effects are black");
         return int(pixel.GetA());
     };
-    Check(std::abs(alpha(bottom) - alpha(top)) <= 1 && alpha(bottom) > 140,
+    Check(std::abs(alpha(bottom) - alpha(top)) <= 1 && alpha(bottom) > 110 && alpha(bottom) < 140,
         "an equally bright glow on both sides replaces the downward shadow");
     const float radius = panel.Height * .052f;
     for (const float side : {panel.X + radius, panel.GetRight() - radius})
@@ -229,7 +234,7 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
         const float sign = side < center ? -1.f : 1.f;
         const float y = panel.GetBottom() - radius + .9f * radius;
         Check(bitmap.GetPixel(int(side + sign * .72f * radius), int(y), &edge) == Gdiplus::Ok &&
-            edge.GetA() > 90 && !edge.GetR(), "the soft glow reaches both rounded corners");
+            edge.GetA() > 65 && !edge.GetR(), "the soft glow reaches both rounded corners");
     }
     for (const int step : {-1, 1})
     {
@@ -312,9 +317,8 @@ void TestFpsInk(const wchar_t* fontPath)
             Check(TextOutW(dc, 8, 6, text, lstrlenW(text)) && GdiFlush(), "rasterize FPS glyphs");
             SIZE panel{};
             auto pixels = static_cast<uint32_t*>(bits);
-            Check(fpscounter::CenterText(pixels, width, rows, panel) &&
-                panel.cx <= width && panel.cx >= width - 1 && panel.cy <= rows && panel.cy >= rows - 1,
-                "retain FPS dimensions except a single spare pixel");
+            Check(fpscounter::CenterText(pixels, width, rows, panel, 6) && panel.cx <= width && panel.cy <= rows,
+                "crop the panel to the ink and common padding");
             RECT ink{width, rows, 0, 0};
             for (LONG y = 0; y < panel.cy; ++y)
                 for (LONG x = 0; x < panel.cx; ++x)
@@ -325,7 +329,7 @@ void TestFpsInk(const wchar_t* fontPath)
                         ink.top = (std::min)(ink.top, y);
                         ink.bottom = (std::max)(ink.bottom, y + 1);
                     }
-            Check(!IsRectEmpty(&ink) && ink.left == panel.cx - ink.right && ink.top == panel.cy - ink.bottom,
+            Check(!IsRectEmpty(&ink) && ink.left == 6 && ink.top == ink.left && ink.left == panel.cx - ink.right && ink.top == panel.cy - ink.bottom,
                 "visible FPS ink has equal margins on both axes at each digit count");
             SelectObject(dc, oldBitmap);
             DeleteObject(bitmap);
@@ -344,7 +348,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
     {
         View home, settings;
         settings.navigation.Show(Page::Zoom);
-        Layout left(1280, 720, home.navigation, 0, -.5f), right(1280, 720, settings.navigation, 0, .5f);
+        Layout left(1280, 720, home.navigation, 0, -.35f), right(1280, 720, settings.navigation, 0, .65f);
         Gdiplus::Bitmap transition(1280, 720, PixelFormat32bppPARGB);
         Check(painter.Draw(transition, right, settings, &left, &home), "draw both pages during a slide");
         const auto& panel = right.panel;
@@ -355,7 +359,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
         transition.GetPixel(int(row.X + 5), int(row.Y + row.Height / 2), &newPage);
         transition.GetPixel(int(panel.GetRight() + 40), int(row.Y + row.Height / 2), &outside);
         transition.GetPixel(int(panel.X) - 41, int(row.Y + row.Height / 2), &oppositeGlow);
-        Check(oldPage.GetA() > 85 && oldPage.GetA() < 150 && newPage.GetA() > 85 &&
+        Check(oldPage.GetA() > 130 && oldPage.GetA() < 150 && newPage.GetA() > 80 &&
             newPage.GetA() < 150 && outside.GetValue() == oppositeGlow.GetValue() &&
             right.Hit(row.X + 5, row.Y + 5) == 1 && right.Hit(panel.GetRight() + 40, row.Y + 5) == -1,
             "both page contents move inside the fixed panel and hidden portions cannot receive input");
@@ -378,8 +382,8 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 top = (std::min)(top, y);
                 bottom = (std::max)(bottom, y);
             }
-        Check(white && (cyan > 0) == (kind == Notice::Started) && std::abs(left + right - 863) < 4 &&
-            std::abs(top + bottom - 263) < 4, "centered notification ink uses cyan only for the startup brand");
+        Check(white && (cyan > 0) == (kind == Notice::Started) && (kind == Notice::Started ? left >= 177 && right < 690 : std::abs(left + right - 863) < 4) &&
+            std::abs(top + bottom - 263) < 4, "startup ink fits the inset and only the startup brand uses cyan");
     }
     for (const auto [width, height] : {std::pair{320, 200}, {480, 320}, {320, 720}, {1280, 320}})
     {
@@ -426,10 +430,19 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                     const Layout atRow(width, height, view.navigation, static_cast<float>(step));
                     for (const auto& item : atRow.items)
                         if (item.control != Avatar)
+                        {
+                            const RowParts parts(item.rect, item.control);
+                            if (!parts.track.IsEmptyArea())
+                                Check(std::abs(parts.ThumbCenter(0) - parts.thumb / 2 - parts.track.X) < .001f &&
+                                    std::abs(parts.ThumbCenter(1) + parts.thumb / 2 - parts.track.GetRight()) < .001f &&
+                                    parts.ProgressAt(parts.track.X) == 0 && parts.ProgressAt(parts.track.GetRight()) == 1 &&
+                                    std::abs(parts.ProgressAt(parts.ThumbCenter(.37f)) - .37f) < .001f,
+                                    "all slider thumbs stay within the track and invert pointer travel");
                             Check(item.rect.Width == zoom.items[1].rect.Width && item.rect.Height == zoom.rowHeight &&
                                 item.rect.Y >= layout.viewport.Y - .001f &&
                                 item.rect.GetBottom() <= layout.viewport.GetBottom() + .001f,
                                 "whole-row offsets display complete, equally sized rows");
+                        }
                 }
             }
             view.values[ActivationKey] = L"T";
@@ -533,7 +546,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 {
                     Check(scrolled.Hit(area.X + 2, area.Y - 1) == -1, "hidden part of a row rejects clicks");
                     const Layout end(width, height, view.navigation, static_cast<float>(layout.maxScroll));
-                    Check(end.items.back().control == CurrentFov &&
+                    Check(end.items.back().control == MenuShowCurrentFov &&
                         std::abs(end.items.back().rect.GetBottom() - area.GetBottom()) < .01f,
                         "last setting is fully visible at the scroll limit");
                 }

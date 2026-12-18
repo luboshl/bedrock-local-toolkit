@@ -163,6 +163,17 @@ try
     File.WriteAllText(path, "[Zoom]\r\n[zoom]\r\nFov=12\r\n");
     Check(Find(ToolkitSettings.Load(path).ZoomFields, "FirstPersonFov").Value == "25",
         "conventional INI uses the first section, as Win32 does");
+    File.WriteAllText(path, "[Zoom]\nFov=0.5\nThirdPersonFov=140\nZoomOutDurationMs=137\n");
+    settings = ToolkitSettings.Load(path);
+    Check(settings.Validate() && Find(settings.ZoomFields, "FirstPersonFov").Value == "5" &&
+          Find(settings.ZoomFields, "ThirdPersonFov").Value == "107.4" &&
+          Find(settings.ZoomFields, "EaseOut").Checked == true && Find(settings.ZoomFields, "ShowCurrentFov").Checked == false,
+          "legacy FOV presets are limited to the camera range without invalidating the launcher");
+    Find(settings.ZoomFields, "ShowCurrentFov").Value = "true";
+    settings = settings.Save();
+    Check(Find(settings.ZoomFields, "ShowCurrentFov").Checked == true &&
+          Find(settings.ZoomFields, "ZoomOutDurationMs").Value == "137" && File.ReadAllText(path).Contains("Fov=0.5"),
+          "saving the HUD setting preserves exact milliseconds and unrelated legacy keys");
     foreach (var key in new[] { "SensitivityAtFov25", "SensitivityAtFov45" })
     {
         File.WriteAllText(path, $"[Zoom]\n{key}=3\n");

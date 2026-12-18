@@ -365,6 +365,8 @@ namespace
     }
     bool g_menuDirty = false;
     bool g_menuSuspended = false;
+    ULONGLONG g_menuResumeDeadline = 0;
+    ULONGLONG g_menuFrameBeforeSuspend = 0;
     SIZE g_menuSize{};
     struct MenuCursorClip
     {
@@ -777,6 +779,17 @@ namespace
 
     HWND GetGameWindow()
     {
+        // Keep the swap chain's window across minimization and temporary
+        // visibility changes. EnumWindows can otherwise pick a different
+        // window in this process, or find no visible window at all.
+        if (g_menuOpen.load())
+        {
+            const HWND game = menupresent::window.load();
+            DWORD process = 0;
+            if (game && GetWindowThreadProcessId(game, &process) && process == GetCurrentProcessId())
+                return game;
+            return nullptr;
+        }
         HWND window = nullptr;
         EnumWindows(FindGameWindow, reinterpret_cast<LPARAM>(&window));
         return window;
@@ -814,10 +827,18 @@ namespace
         return !g_menuOpen.load() && IsGameActive(gameWindow) && screens::AllowsShortcuts();
     }
 
+    bool MenuFocused(HWND game)
+    {
+        // Match DXGI and cursor ownership. A related foreground window
+        // belonging to Minecraft is not necessarily the presenting window.
+        return game && IsWindowVisible(game) && !IsIconic(game) && GetForegroundWindow() == game;
+    }
+
     bool MenuCapturesInput()
     {
-        return g_menuOpen.load() && menupresent::drawing.load() &&
-            IsGameActive(menupresent::window.load()) && screens::AllowsShortcuts();
+        // On return, keep the activation click away from gameplay while
+        // waiting for a fresh frame. QueueMenuMouse still requires drawing.
+        return g_menuOpen.load() && MenuFocused(menupresent::window.load()) && screens::AllowsShortcuts();
     }
 
     bool MenuCapturesGameCall(uintptr_t caller)
@@ -2267,11 +2288,19 @@ namespace
         // its saved readings valid when the hooks are detached.
     }
 
+    bool MenuSuppressesNativeWheel()
+    {
+        // Minecraft can consume a derived wheel delta after losing focus.
+        // Keep it off the hotbar for the whole menu session. Only the two
+        // profiled game consumers use this gate, never Windows messages.
+        return g_menuOpen.load() && screens::AllowsShortcuts();
+    }
+
     void __fastcall FilteredNativeMouseWheel(float delta)
     {
         const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
         InterlockedIncrement(&g_nativeMouseCallbacks);
-        if (caller == g_gameModuleBase + profile::kWheel && (MenuCapturesInput() || ShouldCaptureZoomWheel()))
+        if (caller == g_gameModuleBase + profile::kWheel && (MenuSuppressesNativeWheel() || ShouldCaptureZoomWheel()))
         {
             static volatile LONG logged = 0;
             if (InterlockedCompareExchange(&logged, 1, 0) == 0)
@@ -2321,7 +2350,7 @@ namespace
             // Preserve cumulative GameInput readings. Drop only local derived events.
         }
         else if (caller == g_gameModuleBase + profile::kWheelEvent && static_cast<unsigned char>(button) == 4 &&
-            ShouldCaptureZoomWheel())
+            (MenuSuppressesNativeWheel() || ShouldCaptureZoomWheel()))
         {
             static volatile LONG logged = 0;
             if (InterlockedCompareExchange(&logged, 1, 0) == 0)
@@ -3311,7 +3340,7 @@ namespace
         if (open && !menupresent::drawing.load()) return false;
         if (!open && (!IsMenuShortcut(vk) || !MenuHostReady())) return false;
         const HWND game = g_trackedGameWindow;
-        if (!IsGameActive(game) || !screens::AllowsShortcuts()) return false;
+        if (!MenuFocused(game) || !screens::AllowsShortcuts()) return false;
         if (g_menuKeysPending.size() >= 64) return false;
         g_menuKeysPending.push_back(static_cast<int>(vk));
         WakeZoomWorker();
@@ -4104,21 +4133,29 @@ namespace
         return g_menuVisibility.At(now, true);
     }
 
-    bool StartMenuDrawing(HWND gameWindow, bool reopening = false)
+    void BeginMenuDrawing(HWND gameWindow, bool reopening = false)
     {
-        if (!g_menuCursorClip.Release(gameWindow)) return false;
         if (!reopening) g_menuSession = menupresent::presentedMenu.Reset();
+        if (std::exchange(g_menuSuspended, false)) LogZoomStatus("client-menu-resumed");
         g_menuDirty = true;
         g_menuPainted = false;
         menupresent::lastDraw.store(0);
         menupresent::drawResult.store(S_OK);
         menupresent::drawing.store(true);
         g_menuPointer.Request(gameWindow);
+    }
+
+    bool StartMenuDrawing(HWND gameWindow, bool reopening = false)
+    {
+        if (!g_menuCursorClip.Release(gameWindow)) return false;
+        BeginMenuDrawing(gameWindow, reopening);
         return true;
     }
 
     void SuspendMenu()
     {
+        g_menuResumeDeadline = 0;
+        g_menuFrameBeforeSuspend = menupresent::lastFrame.load();
         if (g_menuSuspended) return;
         g_menuSuspended = true;
         menupresent::drawing.store(false);
@@ -4129,6 +4166,9 @@ namespace
         // Keep the original in-game clip until this menu is dismissed. Focus
         // loss can release the OS clip before Minecraft has reestablished it.
         DropPendingMenuInput();
+        // Forward repeats and releases to the newly focused application.
+        // Preserve the down flags so a held key cannot become a fresh press.
+        g_menuKeysCaptured.fill(false);
         BeginMenuOpening(ZoomTimeMs(), opacity);
         LogZoomStatus("client-menu-suspended");
     }
@@ -4194,6 +4234,27 @@ namespace
     }
 
     void CloseMenu() { DismissMenu(false); }
+
+    bool MenuHostAvailable(bool focused, bool gameplay, bool ready, ULONGLONG now)
+    {
+        if (!focused && g_menuOpen.load())
+        {
+            SuspendMenu();
+            return false;
+        }
+        if (g_menuSuspended)
+        {
+            // Count only continuous foreground time. The old frame can
+            // still satisfy MenuHostReady after a short application switch.
+            if (!g_menuResumeDeadline) g_menuResumeDeadline = now + 1500;
+            if (now < g_menuResumeDeadline)
+                return gameplay && ready && menupresent::lastFrame.load() > g_menuFrameBeforeSuspend;
+        }
+        else if (focused && gameplay && ready) return true;
+        CloseMenu();
+        DropPendingMenuInput();
+        return false;
+    }
 
     void AdvanceMenuClose(double now)
     {
@@ -5035,42 +5096,37 @@ namespace
                 CloseMenu();
                 DropPendingMenuInput();
             }
-            else if (g_menuOpen.load() && !foreground)
+            else
             {
-                SuspendMenu();
-            }
-            else if (g_menuSuspended)
-            {
-                // Resume only after the foreground game and its renderer are both ready.
-                if (gameplay && MenuHostReady() && StartMenuDrawing(gameWindow))
+                const bool ready = MenuHostReady();
+                if (MenuHostAvailable(foreground && MenuFocused(gameWindow), gameplay, ready, loopTime))
                 {
-                    g_menuSuspended = false;
-                    LogZoomStatus("client-menu-resumed");
+                    if (g_menuSuspended) StartMenuDrawing(gameWindow);
+                    else DrainMenuKeys(fpsFrameSourceReady);
                 }
             }
-            else if (!gameplay || !MenuHostReady())
-            {
-                CloseMenu();
-                DropPendingMenuInput();
-            }
-            else DrainMenuKeys(fpsFrameSourceReady);
             if (g_menuOpen.load() && !g_menuSuspended)
             {
                 if (!menuOpenedAt) menuOpenedAt = loopTime;
                 const auto drawn = menupresent::lastDraw.load();
-                if (!g_menuCursorClip.Release(gameWindow))
-                {
-                    if (IsGameActive(gameWindow)) CloseMenu();
-                    else SuspendMenu();
-                }
-                else if (!PublishClientMenu(gameWindow) ||
+                if (!g_menuCursorClip.Release(gameWindow) || !PublishClientMenu(gameWindow) ||
                     (loopTime > (std::max)(menuOpenedAt, drawn) + 1500))
                 {
-                    char event[80]{};
-                    sprintf_s(event, "client-menu-dxgi-frame-unavailable hr=0x%08lx",
-                        static_cast<unsigned long>(menupresent::drawResult.load()));
-                    LogZoomStatus(event, true);
-                    CloseMenu();
+                    // Focus can change after the worker's first sample,
+                    // including during window measurement or rasterization.
+                    if (!MenuFocused(gameWindow))
+                    {
+                        SuspendMenu();
+                        menuOpenedAt = 0;
+                    }
+                    else
+                    {
+                        char event[80]{};
+                        sprintf_s(event, "client-menu-dxgi-frame-unavailable hr=0x%08lx",
+                            static_cast<unsigned long>(menupresent::drawResult.load()));
+                        LogZoomStatus(event, true);
+                        CloseMenu();
+                    }
                 }
                 else if (drawn && !g_menuPainted)
                 {

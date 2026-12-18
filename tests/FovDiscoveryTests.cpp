@@ -1051,6 +1051,92 @@ namespace
         menuOpacity.store(1);
     }
 
+    void TestMenuFocusRecovery()
+    {
+        using namespace menupresent;
+        const auto previousFrame = lastFrame.exchange(100);
+        const HWND game = CreateWindowExW(0, L"STATIC", L"Menu focus test", WS_POPUP,
+            0, 0, 640, 360, nullptr, nullptr, nullptr, nullptr);
+        Check(game != nullptr, "create a hidden game window for the focus test");
+        const auto previousWindow = window.exchange(game);
+        for (const auto page : {Page::Home, Page::Zoom})
+        {
+            ClearMenuFrame();
+            g_menuSize = {640, 360};
+            g_menuOpen.store(true);
+            Check(GetGameWindow() == game && !MenuFocused(game) && !MenuCapturesInput(),
+                "a hidden game retains its window identity without capturing input");
+            g_menuNavigation = {page, page == Page::Zoom ? 9 : 2};
+            const auto selected = g_menuNavigation.Selected();
+            g_menuHasSelection = g_menuKeyboardSelection = true;
+            g_menuEditing = page == Page::Zoom;
+            g_menuEditValue = L"1.";
+            const float scroll = page == Page::Zoom ? 74.5f : 0;
+            SetMenuScroll(scroll);
+            CommitMenuPage({MenuView(), scroll, 0});
+            menuOpacity.store(1);
+            for (int cycle = 0; cycle < 3; ++cycle)
+            {
+                PrepareFixtureBitmap();
+                PresentFixtureBitmap();
+                const auto old = presentedMenu.Read();
+                g_menuKeysPending = {VK_ESCAPE};
+                g_menuKeysDown[VK_LEFT] = g_menuKeysCaptured[VK_LEFT] = true;
+                QueueMenuMouse({MenuMouseEvent::Left, 100, 100, 0, old});
+                Check(!MenuHostAvailable(false, true, true, 200) && g_menuOpen && g_menuSuspended &&
+                    !drawing && !presentedMenu.Read().geometry && g_menuKeysPending.empty() && !g_menuMouseCount &&
+                    ObserveMenuKey(VK_LEFT, true) == MenuKeyEvent::Pass &&
+                    ObserveMenuKey(VK_LEFT, false) == MenuKeyEvent::Pass,
+                    "focus loss retires input even if gameplay and the last frame still look ready");
+                Check(!MenuHostAvailable(true, true, true, 300) &&
+                    !MenuHostAvailable(false, false, false, 5000) &&
+                    !MenuHostAvailable(true, false, false, 9000) && g_menuOpen && g_menuSuspended,
+                    "stale frames cannot resume the menu and background time cannot expire recovery");
+                ++lastFrame;
+                Check(!MenuHostAvailable(true, false, true, 9100) &&
+                    !MenuHostAvailable(true, true, false, 9200) && MenuHostAvailable(true, true, true, 9300),
+                    "resuming requires verified gameplay, input and a new foreground frame");
+                BeginMenuDrawing(nullptr);
+                Check(g_menuOpen && drawing && !g_menuSuspended && g_menuDirty &&
+                    old.geometry->session != g_menuSession && g_menuNavigation.page == page &&
+                    g_menuNavigation.Selected() == selected && g_menuHasSelection && g_menuKeyboardSelection &&
+                    g_menuScroll == scroll && g_menuEditing == (page == Page::Zoom) && g_menuEditValue == L"1.",
+                    "repeated switches preserve selection, scroll and unfinished edits in a fresh input session");
+            }
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
+            if (page == Page::Zoom)
+            {
+                ApplyMenuKey('5', true);
+                Check(g_menuEditing && g_menuEditValue == L"1.5", "typing continues the resumed edit");
+                ApplyMenuKey(VK_ESCAPE, true);
+                const auto avatar = presentedMenu.Read().geometry->layout.Find(Avatar)->rect;
+                UseFixtureMouse({MenuMouseEvent::Left, int(avatar.X + avatar.Width / 2), int(avatar.Y + avatar.Height / 2)});
+                Check(g_menuNavigation.page == Page::Home, "the mouse navigates after resuming");
+            }
+            else
+            {
+                ApplyMenuKey(VK_RIGHT, true);
+                Check(g_menuNavigation.index == 3, "the keyboard navigates from the retained Home selection");
+            }
+            Check(!MenuHostAvailable(true, page == Page::Home, page == Page::Zoom, 9500) && !g_menuOpen,
+                "losing gameplay or the renderer while focused still dismisses immediately");
+        }
+        g_menuOpen.store(true);
+        g_menuEditing = true;
+        SuspendMenu();
+        Check(!MenuHostAvailable(true, true, false, 100) && !MenuHostAvailable(true, true, false, 1600) &&
+            !g_menuOpen && !g_menuEditing && !g_menuSuspended && !drawing,
+            "a failed return cannot leave an invisible menu blocking gameplay indefinitely");
+        DestroyWindow(game);
+        window.store(previousWindow);
+        lastFrame.store(previousFrame);
+        g_menuNavigation.Show(Page::Home);
+        g_menuHasSelection = g_menuKeyboardSelection = false;
+        g_menuEditValue.clear();
+        SetMenuScroll(0);
+    }
+
     void TestPresentedMenuOpening()
     {
         using namespace menupresent;
@@ -3316,6 +3402,7 @@ int main()
         TestInterruptedStartup();
         TestMenuBlur();
         TestPresentedMenuInput();
+        TestMenuFocusRecovery();
         TestPresentedMenuOpening();
         TestPresentedMenuClose();
         TestMenuSliders();

@@ -312,6 +312,42 @@ namespace clientmenu
         };
         inline PresentedMenu presentedMenu;
 
+        class ResumeFrame
+        {
+        public:
+            // Only the worker arms and cancels requests. A Present already
+            // in flight when gameplay returns cannot complete a new request.
+            bool Ready()
+            {
+                if (!armed_)
+                {
+                    pending_.store(++sequence_);
+                    armed_ = true;
+                }
+                return pending_.load() == 0;
+            }
+
+            void Cancel()
+            {
+                pending_.store(0);
+                armed_ = false;
+            }
+
+            uint64_t Pending() const { return pending_.load(); }
+
+            void Complete(uint64_t request, bool gameplay, HRESULT present, bool foreground)
+            {
+                if (request && gameplay && foreground && present == S_OK)
+                    pending_.compare_exchange_strong(request, 0);
+            }
+
+        private:
+            std::atomic<uint64_t> pending_{0};
+            uint64_t sequence_ = 0;
+            bool armed_ = false;
+        };
+        inline ResumeFrame resumeFrame;
+
         inline MenuFrame BeginForegroundFrame()
         {
             auto menuFrame = presentedMenu.Begin();
@@ -342,6 +378,7 @@ namespace clientmenu
         {
             const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
             Callback callback;
+            const auto resume = resumeFrame.Pending();
             const HWND gameWindow = window.load();
             bool foregroundFrame = false;
             MenuFrame menuFrame;
@@ -379,6 +416,7 @@ namespace clientmenu
                     }
                 }
             }
+            const bool gameplay = resume && foregroundFrame && screens::AllowsShortcuts();
             const HRESULT result = originalPresent(chain, interval, flags);
             const bool foreground = foregroundFrame && gameWindow == window.load() && GetForegroundWindow() == gameWindow;
             const auto now = GetTickCount64();
@@ -391,6 +429,7 @@ namespace clientmenu
                 lastFrame.store(now);
                 if (!notice || (!progress && drawn == S_OK)) lastClearFrame.store(now);
             }
+            resumeFrame.Complete(resume, gameplay, result, foreground);
             return result;
         }
 

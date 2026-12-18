@@ -139,12 +139,28 @@ namespace
                 !drawing && !MenuSuppressesNativeWheel() && !screens::AllowsShortcuts(),
                 "a stable screen keeps the menu suspended across long pauses and focus switches");
             fixture.view[screens::kViewTransitionOffset] = 1;
-            ++lastFrame;
             Check(!available(20100) && g_menuSuspended, "closing screen cannot resume the menu");
+            ++lastFrame; // The closing screen presents after the last uncertain worker sample.
             fixture.view[screens::kViewTransitionOffset] = 0;
             fixture.SetName("hud_screen");
-            Check(!available(20200), "a frame from the closing screen cannot restore the menu");
+            Check(!available(20200) && !drawing && !CaptureMenuKey(held, true, false, true) &&
+                !CaptureMenuKey(held, false, true, true),
+                "a frame from the closing screen cannot restore drawing or key capture");
+            const auto late = resumeFrame.Pending();
+            fixture.view[screens::kViewTransitionOffset] = 1;
+            Check(!available(20210), "renewed uncertainty cancels the gameplay frame request");
+            fixture.view[screens::kViewTransitionOffset] = 0;
+            Check(!available(20220), "returning to gameplay requests another frame");
+            resumeFrame.Complete(late, true, S_OK, true);
+            Check(!available(20230), "a late completion cannot satisfy the new request");
+            const auto request = resumeFrame.Pending();
+            resumeFrame.Complete(request, false, S_OK, true);
+            resumeFrame.Complete(request, true, E_FAIL, true);
+            resumeFrame.Complete(request, true, DXGI_STATUS_OCCLUDED, true);
+            resumeFrame.Complete(request, true, S_OK, false);
+            Check(!available(20240) && !drawing, "only successful foreground gameplay frames count");
             ++lastFrame;
+            resumeFrame.Complete(request, true, S_OK, true);
             Check(available(20300), "verified gameplay with a fresh frame permits resumption");
             BeginMenuDrawing(nullptr);
             Check(g_menuSession != session && drawing && !g_menuSuspended &&

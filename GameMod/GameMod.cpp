@@ -385,7 +385,6 @@ namespace
     bool g_menuDirty = false;
     bool g_menuSuspended = false;
     ULONGLONG g_menuResumeDeadline = 0;
-    ULONGLONG g_menuFrameBeforeSuspend = 0;
     SIZE g_menuSize{};
     struct MenuCursorClip
     {
@@ -4178,7 +4177,11 @@ namespace
     void BeginMenuDrawing(HWND gameWindow, bool reopening = false)
     {
         if (!reopening) g_menuSession = menupresent::presentedMenu.Reset();
-        if (std::exchange(g_menuSuspended, false)) LogZoomStatus("client-menu-resumed");
+        if (std::exchange(g_menuSuspended, false))
+        {
+            menupresent::resumeFrame.Cancel();
+            LogZoomStatus("client-menu-resumed");
+        }
         g_menuDirty = true;
         g_menuPainted = false;
         menupresent::lastDraw.store(0);
@@ -4196,7 +4199,7 @@ namespace
 
     void SuspendMenu()
     {
-        g_menuFrameBeforeSuspend = menupresent::lastFrame.load();
+        menupresent::resumeFrame.Cancel();
         if (g_menuSuspended) return;
         g_menuResumeDeadline = 0;
         g_menuSuspended = true;
@@ -4283,6 +4286,7 @@ namespace
         if (!animate || !open || g_menuSuspended || !std::atomic_load(&menupresent::pixels) ||
             !FreezeMenuFrame()) ClearMenuFrame();
         if (!open) return;
+        menupresent::resumeFrame.Cancel();
         g_menuSuspended = false;
         g_menuEditing = false;
         g_menuPointer.Request(nullptr);
@@ -4310,7 +4314,7 @@ namespace
             // to unreadable stacks or a missing renderer on return.
             if (!g_menuResumeDeadline) g_menuResumeDeadline = now + 1500;
             if (now < g_menuResumeDeadline)
-                return gameplay && ready && menupresent::lastFrame.load() > g_menuFrameBeforeSuspend;
+                return gameplay && menupresent::resumeFrame.Ready() && ready;
         }
         else if (focused && gameplay && ready) return true;
         CloseMenu();

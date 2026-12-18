@@ -1096,7 +1096,10 @@ namespace
                     "stale frames cannot resume the menu and background time cannot expire recovery");
                 Check(!MenuHostAvailable(true, State::Uncertain, true, 9100), "uncertain return stays hidden");
                 ++lastFrame;
-                Check(!MenuHostAvailable(true, State::Gameplay, false, 9200) &&
+                Check(!MenuHostAvailable(true, State::Gameplay, true, 9200),
+                    "a foreground frame before gameplay recovery cannot resume the menu");
+                resumeFrame.Complete(resumeFrame.Pending(), true, S_OK, true);
+                Check(!MenuHostAvailable(true, State::Gameplay, false, 9250) &&
                     MenuHostAvailable(true, State::Gameplay, true, 9300),
                     "resuming requires verified gameplay, input and a new foreground frame");
                 BeginMenuDrawing(nullptr);

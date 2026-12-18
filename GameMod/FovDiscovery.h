@@ -21,8 +21,10 @@ namespace fov
     constexpr uintptr_t kDisplayNameOffset = 0x1A8;
     constexpr uintptr_t kCaptionOffset = 0x1D8;
     constexpr float kTolerance = 0.0001f;
-    constexpr float kMinimumZoomFov = 0.5f;
-    constexpr float kMaximumZoomFov = 140.0f;
+    constexpr float kMinimumZoomFov = 5.0f;
+    // Measured common projection range in stationary and flying views.
+    // The native option still accepts originals up to 110 (see FINDINGS.md).
+    constexpr float kMaximumZoomFov = 107.4f;
     constexpr float kNativeMaximumFov = 110.0f;
 
     struct Target
@@ -55,9 +57,8 @@ namespace fov
             (std::fabs(values[0] - 30.0f) < kTolerance ||
                 std::fabs(values[0] - 10.0f) < kTolerance ||
                 std::fabs(values[0] - kMinimumZoomFov) < kTolerance) &&
-            (std::fabs(values[1] - kNativeMaximumFov) < kTolerance ||
-                std::fabs(values[1] - kMaximumZoomFov) < kTolerance) &&
-            values[2] >= kMinimumZoomFov && values[2] <= kMaximumZoomFov &&
+            std::fabs(values[1] - kNativeMaximumFov) < kTolerance &&
+            values[2] >= kMinimumZoomFov && values[2] <= kNativeMaximumFov &&
             std::fabs(values[3] - 60.0f) < kTolerance &&
             std::fabs(values[4] - 0.001f) < 0.000001f;
     }

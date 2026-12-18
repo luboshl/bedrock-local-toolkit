@@ -94,9 +94,16 @@ namespace fpscounter
             static_cast<int>(std::lround((std::min)(fps, 1000.0))) : -1;
     }
 
-    inline RECT PanelRect(const RECT& client, SIZE_T width, SIZE_T height)
+    inline int Dip(int units, UINT dpi) { return MulDiv(units, dpi, USER_DEFAULT_SCREEN_DPI); }
+
+    // Sample the pixel font at high resolution, then average the ink coverage.
+    // Fractional stem widths (e.g. 31 DIP at 125%) need not round per stroke.
+    constexpr int kSamples = 4;
+    inline int RasterHeight(int size, UINT dpi) { return Dip(kSamples * size, dpi); }
+
+    inline RECT PanelRect(const RECT& client, SIZE_T width, SIZE_T height, UINT dpi = USER_DEFAULT_SCREEN_DPI)
     {
-        constexpr LONG margin = 8;
+        const LONG margin = Dip(8, dpi);
         const LONG left = client.left + margin;
         const LONG bottom = client.bottom - margin;
         return {left, bottom - static_cast<LONG>(height), left + static_cast<LONG>(width), bottom};
@@ -123,7 +130,8 @@ namespace fpscounter
         return (alpha << 24) | (uint32_t(coverage) * 0x010101);
     }
 
-    inline bool CenterText(uint32_t* pixels, LONG width, LONG height, SIZE& panel)
+    inline bool CenterText(uint32_t* pixels, LONG width, LONG height, SIZE& panel,
+        LONG padding, int samples = 1)
     {
         RECT ink{width, height, 0, 0};
         for (LONG y = 0; y < height; ++y)
@@ -138,23 +146,32 @@ namespace fpscounter
         if (IsRectEmpty(&ink)) return false;
         const LONG inkWidth = ink.right - ink.left;
         const LONG inkHeight = ink.bottom - ink.top;
-        const LONG left = (width - inkWidth) / 2;
-        const LONG top = (height - inkHeight) / 2;
-        // When the rasterized ink and the font extent have opposite parity,
-        // crop the single spare pixel on that axis. Keep the DIB stride intact.
-        panel = {inkWidth + 2 * left, inkHeight + 2 * top};
-        for (LONG row = 0; row < inkHeight; ++row)
-        {
-            const LONG y = top > ink.top ? inkHeight - row - 1 : row;
-            std::memmove(pixels + (top + y) * width + left,
-                pixels + (ink.top + y) * width + ink.left, inkWidth * sizeof(*pixels));
-        }
-        for (LONG y = 0; y < height; ++y)
-            for (LONG x = 0; x < width; ++x)
+        const LONG w = (inkWidth + samples - 1) / samples;
+        const LONG h = (inkHeight + samples - 1) / samples;
+        panel = {w + 2 * padding, h + 2 * padding};
+        if (panel.cx > width || panel.cy > height) return false;
+        // Reduce into the top-left corner before shifting the smaller mask
+        // down and right. No output overwrites an unread source pixel.
+        for (LONG y = 0; y < h; ++y)
+            for (LONG x = 0; x < w; ++x)
             {
-                auto& pixel = pixels[y * width + x];
-                const bool inside = x >= left && x < left + inkWidth && y >= top && y < top + inkHeight;
-                pixel = Pixel(inside ? static_cast<BYTE>(pixel & 0xFF) : 0);
+                unsigned total = 0;
+                for (int dy = 0; dy < samples && y * samples + dy < inkHeight; ++dy)
+                    for (int dx = 0; dx < samples && x * samples + dx < inkWidth; ++dx)
+                        total += pixels[(ink.top + y * samples + dy) * width + ink.left + x * samples + dx] & 255;
+                pixels[y * width + x] = Pixel(BYTE((total + samples * samples / 2) / (samples * samples)));
+            }
+        for (LONG y = h; y-- > 0;)
+            std::memmove(pixels + (padding + y) * width + padding, pixels + y * width, w * sizeof(*pixels));
+
+        const LONG radius = padding / 2;
+        for (LONG y = 0; y < panel.cy; ++y)
+            for (LONG x = 0; x < panel.cx; ++x)
+            {
+                if (x >= padding && x < padding + w && y >= padding && y < padding + h) continue;
+                const LONG dx = (std::max)(0L, radius - (std::min)(x, panel.cx - 1 - x));
+                const LONG dy = (std::max)(0L, radius - (std::min)(y, panel.cy - 1 - y));
+                pixels[y * width + x] = dx * dx + dy * dy > radius * radius ? 0 : Pixel(0);
             }
         return true;
     }
@@ -164,48 +181,55 @@ namespace fpscounter
         return BYTE(std::lround(255 * (1.f - std::clamp(menuOpacity, 0.f, 1.f))));
     }
 
-    inline std::wstring HudLabel(bool showFps, int fps, float fov)
+    struct Labels
     {
-        std::wstring label;
-        if (showFps) label = fps < 0 ? L"FPS: --" : L"FPS: " + std::to_wstring(fps);
+        std::wstring fps, fov;
+        bool empty() const { return fps.empty() && fov.empty(); }
+        bool operator!=(const Labels& other) const { return fps != other.fps || fov != other.fov; }
+    };
+
+    inline Labels HudLabel(bool showFps, int fps, float fov)
+    {
+        Labels labels;
+        if (showFps) labels.fps = fps < 0 ? L"FPS: --" : L"FPS: " + std::to_wstring(fps);
         if (fov > 0 && std::isfinite(fov))
         {
             wchar_t number[24]{};
             swprintf_s(number, L"FOV: %.2f", double(fov));
-            if (!label.empty()) label += L"   ";
-            label += number;
+            labels.fov = number;
         }
-        return label;
+        return labels;
     }
 
     template<typename Present>
-    inline bool PaintHud(HDC dc, HFONT font, const RECT& client, const std::wstring& label, Present present)
+    inline bool PaintHud(HDC dc, HFONT font, const RECT& client, const Labels& labels, Present present,
+        UINT dpi = USER_DEFAULT_SCREEN_DPI)
     {
-        if (label.empty()) return false;
+        if (labels.empty()) return false;
         HGDIOBJ oldFont = SelectObject(dc, font);
-        RECT extent{};
-        constexpr UINT flags = DT_NOPREFIX | DT_LEFT;
-        auto text = label;
-        auto measure = [&] { return DrawTextW(dc, text.c_str(), -1, &extent, flags | DT_CALCRECT); };
-        const auto divider = text.find(L"   ");
-        if (!measure())
+        SIZE fps{}, fov{}, longest{};
+        const auto measure = [&](const std::wstring& text, SIZE& size)
+        {
+            return text.empty() || GetTextExtentPoint32W(dc, text.data(), int(text.size()), &size);
+        };
+        if (!measure(labels.fps, fps) || !measure(labels.fov, fov) || !measure(L"FOV: 110.00", longest))
         {
             SelectObject(dc, oldFont);
             return false;
         }
-        // Keep each counter and its value together on narrow clients.
-        if (divider != std::wstring::npos && extent.right + 32 > client.right - client.left)
+        const LONG padding = Dip(8, dpi);
+        const LONG gap = Dip(16, dpi);
+        // On very small clients at high DPI, fit the longest reading without
+        // clipping either panel or changing the requested edge margin.
+        const LONG available = client.right - client.left - 4 * padding;
+        if (available <= 0)
         {
-            text.replace(divider, 3, L"\n");
-            extent = {};
-            if (!measure())
-            {
-                SelectObject(dc, oldFont);
-                return false;
-            }
+            SelectObject(dc, oldFont);
+            return false;
         }
-        const LONG width = extent.right + 16;
-        const LONG height = extent.bottom + 12;
+        const int samples = (std::max)(kSamples, int((longest.cx + available - 1) / available));
+        const LONG width = (std::max)(fps.cx, fov.cx) + 2 * padding;
+        const LONG height = fps.cy + fov.cy + 4 * padding + gap;
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         info.bmiHeader.biWidth = width;
@@ -222,14 +246,29 @@ namespace fpscounter
             PatBlt(dc, 0, 0, width, height, BLACKNESS);
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, RGB(255, 255, 255));
-            OffsetRect(&extent, 8, 6);
-            const bool textDrawn = DrawTextW(dc, text.c_str(), -1, &extent, flags) != 0;
-            GdiFlush();
             auto* pixels = static_cast<uint32_t*>(bits);
-            SIZE size{};
-            if (textDrawn && CenterText(pixels, width, height, size))
+            // Compose two independently sized rounded panels on one transparent
+            // surface. FOV occupies its own slot even with FPS switched off.
+            const auto render = [&](const std::wstring& text, LONG y, SIZE& size)
             {
-                const auto panel = PanelRect(client, size.cx, size.cy);
+                if (text.empty()) return true;
+                return TextOutW(dc, padding, y + padding, text.data(), int(text.size())) && GdiFlush() &&
+                    CenterText(pixels + y * width, width, size.cy + 2 * padding, size, padding, samples);
+            };
+            const LONG fpsSource = fov.cy + 2 * padding + gap;
+            if (render(labels.fov, 0, fov) && render(labels.fps, fpsSource, fps))
+            {
+                const LONG fpsTop = fov.cy ? fov.cy + gap : 0;
+                SIZE size{(std::max)(fov.cx, fps.cx), fpsTop + (fps.cy ? fps.cy : fov.cy)};
+                for (LONG y = 0; y < size.cy; ++y)
+                {
+                    auto* row = pixels + y * width;
+                    const LONG used = y < fov.cy ? fov.cx : y >= fpsTop ? fps.cx : 0;
+                    if (y >= fpsTop && fps.cx)
+                        std::memmove(row, pixels + (fpsSource + y - fpsTop) * width, fps.cx * sizeof(*row));
+                    std::fill(row + used, row + size.cx, 0);
+                }
+                const auto panel = PanelRect(client, size.cx, size.cy, dpi);
                 drawn = panel.top >= client.top && panel.right <= client.right &&
                     present(panel, size, pixels, width);
             }
@@ -388,7 +427,8 @@ namespace fpscounter
             bool fontConfigurationRead = false;
             RECT lastClient{};
             RECT panel{};
-            std::wstring lastLabel;
+            Labels lastLabel;
+            UINT dpi = 0;
             BYTE lastAlpha = 0;
             int value = -1;
             bool fontStatusKnown = false;
@@ -405,14 +445,17 @@ namespace fpscounter
                     DispatchMessageW(&message);
                 }
                 const ULONGLONG now = GetTickCount64();
-                if (lastConfigRead == 0 || now - lastConfigRead >= 500)
+                const UINT windowDpi = GetDpiForWindow(initialGameWindow);
+                if (!windowDpi) break;
+                if (lastConfigRead == 0 || now - lastConfigRead >= 500 || windowDpi != dpi)
                 {
                     if (settingsPoll_) settingsPoll_(configPath_);
                     const auto settings = LoadSettings(configPath_);
                     enabled_.store(settings.enabled);
                     const int nextFontSize = settings.fontSize;
-                    if (!fontConfigurationRead || nextFontSize != fontSize)
+                    if (!fontConfigurationRead || nextFontSize != fontSize || windowDpi != dpi)
                     {
+                        dpi = windowDpi;
                         if (font != nullptr) DeleteObject(font);
                         font = nullptr;
                         fontSize = nextFontSize;
@@ -422,7 +465,7 @@ namespace fpscounter
                     if (font == nullptr)
                     {
                         if (fontPath_.empty()) toolkitfont::LoadGameFont(fontPath_);
-                        font = createFont_(dc, fontSize);
+                        font = createFont_(dc, RasterHeight(fontSize, dpi));
                     }
                     const bool fontAvailable = font != nullptr;
                     if (settings.enabled && (!fontStatusKnown || fontAvailable != fontWasAvailable))
@@ -486,7 +529,7 @@ namespace fpscounter
                                 BLENDFUNCTION blend{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
                                 return UpdateLayeredWindow(window, nullptr, &destination, &size,
                                     dc, &source, 0, &blend, ULW_ALPHA) != FALSE;
-                            });
+                            }, dpi);
                         if (!drawn)
                         {
                             if (!drawFailureReported)

@@ -40,7 +40,7 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
 Press the menu key (default **K**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
-The menu fades and scales into view with the same SkyDon Client capsule as the startup banner. The Windows hand pointer marks clickable controls.
+The menu fades and scales into view with a larger version of the Settings avatar. The Windows hand pointer marks clickable controls.
 Settings pages slide in from the right and return in the opposite direction. Switches animate as you change them.
 Left-click a module to toggle it, right-click
 Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
@@ -80,15 +80,17 @@ Under `[Zoom]`, set mouse sensitivity at each displayed field of view. Each valu
 
 If an older INI sets a midpoint below 5% and omits the deep sensitivity, the deep value starts at that same percentage. For example, a 3% midpoint imports as −47 at both 30 and 1 FOV. You can edit either value independently.
 
-`ZoomInDurationMs` controls the press animation and `ZoomOutDurationMs` controls the release. Releasing halfway from the original FOV to the target takes half the configured return time. Wheel and live preset adjustments use In for a lower FOV and Out for a higher one. Both accept whole milliseconds from 0 to 500. Use `ZoomInAnimationEnabled` and `ZoomOutAnimationEnabled` to turn either animation off without changing its duration. Zero or off makes that direction instant. The default durations are 200 and 300 ms. Older INIs supply `TransitionDurationMs` and `ZoomOutDurationAtFov1Ms` as fallbacks, capped at 500 ms. Editing an individual control leaves other settings and their legacy keys intact.
+The **In animation time** and **Out animation time** sliders show 0.1–5.0. Multiply the displayed number by 100 for milliseconds. For example, 2.5 means 250 ms. The INI still stores whole milliseconds (0–500), including precise values such as 125 ms (1.25). The switches disable each direction independently without changing the saved time. Older INIs supply `TransitionDurationMs` and `ZoomOutDurationAtFov1Ms` as fallbacks, capped at 500 ms.
 
-Perspective settings and wheel adjustments support FOV 0.5 to 140 degrees. Press and release accelerate briefly and gradually slow down as the view approaches its target. Wheel adjustments accelerate and decelerate smoothly. Additional scrolling into a limit has no effect. Reversing direction cancels any remaining wheel motion and starts from the displayed FOV.
+Pressing T takes `ZoomInDurationMs` to reach your preset. Releasing at the preset takes the same time. Release early for a proportionally shorter return. Scroll below the preset, even one wider than your normal view, and the return time moves linearly toward `ZoomOutDurationMs` at 5°. For a 25° preset and default times of 200 and 300 ms, releasing at 15° takes 250 ms. Wheel and live preset adjustments use In for a lower FOV and Out for a higher one. **Ease out** slows the view smoothly near the end. Turn it off for constant speed in projection space.
+
+Both perspectives and the wheel use 5°–107.4°. On the supported build, Minecraft can stop widening the scene earlier in flight than on foot. This range works across both tested views. For Minecraft settings above 107.4°, the animation starts and ends at 107.4°. Your exact setting (up to 110°) is restored immediately at the end. On foot you may see a small step at this boundary. Older presets outside this range are limited on load without rewriting the INI. Scrolling into a stop adds no travel. The first opposite notch moves away from the displayed FOV.
 
 Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. The Zoom log reports whether the supported game's camera input profile validated.
 
 Under `[nametag]`, `show_when_hud_hidden=true` keeps your own name visible when F1 hides the HUD; it defaults to `true`. Set it to `false` to hide the name with the HUD. F7 still controls Nametag, and the name stays hidden in first person. Other actors' names and hovered-object labels retain their native HUD suppression.
 
-While zooming or returning to normal, the bottom-left overlay shows the current verified FOV even if FPS is off. Both readings fade out as the Client Menu opens. Opening the menu restores normal FOV and blocks the Zoom key. Scroll to the bottom of Zoom settings for the temporary read-only **Current FOV**. An unavailable reading appears as `--`.
+Turn on **Show current FOV** at the bottom of Zoom Settings to see the verified Minecraft FOV option throughout gameplay, including when Zoom is inactive. It has a separate bottom-left panel above the FPS position and works with FPS off. Minecraft may apply additional gameplay modifiers to the final camera projection. An unavailable reading hides the panel. Both readings fade out as the Client Menu opens. Opening the menu restores normal FOV and blocks the Zoom key.
 
 The FPS counter is enabled by default. In `bedrock-toolkit.ini` **next to the launcher**, configure it with:
 
@@ -98,7 +100,7 @@ enabled=true
 font_size=32
 ```
 
-Set `enabled=false` to hide it or adjust `font_size` from 12 to 48. Both settings reload within about half a second without restarting the client or module; missing or invalid font sizes use 32, while invalid enabled values disable the counter. The counter appears in foreground gameplay, including with the F1 HUD hidden, and hides over Minecraft interfaces and loading screens. It shows `FPS: --` until the first one-second measurement of game updates. Sampling continues while another app has focus or Client Menu is open, so the current reading is available when you return. It uses installed Minecraftia or privately loads Minecraft's own `data\fonts\Mojangles.ttf`; no fonts are bundled or downloaded. If neither font is available, the counter remains hidden.
+Set `enabled=false` to hide it or adjust `font_size` from 12 to 48 device-independent units. Text, padding and the eight-unit bottom-left margin follow display scaling. Both settings reload within about half a second without restarting the client or module; missing or invalid font sizes use 32, while invalid enabled values disable the counter. The counter appears in foreground gameplay, including with the F1 HUD hidden, and hides over Minecraft interfaces and loading screens. It shows `FPS: --` until the first one-second measurement of game updates. Sampling continues while another app has focus or Client Menu is open, so the current reading is available when you return. It uses installed Minecraftia or privately loads Minecraft's own `data\fonts\Mojangles.ttf`; no fonts are bundled or downloaded. If neither font is available, the counter remains hidden.
 
 Version checking is strict by default. To let the launcher attempt to start with a different Minecraft package version, add:
 
@@ -127,7 +129,7 @@ To use a prebuilt package, download a `win-x64` ZIP from [GitHub Releases](https
 2. Install the [x64 .NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and Minecraft for Windows if needed.
 3. Double-click `Launcher.exe` in File Explorer. The launcher starts Minecraft for Windows or reuses the running session, starts the toolkit module, and exits silently. Press **F10** in gameplay to detach the toolkit, then open the launcher again to start a new toolkit session.
 
-The top-center **SkyDon Client** banner appears once for five seconds when the toolkit is ready. **Closing** replaces it when you detach. These messages use the verified game renderer and leave input with Minecraft. If only some features are available, check Client Menu or the logs for their status. A failed startup displays **ERROR** even when the game or module could not load. Check `logs/latest.log` beside the launcher for the cause.
+The top-center **SkyDon Client** banner appears once for five seconds when the toolkit is ready. It uses the menu glow, translucent panels, avatar and lettering without background blur. **Closing** replaces it when you detach. These messages use the verified game renderer and leave input with Minecraft. If only some features are available, check Client Menu or the logs for their status. A failed startup displays **ERROR** even when the game or module could not load. Check `logs/latest.log` beside the launcher for the cause.
 
 If you launch again during **Closing**, the launcher waits up to ten seconds for safe shutdown and then starts the toolkit once. If shutdown is still pending, the launcher reports **ERROR** and leaves restoration running. Allow it to finish before trying again.
 

@@ -62,6 +62,16 @@ The verified camera call receives floating-point turn deltas after native input 
 
 In 1.26.6501.0, a live Zoom scroll changed the FOV through the verified wheel filter. Desktop mouse response and camera smoothness still require dedicated live checks.
 
+## Zoom option and camera projection
+
+The named FOV option is an input to the camera. Extending its bounds alone cannot extend the final projection. On 1.26.7101.0, compare fixed terrain features with the player and camera stationary, away from moving entities and the HUD. Fit the scale around the screen center between settled views. Read the verified option separately. A value change alone does not demonstrate a change in magnification.
+
+- On foot, option readings of 0.5°, 4° and 4.5° gave the same view. From 4.5° to 5° and from 5° to 5.5°, the measured scale was about 0.909 each time. The 0.5° request therefore has no useful effect through this profile. Use 5°.
+- After walking and stopping, 117° to 118° gave a scale of about 0.976 and 118° to 119° gave about 0.995. In both first and third person there was no further widening from 119° through 140°.
+- In stationary creative flight, 105° to 106°, 106° to 107° and 107° to 107.4° yielded about 0.974, 0.973 and 0.989. The view stopped widening by 107.5° and stayed unchanged through 130°. Use 107.4° as the highest demonstrated responsive shared Zoom endpoint. The original Minecraft option can still be as high as 110°.
+
+The different thresholds are consistent with a clamp after gameplay modifiers. The supported profiles verify the named option and mouse rotation, with no verified final camera projection or modifier control. The HUD reports the applied option. Do not infer a universal projection angle, a safe replacement camera hook or a limit for every possible gameplay effect from these samples.
+
 ## Local Rendering
 
 - Switching to F11 during module startup can leave an unowned FPS popup behind Minecraft even when the popup is visible and correctly positioned. In this state, repeated topmost requests did not restore its stacking order. Create the popup with the current game window as its owner and preserve the owner's position and activation when showing it. Recreate the popup if the target window changes.

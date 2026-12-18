@@ -31,13 +31,20 @@ internal sealed class ToolkitSettings
         AddShortcut("Full Bright", "FullBright", "F8");
         AddShortcut("Safe detach", "SafeDetach", "F10");
 
-        var fov = NumberInRange(0.5f, 140);
+        var fov = NumberInRange(5, 107.4f);
+        // Older presets may exceed the useful projection range. Clamp them
+        // on load without rewriting the user's INI or relaxing edit validation.
+        static string? ReadPreset(string? text) => text is not null && NumberInRange(0.5f, 140)(text) is { } valid
+            ? Math.Clamp(float.Parse(valid, CultureInfo.InvariantCulture), 5, 107.4f).ToString("G", CultureInfo.InvariantCulture)
+            : null;
         var legacy = document.Get(Zoom, "Fov");
-        var legacyFov = legacy is null ? null : fov(legacy);
+        var legacyFov = ReadPreset(legacy);
         if (legacy is not null && legacyFov is null)
-            Add(Zoom, "Fov", "Legacy FOV fallback (0.5–140°)", "25", fov);
-        Add(Zoom, "FirstPersonFov", "First-person FOV (0.5–140°)", legacyFov ?? "25", fov);
-        Add(Zoom, "ThirdPersonFov", "Third-person FOV (0.5–140°)", legacyFov ?? "29", fov);
+            Add(Zoom, "Fov", "Legacy FOV fallback (5–107.4°)", "25", fov);
+        Add(Zoom, "FirstPersonFov", "First-person FOV (5–107.4°)", legacyFov ?? "25", fov);
+        Add(Zoom, "ThirdPersonFov", "Third-person FOV (5–107.4°)", legacyFov ?? "29", fov);
+        Add(Zoom, "EaseOut", "Ease out", "true", NormalizeBoolean, toggle: true);
+        Add(Zoom, "ShowCurrentFov", "Show current FOV", "false", NormalizeBoolean, toggle: true);
         Add(Zoom, "ZoomInAnimationEnabled", "Enable zoom-in animation", "true", NormalizeBoolean, toggle: true);
         Add(Zoom, "ZoomInDurationMs", "In animation time (0–500 ms)",
             LegacyDuration("TransitionDurationMs", "200"), IntegerInRange(0, 500));
@@ -58,7 +65,7 @@ internal sealed class ToolkitSettings
         Add("nametag", "show_when_hud_hidden", "Show your nametag when the HUD is hidden", "true",
             NormalizeBoolean, toggle: true);
         Add(Fps, "enabled", "Show FPS counter", "true", NormalizeBoolean, toggle: true, invalidFallback: "false");
-        Add(Fps, "font_size", "FPS font size (12–48 px)", "32", IntegerInRange(12, 48), invalidFallback: "32");
+        Add(Fps, "font_size", "FPS font size (12–48 DIP)", "32", IntegerInRange(12, 48), invalidFallback: "32");
         Add(Compatibility, AllowUnsupported, "Allow unsupported game versions (experimental)", "false",
             NormalizeBoolean, toggle: true, invalidFallback: "false");
 
@@ -85,6 +92,8 @@ internal sealed class ToolkitSettings
             bool toggle = false, string? invalidFallback = null)
         {
             var stored = document.Get(section, key);
+            if (section == Zoom && key is "FirstPersonFov" or "ThirdPersonFov")
+                stored = ReadPreset(stored) ?? stored;
             var effective = stored is null ? fallback : normalize(stored) ?? invalidFallback ?? stored;
             fields.Add(new SettingField(section, key, label, effective, normalize, toggle));
         }

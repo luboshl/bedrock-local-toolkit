@@ -33,12 +33,21 @@ namespace zoom::motion
         return {1 - fourth * remaining * (1 + 5 * t), 30 * t * fourth};
     }
 
-    inline double ReleaseFraction(float original, float current, float target)
+    inline double ReleaseDuration(float original, float current, float preset, float minimum,
+        double inMs, double outMs, bool afterWheel = false)
     {
-        const double distance = std::abs(original - current);
-        const double full = target > 0 ? std::abs(original - target) : 0;
-        if (distance == 0) return 0;
-        if (full == 0) return 1;
-        return (std::min)(1., distance / full);
+        if (original == current) return 0;
+        // A wheel retarget must never replace the perspective preset as the
+        // reference for the release. Interpolate in degrees, not projection.
+        // With a wider preset the same FOV can occur on entry or after a
+        // wheel adjustment. Only the former gets partial-press timing.
+        if (current < preset && preset > minimum && (afterWheel || current < original))
+        {
+            const double depth = std::clamp(double(preset - current) / (preset - minimum), 0., 1.);
+            return inMs + (outMs - inMs) * depth;
+        }
+        // Partial presses (including wider presets) travel only part of the way.
+        const double full = std::abs(original - preset);
+        return full ? inMs * (std::min)(1., std::abs(original - current) / full) : inMs;
     }
 }

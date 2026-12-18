@@ -3414,6 +3414,127 @@ namespace
         g_zoomConfig.transitionDurationMs = originalDuration;
     }
 
+    void TestZoomReleasePaths()
+    {
+        Fixture fixture;
+        const auto previous = g_zoomConfig;
+        const auto previousResult = std::exchange(g_fovScan.result, FovScanResult::Unique);
+        const auto previousTarget = std::exchange(g_fovScan.foundTarget, fixture.target);
+        g_zoomConfig.zoomInEnabled = g_zoomConfig.zoomOutEnabled = true;
+        g_zoomConfig.transitionDurationMs = 200;
+        g_zoomConfig.zoomOutDurationMs = 300;
+        const auto begin = [&](float native, float preset)
+        {
+            fixture.Value(native);
+            Check(CompareExchangeFloat(fixture.target.pattern, 30, kZoomMinimumFov), "lower the native minimum");
+            g_zoom = {};
+            g_zoom.active = true;
+            g_zoom.target = fixture.target;
+            g_zoom.originalValue = g_zoom.displayedValue = native;
+            g_zoomRestorePending = false;
+            StartZoomPreset(preset, 0);
+            Check(ReadCurrentFov() == native && g_zoom.displayedValue == native,
+                "scheduling alone preserves the exact native value for the first checked write");
+        };
+        const auto finish = [&](float expected)
+        {
+            AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
+            float values[5]{};
+            Check(!g_zoom.active && !g_zoomRestorePending && ReadCurrentFov() == expected &&
+                ReadFovPattern(fixture.target.pattern, values) && values[0] == 30 && values[1] == fov::kNativeMaximumFov,
+                "completion restores the exact native option and bounds without losing foreign changes");
+        };
+
+        for (const bool ease : {false, true})
+        for (const float native : {108.f, 109.f, 110.f})
+        {
+            g_zoomConfig.easeOut = ease;
+            begin(native, kZoomMaximumFov);
+            AdvanceZoomTransition(0);
+            Check(!g_zoom.transitionActive && ReadCurrentFov() == kZoomMaximumFov,
+                "entry to the maximum preset skips the unresponsive native interval");
+            BeginZoomRestoreTransition(1);
+            Check(g_zoom.transitionDurationMs == 0, "return at the ceiling needs no animated samples");
+            finish(native);
+
+            begin(native, 25);
+            AdvanceZoomTransition(0);
+            Check(ReadCurrentFov() == kZoomMaximumFov, "the first entry sample starts at the responsive ceiling");
+            for (int ms = 1; ms <= 200; ++ms)
+            {
+                AdvanceZoomTransition(ms);
+                Check(ReadCurrentFov() == g_zoom.displayedValue && ReadCurrentFov() <= kZoomMaximumFov,
+                    "entry HUD samples stay inside the responsive range");
+            }
+            Check(ReadCurrentFov() == 25, "entry reaches the selected preset");
+            BeginZoomRestoreTransition(200);
+            Check(g_zoom.transitionDurationMs == 200 && g_zoom.transitionTargetValue == kZoomMaximumFov,
+                "the full return duration is spent inside the responsive range");
+            for (int ms = 201; ms < 400; ++ms)
+            {
+                AdvanceZoomTransition(ms);
+                Check(ReadCurrentFov() == g_zoom.displayedValue && ReadCurrentFov() <= kZoomMaximumFov,
+                    "animated return HUD samples never climb through the unresponsive interval");
+            }
+            finish(native);
+            begin(native, 25);
+            AdvanceZoomTransition(40);
+            const double partial = 200. * (kZoomMaximumFov - fixture.Value()) / (kZoomMaximumFov - 25);
+            BeginZoomRestoreTransition(40);
+            Check(std::abs(g_zoom.transitionDurationMs - partial) < .001,
+                "an early release counts only travel below the ceiling");
+            AdvanceZoomTransition(40 + partial / 2);
+            StartZoomPreset(25, 40 + partial / 2);
+            Check(g_zoom.transitionStartValue == fixture.Value(), "reactivation uses the last successful sample");
+            AdvanceZoomTransition(300);
+            BeginZoomRestoreTransition(300);
+            finish(native);
+        }
+        begin(110, 25);
+        AdvanceZoomTransition(200);
+        BeginZoomRestoreTransition(200);
+        fixture.Value(65);
+        finish(65);
+
+        g_zoomConfig.easeOut = false;
+        const double early = 200. * (LogFovProjection(90) - LogFovProjection(70)) /
+            (LogFovProjection(100) - LogFovProjection(70));
+        begin(70, 100);
+        AdvanceZoomTransition(early);
+        BeginZoomRestoreTransition(early);
+        Check(ReadCurrentFov() == 90 && std::abs(g_zoom.transitionDurationMs - 200. * 20 / 30) < .001,
+            "early release on the way to a wider preset uses proportional In time");
+        finish(70);
+        for (const bool complete : {false, true})
+        {
+            begin(70, 100);
+            AdvanceZoomTransition(200);
+            Check(ScheduleZoomWheelTransition(g_zoom, complete ? 3 : 6, 200), "wheel inward from a wider preset");
+            const double release = complete ? 400 : 200 + 200 * (LogFovProjection(90) - LogFovProjection(100)) /
+                (g_zoom.transitionTargetProjection - LogFovProjection(100));
+            AdvanceZoomTransition(release);
+            Check(g_zoom.transitionActive != complete && std::abs(ReadCurrentFov() - 90) < .001,
+                "both a finished wheel adjustment and an ongoing one pass through 90 degrees");
+            BeginZoomRestoreTransition(release);
+            Check(std::abs(g_zoom.transitionDurationMs - (200 + 100. * 10 / 95)) < .001,
+                "release below a wider preset uses depth even before crossing the original FOV");
+            if (!complete)
+            {
+                AdvanceZoomTransition(release + 50);
+                StartZoomPreset(100, release + 50);
+                AdvanceZoomTransition(release + 75);
+                BeginZoomRestoreTransition(release + 75);
+                Check(std::abs(g_zoom.transitionDurationMs - 200. * (ReadCurrentFov() - 70) / 30) < .001,
+                    "reactivation clears prior wheel timing");
+            }
+            finish(70);
+        }
+        g_zoomConfig = previous;
+        g_fovScan.result = previousResult;
+        g_fovScan.foundTarget = previousTarget;
+        ClearZoomWheelInput();
+    }
+
     void TestZoomTransitionTiming()
     {
         Fixture fixture;
@@ -3573,6 +3694,7 @@ int main()
         TestAnimationSwitches();
         TestWideZoomPreset();
         TestDeepZoomTransitionTiming();
+        TestZoomReleasePaths();
         {
             // Exercise the game's message path without installing any desktop
             // hook or injecting input into the user's applications.

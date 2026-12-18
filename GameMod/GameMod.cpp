@@ -177,6 +177,7 @@ namespace
         double transitionDurationMs = 0;
         double initialSlope = 0;
         bool wheelTransition = false;
+        bool firstWritePending = false;
         bool transitionActive = false;
         bool restoring = false;
     };
@@ -233,23 +234,26 @@ namespace
         const bool restoring = transition == ZoomTransition::Restore;
         if (!wheel && !restoring) zoom.presetValue = target;
         zoom.easeOut = g_zoomConfig.easeOut;
-        zoom.transitionStartValue = zoom.displayedValue;
-        zoom.transitionTargetValue = target;
-        zoom.transitionStartProjection = LogFovProjection(zoom.displayedValue);
-        zoom.transitionTargetProjection = LogFovProjection(target);
+        // Native settings can extend beyond the responsive camera range.
+        // Keep displayedValue as the exact CAS expectation until the first write.
+        zoom.transitionStartValue = (std::min)(zoom.displayedValue, kZoomMaximumFov);
+        zoom.transitionTargetValue = (std::min)(target, kZoomMaximumFov);
+        zoom.transitionStartProjection = LogFovProjection(zoom.transitionStartValue);
+        zoom.transitionTargetProjection = LogFovProjection(zoom.transitionTargetValue);
         // Key edges own their durations even for presets wider than the native view.
         const bool outward = restoring ||
             ((wheel || transition == ZoomTransition::LivePreset) && target > zoom.displayedValue);
         const bool enabled = outward ? g_zoomConfig.zoomOutEnabled : g_zoomConfig.zoomInEnabled;
         const double inMs = static_cast<double>(g_zoomConfig.transitionDurationMs);
         const double outMs = static_cast<double>(g_zoomConfig.zoomOutDurationMs);
-        zoom.transitionDurationMs = !enabled || target == zoom.displayedValue ? 0. :
-            restoring ? zoom::motion::ReleaseDuration(target, zoom.displayedValue, zoom.presetValue,
-                kZoomMinimumFov, inMs, outMs) : outward ? outMs : inMs;
+        zoom.transitionDurationMs = !enabled || zoom.transitionTargetValue == zoom.transitionStartValue ? 0. :
+            restoring ? zoom::motion::ReleaseDuration(zoom.transitionTargetValue, zoom.transitionStartValue,
+                zoom.presetValue, kZoomMinimumFov, inMs, outMs, zoom.wheelTransition) : outward ? outMs : inMs;
         const double range = zoom.transitionTargetProjection - zoom.transitionStartProjection;
         zoom.initialSlope = !wheel || range == 0 ? 0 :
             std::clamp(velocity * zoom.transitionDurationMs / range, 0., 4.);
         zoom.wheelTransition = wheel;
+        zoom.firstWritePending = true;
         zoom.transitionStartedAt = startedAt;
         zoom.transitionActive = true;
         zoom.restoring = restoring;
@@ -3470,12 +3474,24 @@ namespace
         if (!g_zoom.active || !g_zoom.transitionActive || g_zoomRestorePending) return;
 
         const bool complete = now >= g_zoom.transitionStartedAt + g_zoom.transitionDurationMs;
+        if (complete && g_zoom.restoring)
+        {
+            // Return directly from the last successful sample to the exact native
+            // option under the existing ownership checks, even above the ceiling.
+            g_zoom.transitionActive = false;
+            const FovRestoreResult restore = RestoreZoom();
+            SetOverlayMessage(restore == FovRestoreResult::Restored ?
+                L"Original FOV restored" : restore == FovRestoreResult::ValueChanged ?
+                L"FOV changed elsewhere; value left untouched" :
+                L"Zoom restore pending; module remains active",
+                restore == FovRestoreResult::Failed ? RGB(255, 120, 120) : RGB(135, 255, 170));
+            return;
+        }
         const float nextValue = complete ? g_zoom.transitionTargetValue :
             InterpolateZoomFov(g_zoom, now - g_zoom.transitionStartedAt);
         if (nextValue != g_zoom.displayedValue)
         {
             const uintptr_t valueAddress = g_zoom.target.pattern + sizeof(float) * 2;
-            const bool firstWrite = g_zoom.displayedValue == g_zoom.transitionStartValue;
             // A float sample can reach the limit before the timer expires.
             // Serialize arrival and departure writes with incoming notches.
             std::unique_lock limitLock(g_zoomWheelMutex, std::defer_lock);
@@ -3498,29 +3514,16 @@ namespace
                 PublishWheelLimitLocked(g_zoom);
                 limitLock.unlock();
             }
-            if (firstWrite)
+            if (std::exchange(g_zoom.firstWritePending, false))
                 LogZoomStatus(g_zoom.restoring ? "zoom-restore-first-fov-write" : "zoom-transition-first-fov-write");
         }
 
         if (complete)
         {
-            g_zoom.displayedValue = g_zoom.transitionTargetValue;
             g_zoom.transitionActive = false;
-            if (g_zoom.restoring)
-            {
-                const FovRestoreResult restore = RestoreZoom();
-                SetOverlayMessage(restore == FovRestoreResult::Restored ?
-                    L"Original FOV restored" : restore == FovRestoreResult::ValueChanged ?
-                    L"FOV changed elsewhere; value left untouched" :
-                    L"Zoom restore pending; module remains active",
-                    restore == FovRestoreResult::Failed ? RGB(255, 120, 120) : RGB(135, 255, 170));
-            }
-            else
-            {
-                PublishWheelLimit(g_zoom);
-                LogZoomStatus("zoom-transition-complete");
-                SetOverlayMessage(L"Zoom active; scroll to adjust, release Zoom key to restore", RGB(135, 255, 170));
-            }
+            PublishWheelLimit(g_zoom);
+            LogZoomStatus("zoom-transition-complete");
+            SetOverlayMessage(L"Zoom active; scroll to adjust, release Zoom key to restore", RGB(135, 255, 170));
         }
     }
 

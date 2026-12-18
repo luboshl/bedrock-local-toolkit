@@ -34,12 +34,14 @@ namespace zoom::motion
     }
 
     inline double ReleaseDuration(float original, float current, float preset, float minimum,
-        double inMs, double outMs)
+        double inMs, double outMs, bool afterWheel = false)
     {
         if (original == current) return 0;
         // A wheel retarget must never replace the perspective preset as the
         // reference for the release. Interpolate in degrees, not projection.
-        if (current < preset && preset > minimum && current < original)
+        // With a wider preset the same FOV can occur on entry or after a
+        // wheel adjustment. Only the former gets partial-press timing.
+        if (current < preset && preset > minimum && (afterWheel || current < original))
         {
             const double depth = std::clamp(double(preset - current) / (preset - minimum), 0., 1.);
             return inMs + (outMs - inMs) * depth;

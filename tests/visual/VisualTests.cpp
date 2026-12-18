@@ -98,8 +98,13 @@ namespace
 #elif defined(VISUAL_FOV)
         view.values[CurrentFov] = L"70";
 #endif
+#ifdef VISUAL_PAGE_LAYERS
+        view.values[OpenKey] = L"6";
+        view.values[CloseKeys] = L"Esc / 6";
+#else
         view.values[OpenKey] = L"K";
         view.values[CloseKeys] = L"Esc / K";
+#endif
         auto number = [&](Control key, int value, float minimum, float maximum) {
             view.values[key] = std::to_wstring(value);
             view.progress[key] = (value - minimum) / (maximum - minimum);
@@ -122,6 +127,11 @@ namespace
         number(MenuSensitivity1, -45, -50, 50);
         number(MenuSmoothingStrength, 10, 1, 10);
         number(MenuFpsSize, 32, 12, 48);
+#ifdef VISUAL_PAGE_LAYERS
+        number(MenuEaseStrength, 5, 1, 10);
+        number(MenuFpsX, 0, 0, 100);
+        number(MenuFpsY, 0, 0, 100);
+#endif
         number(BlurStrength, blur, 0, kMaxBlur);
         return view;
     }
@@ -134,9 +144,17 @@ namespace
     }
 
     // Reuse the production DIB raster and blend factor without creating a popup.
-    void CompositeHud(Pixels& image, Canvas size, bool showFps, float fov, int fontSize, UINT dpi = 96)
+    void CompositeHud(Pixels& image, Canvas size, bool showFps, float fov, int fontSize, UINT dpi = 96
+#ifdef VISUAL_PAGE_LAYERS
+        , fpscounter::Position position = {}, bool preview = false
+#endif
+        )
     {
-        const auto alpha = fpscounter::HudAlpha(menuOpacity.load());
+        const auto alpha = fpscounter::HudAlpha(
+#ifdef VISUAL_PAGE_LAYERS
+            preview ? .35f :
+#endif
+            menuOpacity.load());
         if (!alpha) return;
         const auto dc = CreateCompatibleDC(nullptr);
 #ifdef VISUAL_ZOOM_SETTINGS
@@ -147,7 +165,7 @@ namespace
 #endif
         const auto font = dc ? toolkitfont::Create(dc, height) : nullptr;
         const bool drawn = font && fpscounter::PaintHud(dc, font, {0, 0, size.width, size.height},
-            fpscounter::HudLabel(showFps, fontSize == 48 ? 1000 : 60, fov), [&](RECT panel, SIZE bounds, const uint32_t* pixels, LONG pitch)
+            fpscounter::HudLabel(showFps, fontSize == 48 ? 1000 : 60, fov), [&](RECT panel, SIZE bounds, const uint32_t* pixels, LONG pitch, auto...)
             {
                 for (int y = 0; y < bounds.cy; ++y)
                     for (int x = 0; x < bounds.cx; ++x)
@@ -162,6 +180,9 @@ namespace
             }
 #ifdef VISUAL_ZOOM_SETTINGS
             , dpi
+#ifdef VISUAL_PAGE_LAYERS
+            , position
+#endif
 #endif
             );
         if (font) DeleteObject(font);
@@ -241,7 +262,7 @@ namespace
 #else
             const auto general = Settings;
 #endif
-            const auto tile = scene == L"general" ? general : scene == L"fps" ? MenuFps :
+            const auto tile = scene == L"general" ? general : scene == L"fps" || scene == L"fps-position" ? MenuFps :
                 scene == L"nametag" || scene == L"switch" ? MenuNametag : MenuZoom;
             auto nav = home.navigation;
             nav.index = hit(start, tile);
@@ -298,6 +319,23 @@ namespace
 #endif
         }
 
+#ifdef VISUAL_PAGE_LAYERS
+        const int percent = int(std::lround(100 * t));
+        if (scene == L"fps-position")
+        {
+            for (auto key : {MenuFpsX, MenuFpsY})
+            {
+                view.values[key] = std::to_wstring(percent);
+                view.progress[key] = percent / 100.f;
+                const Layout fps(width, height, view.navigation);
+                const auto* row = fps.Find(key);
+                Require(row != nullptr, "Missing position control");
+                const RowParts parts(row->rect, key);
+                Require(fps.Hit(parts.ThumbCenter(view.progress[key]), parts.track.Y) == row->index,
+                    "Position slider hit test failed");
+            }
+        }
+#endif
         auto menu = std::make_shared<MenuPixels>();
         menu->width = width;
         menu->height = height;
@@ -351,6 +389,18 @@ namespace
 #ifdef VISUAL_NOTICES
             if (scene == L"slide" || scene == L"return")
             {
+#ifdef VISUAL_PAGE_LAYERS
+                const bool back = scene == L"return";
+                menu->background = size.Empty();
+                Gdiplus::Bitmap background(width, height, width * 4, PixelFormat32bppPARGB, menu->background.data());
+                const auto& incoming = back ? home : view;
+                const Layout layout(width, height, incoming.navigation);
+                const auto& p = layout.panel;
+                menu->clip = D2D1::RoundedRect(D2D1::RectF(p.X, p.Y, p.GetRight(), p.GetBottom()),
+                    p.Height * .052f, p.Height * .052f);
+                Require(painter.Draw(bitmap, layout, incoming, &background), "Page layers failed");
+                return surface.Render(menu, {}, PageOffset({back ? -1.f : 1.f, 0, 0, 150}, t * 150));
+#else
                 const Motion slide{1, 0, 0, 150};
 #ifdef VISUAL_ZOOM_SETTINGS
                 const float offset = scene == L"return" ? 1 + PageOffset({-1, 0, 0, 150}, t * 150) :
@@ -361,6 +411,7 @@ namespace
                 const Layout outgoing(width, height, home.navigation, 0, offset - 1);
                 const Layout incoming(width, height, view.navigation, 0, offset);
                 Require(painter.Draw(bitmap, incoming, view, &outgoing, &home), "Page slide failed");
+#endif
             }
             else
 #endif
@@ -368,6 +419,9 @@ namespace
         }
         auto image = surface.Render(menu);
 #ifdef VISUAL_FOV
+#ifdef VISUAL_PAGE_LAYERS
+        if (scene == L"fps-position") CompositeHud(image, size, true, 70, 32, 96, {percent, percent}, true);
+#endif
         if (scene == L"hud-dpi") CompositeHud(image, size, true, 70, 31, 144);
         else if (scene == L"hud-large") CompositeHud(image, size, true, 107.4f, fpscounter::kMaximumFontSize, 144);
         else if (hud) CompositeHud(image, size, scene != L"fov-only", 25.5f, fpscounter::kDefaultFontSize);
@@ -425,6 +479,9 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_FOV
         for (auto scene : {L"hud-open", L"hud-close", L"fov-only", L"hud-large", L"zoom-in", L"zoom-out", L"zoom-partial"}) scenes.emplace_back(scene);
 #ifdef VISUAL_ZOOM_SETTINGS
+#ifdef VISUAL_PAGE_LAYERS
+        scenes.emplace_back(L"fps-position");
+#endif
         for (auto scene : {L"zoom-deep", L"zoom-linear", L"hud-dpi", L"zoom-switches", L"suspend"}) scenes.emplace_back(scene);
 #endif
         const bool privateFont = AddFontResourceExW(argv[11], FR_PRIVATE, nullptr) != 0;
@@ -441,7 +498,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"suspend" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"fps-position" || scene == L"suspend" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)

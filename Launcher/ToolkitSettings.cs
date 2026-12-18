@@ -25,7 +25,9 @@ internal sealed class ToolkitSettings
         DiagnosticsEnabled = bool.TryParse(document.Get("Diagnostics", "Enabled"), out var diagnostics) && diagnostics;
 
         AddShortcut("Zoom (hold)", "Zoom", "T");
-        AddShortcut("Open Client menu key", "ClientMenu", "K");
+        var legacySix = new[] { "Zoom", "Nametag", "AlwaysDay", "FullBright", "SafeDetach" }
+            .Any(key => document.Get(Shortcuts, key)?.Trim() == "6");
+        AddShortcut("Open Client menu key", "ClientMenu", legacySix ? "K" : "6");
         AddShortcut("Nametag", "Nametag", "F7");
         AddShortcut("Always day", "AlwaysDay", "F6");
         AddShortcut("Full Bright", "FullBright", "F8");
@@ -44,13 +46,12 @@ internal sealed class ToolkitSettings
         Add(Zoom, "FirstPersonFov", "First-person FOV (5–107.4°)", legacyFov ?? "25", fov);
         Add(Zoom, "ThirdPersonFov", "Third-person FOV (5–107.4°)", legacyFov ?? "29", fov);
         Add(Zoom, "EaseOut", "Ease out", "true", NormalizeBoolean, toggle: true);
+        Add(Zoom, "EaseOutStrength", "Ease out strength (1–10)", "5", IntegerInRange(1, 10));
         Add(Zoom, "ShowCurrentFov", "Show current FOV", "false", NormalizeBoolean, toggle: true);
         Add(Zoom, "ZoomInAnimationEnabled", "Enable zoom-in animation", "true", NormalizeBoolean, toggle: true);
-        Add(Zoom, "ZoomInDurationMs", "In animation time (0–500 ms)",
-            LegacyDuration("TransitionDurationMs", "200"), IntegerInRange(0, 500));
+        AddDuration("ZoomInDurationMs", "In animation time (1–50 × 10 ms)", LegacyDuration("TransitionDurationMs", "200"));
         Add(Zoom, "ZoomOutAnimationEnabled", "Enable zoom-out animation", "true", NormalizeBoolean, toggle: true);
-        Add(Zoom, "ZoomOutDurationMs", "Out animation time (0–500 ms)",
-            LegacyDuration("ZoomOutDurationAtFov1Ms", "300"), IntegerInRange(0, 500));
+        AddDuration("ZoomOutDurationMs", "Out animation time (1–50 × 10 ms)", LegacyDuration("ZoomOutDurationAtFov1Ms", "300"));
         var sensitivity = NumberInRange(-50, 50);
         var legacyMiddle = LegacySensitivity(document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25"), "-10");
         var deepDefault = float.TryParse(legacyMiddle, NumberStyles.Float, CultureInfo.InvariantCulture, out var middle) &&
@@ -66,8 +67,19 @@ internal sealed class ToolkitSettings
             NormalizeBoolean, toggle: true);
         Add(Fps, "enabled", "Show FPS counter", "true", NormalizeBoolean, toggle: true, invalidFallback: "false");
         Add(Fps, "font_size", "FPS font size (12–48 DIP)", "32", IntegerInRange(12, 48), invalidFallback: "32");
+        Add(Fps, "x_position", "FPS X position (0–100%)", "0", IntegerInRange(0, 100), invalidFallback: "0");
+        Add(Fps, "y_position", "FPS Y position (0–100%)", "0", IntegerInRange(0, 100), invalidFallback: "0");
         Add(Compatibility, AllowUnsupported, "Allow unsupported game versions (experimental)", "false",
             NormalizeBoolean, toggle: true, invalidFallback: "false");
+
+        void AddDuration(string key, string label, string fallback)
+        {
+            var raw = document.Get(Zoom, key) ?? fallback;
+            var units = IntegerInRange(0, 500)(raw) is { } valid
+                ? Math.Max(1, (int.Parse(valid, CultureInfo.InvariantCulture) + 5) / 10).ToString(CultureInfo.InvariantCulture)
+                : "";
+            fields.Add(new SettingField(Zoom, key, label, units, IntegerInRange(1, 50), false));
+        }
 
         string LegacyDuration(string key, string fallback)
         {
@@ -139,7 +151,12 @@ internal sealed class ToolkitSettings
         var document = IniDocument.Load(path);
         var changed = fields.Where(field => field.Normalized != field.Original).ToArray();
         foreach (var field in changed)
-            document.Set(field.Section, field.Key, field.Normalized!);
+        {
+            var saved = field.Normalized!;
+            if (field.Section == Zoom && field.Key is "ZoomInDurationMs" or "ZoomOutDurationMs")
+                saved = (int.Parse(saved, CultureInfo.InvariantCulture) * 10).ToString(CultureInfo.InvariantCulture);
+            document.Set(field.Section, field.Key, saved);
+        }
 
         var merged = new ToolkitSettings(path, document);
         if (!merged.Validate())

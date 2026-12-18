@@ -30,6 +30,11 @@ namespace clientmenu
         UINT width;
         UINT height;
         std::vector<BYTE> bgra;
+        // A transition uploads the fixed panel and incoming content once.
+        // Each Present only moves and fades the content inside this mask.
+        std::vector<BYTE> background;
+        D2D1_ROUNDED_RECT clip{};
+        Motion slide{};
         std::shared_ptr<const MenuGeometry> geometry;
         std::shared_ptr<const MenuState> state;
     };
@@ -105,7 +110,7 @@ namespace clientmenu
     public:
         HRESULT Draw(IDXGISwapChain3* chain, ID3D12CommandQueue* queue,
             const std::shared_ptr<const MenuPixels>& menu, const std::shared_ptr<const NoticePixels>& notice,
-            float* drawnProgress = nullptr, float opacity = menuOpacity.load())
+            float* drawnProgress = nullptr, float opacity = menuOpacity.load(), float offset = 0)
         {
             if (queue_.Get() != queue && !Initialize(queue)) return E_NOINTERFACE;
             Ptr<ID3D12Resource> buffer;
@@ -153,14 +158,33 @@ namespace clientmenu
                 if (drawnProgress) *drawnProgress = progress;
                 // Sample the original scene through the rounded mask before
                 // compositing either sharp foreground, even at zero menu blur.
-                if (progress > 0 && bitmap->animation.kind == Notice::Closing) BlurNotice(destination, progress, bitmap->animation.kind);
+                if (progress > 0) BlurNotice(destination, progress, bitmap->animation.kind);
                 canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 if (menu)
                 {
                     const float margin = (1.f - MenuScale(opacity)) * .5f;
                     const auto panel = D2D1::RectF(size.width * margin, size.height * margin,
                         size.width * (1 - margin), size.height * (1 - margin));
-                    canvas_->DrawBitmap(interface_.Get(), &panel, opacity, D2D1_INTERPOLATION_MODE_LINEAR);
+                    if (menu->background.empty())
+                        canvas_->DrawBitmap(interface_.Get(), &panel, opacity, D2D1_INTERPOLATION_MODE_LINEAR);
+                    else
+                    {
+                        canvas_->DrawBitmap(background_.Get(), &panel, opacity, D2D1_INTERPOLATION_MODE_LINEAR);
+                        const float scale = MenuScale(opacity);
+                        const float sx = scale * size.width / menu->width;
+                        const float sy = scale * size.height / menu->height;
+                        const auto transform = D2D1::Matrix3x2F::Scale(sx, sy) *
+                            D2D1::Matrix3x2F::Translation(panel.left, panel.top);
+                        const auto layer = D2D1::LayerParameters1(panel, pageMask_.Get(),
+                            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, 1.f);
+                        const auto& rect = menu->clip.rect;
+                        const float shift = (rect.right - rect.left) * sx * kPageTravel * offset;
+                        const auto page = D2D1::RectF(panel.left + shift, panel.top, panel.right + shift, panel.bottom);
+                        canvas_->PushLayer(layer, nullptr);
+                        canvas_->DrawBitmap(interface_.Get(), &page, opacity * (1.f - std::abs(offset)),
+                            D2D1_INTERPOLATION_MODE_LINEAR);
+                        canvas_->PopLayer();
+                    }
                 }
                 if (progress > 0) DrawNotice(destination, progress, bitmap->animation.kind);
                 result = canvas_->EndDraw();
@@ -183,6 +207,8 @@ namespace clientmenu
             noticeBitmap_.Reset();
             noticeMask_.Reset();
             interface_.Reset();
+            background_.Reset();
+            pageMask_.Reset();
             scene_.Reset();
             blur_.Reset();
             noticeBlur_.Reset();
@@ -196,7 +222,7 @@ namespace clientmenu
         static D2D1_RECT_F NoticePanel(D2D1_RECT_F screen, float progress, Notice kind)
         {
             const bool started = kind == Notice::Started;
-            const float h = started ? (std::min)(screen.bottom * .09f, screen.right * .28f) :
+            const float h = started ? StartupHeight(screen.right, screen.bottom) :
                 NoticeHeight(screen.right, screen.bottom);
             const float w = h * (started ? 2.74f : 4.f);
             const float x = (screen.right - w) / 2;
@@ -210,7 +236,9 @@ namespace clientmenu
             const float h = panel.bottom - panel.top;
             const auto transform = D2D1::Matrix3x2F::Scale(h, h) *
                 D2D1::Matrix3x2F::Translation(panel.left, panel.top);
-            const auto layer = D2D1::LayerParameters1(panel, noticeMask_.Get(),
+            const float pad = kind == Notice::Started ? .16f * h : 0;
+            const auto bounds = D2D1::RectF(panel.left - pad, panel.top - pad, panel.right + pad, panel.bottom + pad);
+            const auto layer = D2D1::LayerParameters1(bounds, noticeMask_.Get(),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, progress);
             canvas_->PushLayer(layer, nullptr);
             canvas_->DrawImage(noticeBlur_.Get(), nullptr, &screen);
@@ -281,15 +309,29 @@ namespace clientmenu
                 const HRESULT result = canvas_->CreateBitmap(D2D1::SizeU(menu->width, menu->height),
                     menu->bgra.data(), menu->width * 4, &properties, interface_.ReleaseAndGetAddressOf());
                 if (FAILED(result)) return result;
+                background_.Reset();
+                pageMask_.Reset();
+                if (!menu->background.empty())
+                {
+                    HRESULT hr = canvas_->CreateBitmap(D2D1::SizeU(menu->width, menu->height),
+                        menu->background.data(), menu->width * 4, &properties, background_.GetAddressOf());
+                    if (FAILED(hr)) return hr;
+                    Ptr<ID2D1Factory> factory;
+                    canvas_->GetFactory(&factory);
+                    hr = factory->CreateRoundedRectangleGeometry(menu->clip, pageMask_.GetAddressOf());
+                    if (FAILED(hr)) return hr;
+                }
                 uploaded_ = menu;
             }
             if (notice && notice != noticePixels_)
             {
-                if (!noticeMask_ && notice->animation.kind == Notice::Closing)
+                if (!noticeMask_ || !noticePixels_ || noticePixels_->animation.kind != notice->animation.kind)
                 {
                     Ptr<ID2D1Factory> factory;
                     canvas_->GetFactory(&factory);
-                    const auto rounded = D2D1::RoundedRect(D2D1::RectF(0, 0, 4, 1), .2f, .2f);
+                    const auto rounded = notice->animation.kind == Notice::Started ?
+                        D2D1::RoundedRect(D2D1::RectF(-.16f, -.16f, 2.90f, 1.16f), .66f, .66f) :
+                        D2D1::RoundedRect(D2D1::RectF(0, 0, 4, 1), .2f, .2f);
                     const HRESULT result = factory->CreateRoundedRectangleGeometry(rounded, noticeMask_.ReleaseAndGetAddressOf());
                     if (FAILED(result)) return result;
                 }
@@ -311,7 +353,8 @@ namespace clientmenu
         Ptr<ID2D1Effect> blur_;
         Ptr<ID2D1Effect> noticeBlur_;
         Ptr<ID2D1Bitmap1> scene_;
-        Ptr<ID2D1Bitmap1> interface_;
+        Ptr<ID2D1Bitmap1> interface_, background_;
+        Ptr<ID2D1RoundedRectangleGeometry> pageMask_;
         std::shared_ptr<const MenuPixels> uploaded_;
         Ptr<ID2D1RoundedRectangleGeometry> noticeMask_;
         Ptr<ID2D1Bitmap1> noticeBitmap_;

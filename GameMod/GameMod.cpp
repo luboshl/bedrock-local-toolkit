@@ -95,6 +95,7 @@ namespace
         ULONGLONG transitionDurationMs = zoom::motion::kDefaultInMs;
         ULONGLONG zoomOutDurationMs = zoom::motion::kDefaultOutMs;
         bool easeOut = true;
+        float easeOutStrength = 5;
         bool showCurrentFov = false;
         bool zoomInEnabled = true;
         bool zoomOutEnabled = true;
@@ -105,7 +106,7 @@ namespace
         float cameraSmoothingStrength = 5.0f;
         bool showNametagWhenHudHidden = true;
         int zoomKey = 'T';
-        int menuKey = 'K';
+        int menuKey = '6';
         int nametagKey = VK_F7;
         int alwaysDayKey = VK_F6;
         int fullBrightKey = VK_F8;
@@ -169,6 +170,7 @@ namespace
         float displayedValue = 0.0f;
         float presetValue = 0;
         bool easeOut = true;
+        float easeOutStrength = 5;
         float transitionStartValue = 0.0f;
         float transitionTargetValue = 0.0f;
         double transitionStartProjection = 0.0;
@@ -209,15 +211,9 @@ namespace
     zoom::motion::Sample SampleZoomCurve(const FovZoomState& zoom, double t)
     {
         if (!zoom.easeOut) return {t, 1};
-        if (!zoom.wheelTransition) return zoom::motion::KeyCurve(t);
-        const double remaining = 1 - t;
-        const double slope = zoom.initialSlope;
-        // Wheel motion starts at the inherited velocity and settles at rest.
-        // For slopes in [0, 4], the derivative stays nonnegative.
-        return {
-            1 - remaining * remaining * remaining * (1 + (3 - slope) * t),
-            remaining * remaining * (slope + (12 - 4 * slope) * t)
-        };
+        return zoom.wheelTransition ?
+            zoom::motion::EaseCurve(t, zoom::motion::WheelExponent(zoom.easeOutStrength), zoom.initialSlope) :
+            zoom::motion::KeyCurve(t, zoom.easeOutStrength);
     }
 
     void StartZoomTransition(FovZoomState& zoom, float target, double startedAt,
@@ -234,6 +230,7 @@ namespace
         const bool restoring = transition == ZoomTransition::Restore;
         if (!wheel && !restoring) zoom.presetValue = target;
         zoom.easeOut = g_zoomConfig.easeOut;
+        zoom.easeOutStrength = g_zoomConfig.easeOutStrength;
         // Native settings can extend beyond the responsive camera range.
         // Keep displayedValue as the exact CAS expectation until the first write.
         zoom.transitionStartValue = (std::min)(zoom.displayedValue, kZoomMaximumFov);
@@ -251,7 +248,7 @@ namespace
                 zoom.presetValue, kZoomMinimumFov, inMs, outMs, zoom.wheelTransition) : outward ? outMs : inMs;
         const double range = zoom.transitionTargetProjection - zoom.transitionStartProjection;
         zoom.initialSlope = !wheel || range == 0 ? 0 :
-            std::clamp(velocity * zoom.transitionDurationMs / range, 0., 4.);
+            std::clamp(velocity * zoom.transitionDurationMs / range, 0., zoom::motion::WheelExponent(zoom.easeOutStrength) + 1);
         zoom.wheelTransition = wheel;
         zoom.firstWritePending = true;
         zoom.transitionStartedAt = startedAt;
@@ -268,13 +265,18 @@ namespace
         return zoom::motion::ProjectedFov(zoom.transitionStartProjection, zoom.transitionTargetProjection, eased);
     }
 
+    float WheelCeiling(const FovZoomState& zoom)
+    {
+        return zoom.originalValue > 0 ? (std::min)(zoom.originalValue, kZoomMaximumFov) : kZoomMaximumFov;
+    }
+
     bool ScheduleZoomWheelTransition(FovZoomState& zoom, LONG steps, double startedAt)
     {
         // A wide native view may still be above the wheel ceiling as a
         // press begins. Outward input cannot turn into an inward retarget.
-        if (steps == 0 || (steps < 0 && zoom.displayedValue >= kZoomMaximumFov)) return false;
+        if (steps == 0 || (steps < 0 && zoom.displayedValue >= WheelCeiling(zoom))) return false;
         const float direction = steps < 0 ? 1.f : -1.f;
-        const float limit = steps < 0 ? kZoomMaximumFov : kZoomMinimumFov;
+        const float limit = steps < 0 ? WheelCeiling(zoom) : kZoomMinimumFov;
         // Retarget from the last successful write. Only unspent travel from
         // live wheel input in the same direction survives a new notch. Never
         // inherit a preset, a completed step or motion in the other direction.
@@ -591,6 +593,8 @@ namespace
             SYNCHRONIZE, FALSE, 0) ? startup : nullptr;
     }
 
+    FovZoomState g_zoom;
+
     struct ZoomWheelInput
     {
         LONG steps = 0;
@@ -611,9 +615,9 @@ namespace
     bool g_approachingWheelLimit = false;
     std::mutex g_zoomWheelMutex;
 
-    LONG WheelLimitDirection(float fov)
+    LONG WheelLimitDirection(float fov, const FovZoomState& zoom = g_zoom)
     {
-        return fov == kZoomMinimumFov ? 1 : fov >= kZoomMaximumFov ? -1 : 0;
+        return fov == kZoomMinimumFov ? 1 : fov >= WheelCeiling(zoom) ? -1 : 0;
     }
 
     bool QueuedReversalLocked(LONG direction)
@@ -625,9 +629,9 @@ namespace
     {
         // A scheduled departure still displays the old stop until its first
         // successful write. Only wheel travel can saturate an unfinished target.
-        const LONG reached = WheelLimitDirection(zoom.displayedValue);
+        const LONG reached = WheelLimitDirection(zoom.displayedValue, zoom);
         const LONG approaching = zoom.transitionActive && zoom.wheelTransition
-            ? WheelLimitDirection(zoom.transitionTargetValue) : 0;
+            ? WheelLimitDirection(zoom.transitionTargetValue, zoom) : 0;
         const LONG blocked = reached ? reached : approaching;
         g_approachingWheelLimit = !reached && blocked;
         const auto pendingDirection = static_cast<long long>(blocked) * g_pendingZoomWheel.steps;
@@ -744,7 +748,6 @@ namespace
     ImportAddressPatch g_inputImportPatches[256];
     unsigned int g_inputImportPatchCount = 0;
     bool g_zoomRestorePending = false;
-    FovZoomState g_zoom;
     std::atomic<float> g_cameraTurnScale{1.0f};
     std::atomic<DWORD> g_zoomWorkerThread{0};
 
@@ -786,7 +789,7 @@ namespace
     {
         DWORD processId = 0;
         GetWindowThreadProcessId(window, &processId);
-        if (processId == GetCurrentProcessId() && window != g_fpsCounter.Window() && IsWindowVisible(window))
+        if (processId == GetCurrentProcessId() && window != g_fpsCounter.Window() && window != g_fpsCounter.FovWindow() && IsWindowVisible(window))
         {
             *reinterpret_cast<HWND*>(result) = window;
             return FALSE;
@@ -1291,6 +1294,8 @@ namespace
         };
         if ((readValue(L"Zoom", L"FirstPersonFov", value) && !readPreset(loaded.firstPersonFov)) ||
             (readValue(L"Zoom", L"ThirdPersonFov", value) && !readPreset(loaded.thirdPersonFov)) ||
+            !readZoomFloat(L"EaseOutStrength", 1, 10, loaded.easeOutStrength) ||
+            loaded.easeOutStrength != std::trunc(loaded.easeOutStrength) ||
             !readZoomFloat(L"CameraSmoothingStrength", 1.0f, 10.0f, loaded.cameraSmoothingStrength)) return false;
         // Distinct keys disambiguate signed values from old positive percentages.
         // Each control can migrate independently, without rewriting the user's INI.
@@ -1362,6 +1367,10 @@ namespace
         if (!readKey(L"Zoom", loaded.zoomKey) || !readKey(L"Nametag", loaded.nametagKey) ||
             !readKey(L"AlwaysDay", loaded.alwaysDayKey) || !readKey(L"FullBright", loaded.fullBrightKey) ||
             !readKey(L"ClientMenu", loaded.menuKey) || !readKey(L"SafeDetach", loaded.exitKey)) return false;
+        // Older files could bind 6 while relying on the implicit K menu key.
+        if (!readValue(L"Shortcuts", L"ClientMenu", value) &&
+            (loaded.zoomKey == '6' || loaded.nametagKey == '6' || loaded.alwaysDayKey == '6' ||
+                loaded.fullBrightKey == '6' || loaded.exitKey == '6')) loaded.menuKey = 'K';
         if (!DistinctShortcuts(loaded)) return false;
         config = loaded;
         return true;
@@ -3769,6 +3778,7 @@ namespace
     };
 
     bool g_menuFpsEnabled = true;
+    fpscounter::Position g_menuFpsPosition;
     int g_menuFpsSize = fpscounter::kDefaultFontSize;
     bool g_menuFpsReady = false;
     bool g_menuPainted = false;
@@ -3911,6 +3921,7 @@ namespace
         if (settings->zoom) ApplyLiveZoomConfig(*settings->zoom);
         g_menuFpsEnabled = settings->fps.enabled;
         g_menuFpsSize = settings->fps.fontSize;
+        g_menuFpsPosition = settings->fps.position;
         g_menuBlur = settings->blur;
         g_menuDirty = true;
     }
@@ -3923,12 +3934,13 @@ namespace
         case BlurStrength: return {L"ClientMenu", L"BackgroundBlurStrength", double(g_menuBlur), 0, kMaxBlur, 1};
         case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
         case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
+        case MenuEaseStrength: return {L"Zoom", L"EaseOutStrength", config.easeOutStrength, 1, 10, 1};
         case MenuEaseOut: return {L"Zoom", L"EaseOut", double(config.easeOut), 0, 1, 0};
         case MenuShowCurrentFov: return {L"Zoom", L"ShowCurrentFov", double(config.showCurrentFov), 0, 1, 0};
         case MenuInEnabled: return {L"Zoom", L"ZoomInAnimationEnabled", double(config.zoomInEnabled), 0, 1, 0};
         case MenuOutEnabled: return {L"Zoom", L"ZoomOutAnimationEnabled", double(config.zoomOutEnabled), 0, 1, 0};
-        case MenuTransition: return {L"Zoom", L"ZoomInDurationMs", double(config.transitionDurationMs), 10, 500, 10};
-        case MenuZoomOutDuration: return {L"Zoom", L"ZoomOutDurationMs", double(config.zoomOutDurationMs), 10, 500, 10};
+        case MenuTransition: return {L"Zoom", L"ZoomInDurationMs", 10. * DurationUnits(unsigned(config.transitionDurationMs)), 10, 500, 10};
+        case MenuZoomOutDuration: return {L"Zoom", L"ZoomOutDurationMs", 10. * DurationUnits(unsigned(config.zoomOutDurationMs)), 10, 500, 10};
         case MenuSensitivity100: return {L"Zoom", L"SensitivityOffsetAtFov100", config.sensitivityAtFov100, -50, 50, 1};
         case MenuSensitivity30: return {L"Zoom", L"SensitivityOffsetAtFov30", config.sensitivityAtFov30, -50, 50, 1};
         case MenuSensitivity1: return {L"Zoom", L"SensitivityOffsetAtFov1", config.sensitivityAtFov1, -50, 50, 0.1};
@@ -3936,6 +3948,8 @@ namespace
         case MenuSmoothingStrength: return {L"Zoom", L"CameraSmoothingStrength", config.cameraSmoothingStrength, 1, 10, 1};
         case MenuNametagHud: return {L"nametag", L"show_when_hud_hidden", double(config.showNametagWhenHudHidden), 0, 1, 0};
         case MenuFps: return {L"fps_counter", L"enabled", double(g_menuFpsEnabled), 0, 1, 0};
+        case MenuFpsX: return {L"fps_counter", L"x_position", double(g_menuFpsPosition.x), 0, 100, 1};
+        case MenuFpsY: return {L"fps_counter", L"y_position", double(g_menuFpsPosition.y), 0, 100, 1};
         case MenuFpsSize: return {L"fps_counter", L"font_size", double(g_menuFpsSize), 12, 48, 1};
         default: return {};
         }
@@ -3954,7 +3968,9 @@ namespace
     {
         const MenuSetting setting = SettingForRow(row);
         if (!setting.key || !std::isfinite(next) || next < setting.minimum || next > setting.maximum ||
-            ((row == MenuTransition || row == MenuZoomOutDuration || row == MenuFpsSize || row == BlurStrength) && next != std::trunc(next)))
+            ((row == MenuTransition || row == MenuZoomOutDuration) && std::fmod(next, 10.) != 0) ||
+            ((row == MenuFpsSize || row == MenuFpsX || row == MenuFpsY ||
+                row == MenuEaseStrength || row == BlurStrength) && next != std::trunc(next)))
         {
             g_menuFeedback = L"Enter a value within the supported range.";
             return false;
@@ -3975,6 +3991,7 @@ namespace
         case MenuThirdFov: nextConfig.thirdPersonFov = static_cast<float>(next); break;
         case MenuTransition: nextConfig.transitionDurationMs = static_cast<ULONGLONG>(next); break;
         case MenuZoomOutDuration: nextConfig.zoomOutDurationMs = static_cast<ULONGLONG>(next); break;
+        case MenuEaseStrength: nextConfig.easeOutStrength = static_cast<float>(next); break;
         case MenuEaseOut: nextConfig.easeOut = next != 0; break;
         case MenuShowCurrentFov: nextConfig.showCurrentFov = next != 0; break;
         case MenuInEnabled: nextConfig.zoomInEnabled = next != 0; break;
@@ -3988,6 +4005,8 @@ namespace
             nextConfig.showNametagWhenHudHidden = next != 0;
             break;
         case MenuFps: g_menuFpsEnabled = next != 0; break;
+        case MenuFpsX: g_menuFpsPosition.x = static_cast<int>(next); break;
+        case MenuFpsY: g_menuFpsPosition.y = static_cast<int>(next); break;
         case MenuFpsSize: g_menuFpsSize = static_cast<int>(next); break;
         }
         g_menuEditing = false;
@@ -4051,10 +4070,8 @@ namespace
                 g_menuFeedback = L"Enter a number.";
             else if (row == MenuTransition || row == MenuZoomOutDuration)
             {
-                const double ms = value * 100;
-                if (!std::isfinite(ms) || std::abs(ms - std::round(ms)) > 1e-8)
-                    g_menuFeedback = L"Enter whole milliseconds in hundredths of a unit.";
-                else SaveMenuNumber(row, std::round(ms));
+                if (value != std::trunc(value)) g_menuFeedback = L"Enter whole units of 10 ms.";
+                else SaveMenuNumber(row, value * 10);
             }
             else SaveMenuNumber(row, value);
         }
@@ -4063,7 +4080,7 @@ namespace
         {
             if (key >= '0' && key <= '9') g_menuEditValue += wchar_t(key);
             else if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) g_menuEditValue += wchar_t('0' + key - VK_NUMPAD0);
-            else if (key == VK_OEM_PERIOD || key == VK_DECIMAL) g_menuEditValue += L'.';
+            else if ((key == VK_OEM_PERIOD || key == VK_DECIMAL) && row != MenuTransition && row != MenuZoomOutDuration) g_menuEditValue += L'.';
             else if ((key == VK_OEM_MINUS || key == VK_SUBTRACT) && g_menuEditValue.empty() &&
                 SettingForRow(row).minimum < 0) g_menuEditValue += L'-';
         }
@@ -4210,6 +4227,8 @@ namespace
         if (shown.bitmap && shown.bitmap->state)
         {
             const auto& state = *shown.bitmap->state;
+            if (shown.offset && state.primary.view.navigation.page == g_menuNavigation.page)
+                g_pageSlide = {*shown.offset, 0, ZoomTimeMs(), 150 * std::abs(*shown.offset)};
             if (state.scrollRevision == g_menuScrollRevision &&
                 state.primary.view.navigation.page == g_menuNavigation.page)
             {
@@ -4266,6 +4285,7 @@ namespace
         const auto frame = menupresent::presentedMenu.Freeze(g_menuSession);
         if (!frame.bitmap || !frame.bitmap->state || !RestoreMenuLayers(*frame.bitmap->state)) return false;
         const auto& state = *frame.bitmap->state;
+        if (frame.offset) g_displayedPage->offset = *frame.offset;
         g_pendingNavigation.reset();
         g_menuNavigation = state.primary.view.navigation;
         g_menuHasSelection = state.selected;
@@ -4364,6 +4384,11 @@ namespace
         {
             const bool advanced = g_menuFrameTime != input.state->sampledAt;
             if (!RestoreMenuLayers(*input.state)) { CloseMenu(); return; }
+            if (input.presentedOffset)
+            {
+                g_displayedPage->offset = *input.presentedOffset;
+                if (!*input.presentedOffset) g_outgoingPage.reset();
+            }
             if (advanced)
             {
                 g_switchMotion.Resume(g_menuFrameTime, now);
@@ -4385,7 +4410,7 @@ namespace
         }
         const auto& returning = ChangingMenuPage() ? g_outgoingPage : g_displayedPage;
         const float direction = g_menuNavigation.page == Page::Home ? -1.f : 1.f;
-        const float offset = g_displayedPage ? g_displayedPage->offset + (ChangingMenuPage() ? direction : 0.f) : 0.f;
+        const float offset = ChangingMenuPage() ? direction : g_displayedPage ? g_displayedPage->offset : 0.f;
         g_pageSlide = {offset, 0, now, 150 * std::abs(offset)};
         g_homeMotion = input.geometry && input.geometry->page == Page::Home ? input.geometry->home : HomeMotion{};
         SetMenuScroll(returning ? returning->scroll : 0.f);
@@ -4393,11 +4418,21 @@ namespace
 
     void ContinueNavigation()
     {
-        if (!g_pendingNavigation || !g_displayedPage || g_displayedPage->offset != 0 ||
-            g_displayedPage->view.navigation.page != Page::Home) return;
         const auto input = menupresent::presentedMenu.Read();
-        if (!input.state || !input.Fits(g_menuSize.cx, g_menuSize.cy) || input.geometry->session != g_menuSession ||
-            input.geometry->page != Page::Home || input.geometry->offset != 0) return;
+        if (!input.state || !input.MatchesClient(g_menuSize.cx, g_menuSize.cy) ||
+            input.geometry->session != g_menuSession || !g_displayedPage ||
+            input.geometry->page != g_displayedPage->view.navigation.page) return;
+        if (input.presentedOffset && input.state->sampledAt == g_menuFrameTime && !g_menuDrag)
+        {
+            g_displayedPage->offset = *input.presentedOffset;
+            if (!*input.presentedOffset && !ChangingMenuPage())
+            {
+                g_pageSlide = {};
+                g_outgoingPage.reset();
+                g_menuDirty = true; // Restore the native-resolution, single-layer endpoint.
+            }
+        }
+        if (!g_pendingNavigation || !input.geometry->interactive || input.geometry->page != Page::Home || input.Offset() != 0) return;
         g_menuNavigation = *g_pendingNavigation;
         AnimatePageChange(input);
         g_menuDirty = true;
@@ -4455,6 +4490,7 @@ namespace
             const auto fpsSettings = fpscounter::LoadSettings(g_toolkitConfigPath);
             g_menuFpsEnabled = fpsSettings.enabled;
             g_menuFpsSize = fpsSettings.fontSize;
+            g_menuFpsPosition = fpsSettings.position;
             if (!StartMenuDrawing(menupresent::window.load())) return;
             BeginMenuOpening(now);
             g_displayedPage.reset();
@@ -4615,11 +4651,12 @@ namespace
         const auto& frame = *input.geometry;
         const auto& layout = frame.layout;
         const float opacity = input.opacity;
-        const float x = ToMenuCoordinate(event.x, width, opacity);
+        const float panelX = ToMenuCoordinate(event.x, width, opacity);
+        const float x = input.PageX(panelX);
         const float y = ToMenuCoordinate(event.y, height, opacity);
         if (event.kind == MenuMouseEvent::Wheel)
         {
-            if (!layout.panel.Contains(x, y) || !layout.viewport.Contains(x, y)) return;
+            if (std::abs(input.Offset()) >= 1 || !layout.panel.Contains(panelX, y) || !layout.viewport.Contains(x, y)) return;
             const bool reversal = (g_menuScrollTarget - g_menuScroll) * event.delta > 0;
             const float target = layout.ScrollWheel(event.delta, x, y, reversal ? g_menuScroll : g_menuScrollTarget);
             if (target != g_menuScrollTarget)
@@ -4658,7 +4695,7 @@ namespace
                         const float start = onThumb ? progress : parts.ProgressAt(x);
                         // Freeze both transforms at the last displayed geometry
                         // so the thumb stays under the grab point until release.
-                        const float offset = frame.offset;
+                        const float offset = input.Offset();
                         if (frame.outgoingHome) g_outgoingPage = MenuPage{*frame.outgoingHome, 0, offset - 1};
                         g_menuOpeningPending = false;
                         g_menuVisibility = {opacity, opacity};
@@ -4754,7 +4791,7 @@ namespace
         const double now = ZoomTimeMs();
         const float opacity = SampleMenuVisibility(now);
         menuOpacity.store(opacity);
-        const bool animate = now - g_menuFrameTime >= 8 && ((g_outgoingPage && !g_menuDrag) || g_switchesMoving);
+        const bool animate = now - g_menuFrameTime >= 8 && g_switchesMoving;
         g_menuDirty |= animate;
         g_menuDirty |= AdvanceMenuScroll(now);
         if (g_menuDrag || g_menuNavigation.page == Page::Home)
@@ -4784,7 +4821,9 @@ namespace
         if (!g_menuDirty) return true;
 
         auto view = MenuView();
-        const float offset = PageOffset(g_pageSlide, now);
+        // Render the incoming page at rest. The presentation callback
+        // samples the clock, so no worker redraw or upload is needed per frame.
+        const float offset = g_pageSlide.from;
         SampleMenuSwitches(view, offset, now);
         const auto& previous = OutgoingMenuPage();
         // Bound transient CPU rasterization and texture traffic on high-DPI
@@ -4798,6 +4837,7 @@ namespace
         {
             menu = std::make_shared<MenuPixels>();
             menu->bgra.resize(static_cast<size_t>(rasterWidth) * rasterHeight * 4);
+            if (offset) menu->background.resize(menu->bgra.size());
         }
         catch (const std::bad_alloc&)
         {
@@ -4808,21 +4848,24 @@ namespace
         menu->height = rasterHeight;
         Gdiplus::Bitmap canvas(rasterWidth, rasterHeight, rasterWidth * 4, PixelFormat32bppPARGB, menu->bgra.data());
         if (canvas.GetLastStatus() != Gdiplus::Ok) return false;
-        Layout layout(rasterWidth, rasterHeight, view.navigation, g_menuScroll, offset, rasterScale);
-        std::optional<Layout> outgoing;
-        if (offset && previous)
-            outgoing.emplace(rasterWidth, rasterHeight, previous->view.navigation, previous->scroll,
-                offset + (view.navigation.page == Page::Home ? 1.f : -1.f), rasterScale);
-        if (!g_menuPainter.Draw(canvas, layout, view, outgoing ? &*outgoing : nullptr,
-            outgoing ? &previous->view : nullptr))
-            return false;
+        Layout layout(rasterWidth, rasterHeight, view.navigation, g_menuScroll, 0, rasterScale);
+        if (offset)
+        {
+            menu->slide = g_pageSlide;
+            const auto& p = layout.panel;
+            menu->clip = D2D1::RoundedRect(D2D1::RectF(p.X, p.Y, p.GetRight(), p.GetBottom()),
+                p.Height * .052f, p.Height * .052f);
+            Gdiplus::Bitmap background(rasterWidth, rasterHeight, rasterWidth * 4, PixelFormat32bppPARGB, menu->background.data());
+            if (!g_menuPainter.Draw(canvas, layout, view, &background)) return false;
+        }
+        else if (!g_menuPainter.Draw(canvas, layout, view)) return false;
         try
         {
-            if (rasterScale != 1) layout = Layout(width, height, view.navigation, g_menuScroll, offset);
+            if (rasterScale != 1) layout = Layout(width, height, view.navigation, g_menuScroll);
             menu->geometry = std::make_shared<MenuGeometry>(g_menuSession, width, height, view, std::move(layout),
-                g_homeMotion, offset, !g_menuEditing, outgoing ? &previous->view : nullptr);
+                g_homeMotion, offset, !g_menuEditing, offset && previous ? &previous->view : nullptr);
             menu->state = std::make_shared<MenuState>(MenuState{{view, g_menuScroll, offset},
-                outgoing ? previous : std::nullopt, g_switchMotion, now, g_switchesMoving,
+                offset ? previous : std::nullopt, g_switchMotion, now, g_switchesMoving,
                 g_menuHasSelection, g_menuKeyboardSelection, g_menuScrollVelocity, g_menuScrollRevision});
         }
         catch (const std::bad_alloc&)
@@ -5375,8 +5418,9 @@ namespace
 
             const bool showHud = gameplay && !stopWhenRestored;
             const float currentFov = showHud && g_zoomConfig.showCurrentFov ? ReadCurrentFov() : 0;
+            const bool preview = g_menuOpen && !g_menuSuspended && g_menuNavigation.page == Page::Fps;
             g_fpsCounter.Publish(gameWindow, showHud, fpsFrameSourceReady,
-                menupresent::presentedMenu.Opacity(), currentFov);
+                preview ? .35f : menupresent::presentedMenu.Opacity(), currentFov, g_menuFpsPosition);
 
             if ((stopWhenRestored || InterlockedCompareExchange(&g_stopRequested, 0, 0)) &&
                 !g_zoom.transitionActive)

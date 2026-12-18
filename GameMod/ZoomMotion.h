@@ -25,18 +25,32 @@ namespace zoom::motion
         double slope;
     };
 
-    inline Sample KeyCurve(double t)
+    // Strength 5 preserves the original key and wheel curves. At higher
+    // strengths more travel happens early, followed by a longer settling tail.
+    inline Sample EaseCurve(double t, double exponent, double slope = 0)
     {
-        // A short acceleration followed by a long tail, sampled by elapsed time.
-        const double remaining = 1 - t;
-        const double fourth = remaining * remaining * remaining * remaining;
-        return {1 - fourth * remaining * (1 + 5 * t), 30 * t * fourth};
+        const double tail = std::pow(1 - t, exponent - 1);
+        return {1 - tail * (1 - t) * (1 + (exponent - slope) * t),
+            tail * (slope + (exponent + 1) * (exponent - slope) * t)};
+    }
+
+    inline Sample KeyCurve(double t, double strength = 5)
+    {
+        return EaseCurve(t, 2.5 + .5 * strength);
+    }
+
+    inline double WheelExponent(double strength)
+    {
+        // Terminal acceleration decays as (1 - t)^(exponent - 2).
+        // Keep the weakest curve above two and preserve strength 5 and up.
+        return 3 + (strength - 5) * (strength < 5 ? .125 : .25);
     }
 
     inline double ReleaseDuration(float original, float current, float preset, float minimum,
         double inMs, double outMs, bool afterWheel = false)
     {
         if (original == current) return 0;
+        if (inMs == outMs) return inMs;
         // A wheel retarget must never replace the perspective preset as the
         // reference for the release. Interpolate in degrees, not projection.
         // With a wider preset the same FOV can occur on entry or after a

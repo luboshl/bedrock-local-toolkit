@@ -36,18 +36,18 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 
 | Control | Key (default) | Behavior |
 | --- | --- | --- |
-| Client Menu | K | Shows local status, module switches, and settings inside the game frame over blurred, live gameplay. |
+| Client Menu | 6 | Shows local status, module switches, and settings inside the game frame over blurred, live gameplay. |
 | Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
-Press the menu key (default **K**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
+Press the menu key (default **6**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
 The menu fades and scales into view with a larger version of the Settings avatar. The Windows hand pointer marks clickable controls.
-Settings pages slide in from the right and return in the opposite direction. Switches animate as you change them.
+Settings fade in from the right over a fixed panel. Home returns from the left. Switches animate as you change them.
 Left-click a module to toggle it, right-click
-Zoom, Nametag, or FPS to open its settings, and click the avatar to return Home.
-Click the same avatar on Home to open general Settings. The list scrolls smoothly and can stop between rows. The hotbar keeps its slot.
+Zoom, Nametag, or FPS to open its settings, and click the top-right avatar to return Home.
+Click the centered avatar on Home to open general Settings. The list scrolls smoothly and can stop between rows. The hotbar keeps its slot.
 Click a switch to toggle it, or click a track or drag its white thumb to change a number.
 The box on the right shows the saved value. Click it to type an exact number or change a key.
-Camera smoothing and each animation time have separate keyboard selections for the switch and slider. Changes save silently.
+Camera smoothing, Ease out and both animation times have separate keyboard selections for the switch and slider. Changes save silently.
 
 Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
@@ -59,14 +59,13 @@ In **Settings**, drag **Background blur** or use the left and right arrows to ad
 from 0 to 8 pixels. The default is 3. The background updates immediately and the toolkit saves
 the value in its INI file.
 
-Choose **Settings → Open Client menu key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **K**. Once you change it, you can use **K** for another shortcut.
+Choose **Settings → Open Client menu key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **6**. Existing bindings stay in place. If an older file omits the menu key and already assigns 6 elsewhere, the menu keeps K.
 
 All toolkit shortcuts must be distinct. The launcher logs invalid feature settings, including conflicting shortcuts. The module uses validated startup defaults when the Zoom or shortcut configuration is invalid. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 
 Zoom, Nametag, Always day, and Full Bright switches apply for the current
 session. The menu saves settings to `bedrock-toolkit.ini` and applies Zoom and
-Nametag changes immediately. FPS counter changes apply on its next configuration
-refresh. The menu preserves the BOM when saving UTF-8 configuration files.
+Nametag changes immediately. FPS position updates as you move either slider. Font and visibility changes apply on the next configuration refresh. The menu preserves the BOM when saving UTF-8 configuration files.
 
 Use the in-game Client Menu for module settings, or edit `bedrock-toolkit.ini` next to the launcher. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Shortcuts and feature settings reload during gameplay. Experimental compatibility applies at the next module startup. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
 
@@ -80,17 +79,17 @@ Under `[Zoom]`, set mouse sensitivity at each displayed field of view. Each valu
 
 If an older INI sets a midpoint below 5% and omits the deep sensitivity, the deep value starts at that same percentage. For example, a 3% midpoint imports as −47 at both 30 and 1 FOV. You can edit either value independently.
 
-The **In animation time** and **Out animation time** sliders show 0.1–5.0. Multiply the displayed number by 100 for milliseconds. For example, 2.5 means 250 ms. The INI still stores whole milliseconds (0–500), including precise values such as 125 ms (1.25). The switches disable each direction independently without changing the saved time. Older INIs supply `TransitionDurationMs` and `ZoomOutDurationAtFov1Ms` as fallbacks, capped at 500 ms.
+The **In animation time** and **Out animation time** sliders show whole numbers from 1 to 50. Multiply by 10 for milliseconds. For example, 25 means 250 ms. The INI stores whole milliseconds (0–500). An older value between steps keeps its exact timing until edited and displays the nearest selectable unit. The switches disable each direction independently without changing the saved time. Older INIs supply `TransitionDurationMs` and `ZoomOutDurationAtFov1Ms` as fallbacks, capped at 500 ms.
 
-Pressing T takes `ZoomInDurationMs` to reach your preset. Releasing at the preset takes the same time. Release early for a proportionally shorter return. Scroll below the preset, even one wider than your normal view, and the return time moves linearly toward `ZoomOutDurationMs` at 5°. For a 25° preset and default times of 200 and 300 ms, releasing at 15° takes 250 ms. Wheel and live preset adjustments use In for a lower FOV and Out for a higher one. **Ease out** slows the view smoothly near the end. Turn it off for constant speed in projection space.
+Pressing T takes `ZoomInDurationMs` to reach your preset. Releasing at the preset takes the same time. Release early for a proportionally shorter return unless both times are equal, which keeps the configured duration. Scroll below the preset, even one wider than your normal view, and the return time moves linearly toward `ZoomOutDurationMs` at 5°. For a 25° preset and default times of 200 and 300 ms, releasing at 15° takes 250 ms. Wheel and live preset adjustments use In for a lower FOV and Out for a higher one. **Ease out** slows the view smoothly near the end. Adjust its strength from 1 to 10 with the adjacent slider or `EaseOutStrength`. The default is 5. Turn it off for constant speed in projection space.
 
-Both perspectives and the wheel use 5°–107.4°. On the supported build, Minecraft can stop widening the scene earlier in flight than on foot. This range works across both tested views. For Minecraft settings above 107.4°, the animation starts and ends at 107.4°. Your exact setting (up to 110°) is restored immediately at the end. On foot you may see a small step at this boundary. Older presets outside this range are limited on load without rewriting the INI. Scrolling into a stop adds no travel. The first opposite notch moves away from the displayed FOV.
+The two perspective presets support 5°–107.4°. The wheel stops at 5° and at the smaller of your original FOV and 107.4°. A preset wider than your original view still allows inward scrolling. On the supported build, Minecraft can stop widening the scene earlier in flight than on foot. This range works across both tested views. For Minecraft settings above 107.4°, the animation starts and ends at 107.4°. Your exact setting (up to 110°) is restored immediately at the end. On foot you may see a small step at this boundary. Older presets outside this range are limited on load without rewriting the INI. Scrolling into a stop adds no travel. The first opposite notch moves away from the displayed FOV.
 
 Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. The Zoom log reports whether the supported game's camera input profile validated.
 
 Under `[nametag]`, `show_when_hud_hidden=true` keeps your own name visible when F1 hides the HUD; it defaults to `true`. Set it to `false` to hide the name with the HUD. F7 still controls Nametag, and the name stays hidden in first person. Other actors' names and hovered-object labels retain their native HUD suppression.
 
-Turn on **Show current FOV** at the bottom of Zoom Settings to see the verified Minecraft FOV option throughout gameplay, including when Zoom is inactive. It has a separate bottom-left panel above the FPS position and works with FPS off. Minecraft may apply additional gameplay modifiers to the final camera projection. An unavailable reading hides the panel. Both readings fade out as the Client Menu opens. Opening the menu restores normal FOV and blocks the Zoom key.
+Turn on **Show current FOV** at the bottom of Zoom Settings to see the verified Minecraft FOV option throughout gameplay, including when Zoom is inactive. It has a separate bottom-right panel and works with FPS off. Minecraft may apply additional gameplay modifiers to the final camera projection. An unavailable reading hides the panel. Both readings fade out as the Client Menu opens and reappear for positioning on the FPS page. Opening the menu restores normal FOV and blocks the Zoom key.
 
 The FPS counter is enabled by default. In `bedrock-toolkit.ini` **next to the launcher**, configure it with:
 
@@ -98,9 +97,11 @@ The FPS counter is enabled by default. In `bedrock-toolkit.ini` **next to the la
 [fps_counter]
 enabled=true
 font_size=32
+x_position=0
+y_position=0
 ```
 
-Set `enabled=false` to hide it or adjust `font_size` from 12 to 48 device-independent units. Text, padding and the eight-unit bottom-left margin follow display scaling. Both settings reload within about half a second without restarting the client or module; missing or invalid font sizes use 32, while invalid enabled values disable the counter. The counter appears in foreground gameplay, including with the F1 HUD hidden, and hides over Minecraft interfaces and loading screens. It shows `FPS: --` until the first one-second measurement of game updates. Sampling continues while another app has focus or Client Menu is open, so the current reading is available when you return. It uses installed Minecraftia or privately loads Minecraft's own `data\fonts\Mojangles.ttf`; no fonts are bundled or downloaded. If neither font is available, the counter remains hidden.
+Set `enabled=false` to hide it or adjust `font_size` from 12 to 48 device-independent units. The square panel starts at the bottom left. X and Y range from 0 to 100 percent of available travel, measured rightward and upward. The sliders keep eight device-independent units clear at each edge and leave room for the FOV panel. Text, padding and margins follow display scaling. External changes reload within about half a second without restarting the client or module; missing or invalid font sizes use 32, while invalid enabled values disable the counter. The counter appears in foreground gameplay, including with the F1 HUD hidden, and hides over Minecraft interfaces and loading screens. It shows `FPS: --` until the first one-second measurement of game updates. Sampling continues while another app has focus or Client Menu is open, so the current reading is available when you return. It uses installed Minecraftia or privately loads Minecraft's own `data\fonts\Mojangles.ttf`; no fonts are bundled or downloaded. If neither font is available, the counter remains hidden.
 
 Version checking is strict by default. To let the launcher attempt to start with a different Minecraft package version, add:
 
@@ -129,7 +130,7 @@ To use a prebuilt package, download a `win-x64` ZIP from [GitHub Releases](https
 2. Install the [x64 .NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and Minecraft for Windows if needed.
 3. Double-click `Launcher.exe` in File Explorer. The launcher starts Minecraft for Windows or reuses the running session, starts the toolkit module, and exits silently. Press **F10** in gameplay to detach the toolkit, then open the launcher again to start a new toolkit session.
 
-The top-center **SkyDon Client** banner appears once for five seconds when the toolkit is ready. It uses the menu glow, translucent panels, avatar and lettering without background blur. **Closing** replaces it when you detach. These messages use the verified game renderer and leave input with Minecraft. If only some features are available, check Client Menu or the logs for their status. A failed startup displays **ERROR** even when the game or module could not load. Check `logs/latest.log` beside the launcher for the cause.
+The top-center **SkyDon Client** banner appears once for five seconds when the toolkit is ready. It uses the menu glow, translucent panels, avatar and equal-sized lettering over a blurred background. **Closing** replaces it when you detach. These messages use the verified game renderer and leave input with Minecraft. If only some features are available, check Client Menu or the logs for their status. A failed startup displays **ERROR** even when the game or module could not load. Check `logs/latest.log` beside the launcher for the cause.
 
 If you launch again during **Closing**, the launcher waits up to ten seconds for safe shutdown and then starts the toolkit once. If shutdown is still pending, the launcher reports **ERROR** and leaves restoration running. Allow it to finish before trying again.
 

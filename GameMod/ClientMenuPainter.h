@@ -38,7 +38,7 @@ namespace clientmenu
             const float center = row.Y + h / 2;
             thumb = h * .44f;
             float limit = right;
-            const bool switchOnly = control == MenuNametagHud || control == MenuEaseOut || control == MenuShowCurrentFov;
+            const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov;
             if (!switchOnly)
             {
                 const bool key = control == ActivationKey || control == OpenKey || control == CloseKeys;
@@ -109,26 +109,28 @@ namespace clientmenu
             float rasterScale = 1.f)
         {
             using Gdiplus::RectF;
-            // Match the reference panel aspect ratio, including on ultrawide
-            // and portrait windows. Use more of the available space when small.
+            // Preserve the grid dimensions when a narrow client needs more
+            // header space. Both pages must share the same stationary panel.
             const float h = (std::min)({height * .86f, width * .92f / 1.82f,
                 (std::max)(320.f * rasterScale, (std::min)(height * .69f, width * .70f / 1.82f))});
             const float w = h * 1.82f;
-            panel = RectF((width - w) / 2, (height - h) / 2, w, h);
+            // The startup portrait occupies 80% of its capsule. Keep Home
+            // larger even at the 90% scale of the opening animation.
+            const float homeDiameter = (std::max)(h * .26f, StartupHeight(float(width), float(height)) * .90f);
+            const float extra = homeDiameter - h * .26f;
+            panel = RectF((width - w) / 2, (height - (h + extra)) / 2, w, h + extra);
             const bool home = nav.page == Page::Home;
             const float gap = h * (home ? .055f : .016f);
             const float inset = h * (home ? .048f : .04f);
-            // Both page layers share the same interpolated portrait bounds.
-            const float progress = 1.f - std::clamp(std::abs(pageOffset), 0.f, 1.f);
-            const float diameter = h * (.185f + .075f * (home ? progress : 1 - progress));
-            // Clear Home titles early now that Settings starts close to its destination.
-            const float shift = w * (home ? progress * progress * progress * progress - 1 : pageOffset * .25f);
-            opacity = progress;
+            const float diameter = home ? homeDiameter : h * .185f;
+            const float shift = w * pageOffset * kPageTravel;
+            opacity = 1.f - std::clamp(std::abs(pageOffset), 0.f, 1.f);
             const float left = panel.X + inset + shift;
             const float inner = w - inset * 2;
-            items.push_back({Avatar, RectF(panel.X + h * .04f, panel.Y + h * .04f, diameter, diameter), 0});
+            const float avatarX = home ? panel.X + (w - diameter) / 2 : panel.GetRight() - inset - diameter;
+            items.push_back({Avatar, RectF(avatarX + shift, panel.Y + h * .04f, diameter, diameter), 0});
             fontSize = h * .045f;
-            const float top = panel.Y + h * (home ? .338f : .252f);
+            const float top = panel.Y + (home ? h * .338f + extra : h * .252f);
             if (!home)
                 title = RectF(left + diameter + gap, panel.Y + inset, inner - 2 * (diameter + gap), h * .185f);
             const auto& controls = Controls(nav.page);
@@ -198,7 +200,7 @@ namespace clientmenu
             for (int i = 0; i < static_cast<int>(items.size()); ++i)
             {
                 const auto& item = items[i];
-                if (item.control != Avatar && opacity <= 0) continue;
+                if (opacity <= 0) return -1;
                 const bool tile = columns == 3 && item.control != Avatar;
                 // Do not lose the hover or a second click during contraction.
                 const auto rect = tile && motion ? item.Scaled((std::max)(0.f, motion->scale[item.control])) : item.rect;
@@ -348,13 +350,13 @@ namespace clientmenu
         }
 
         bool Draw(Gdiplus::Bitmap& target, const Layout& layout, const View& view,
-            const Layout* previous = nullptr, const View* outgoing = nullptr) const
+            Gdiplus::Bitmap* background = nullptr) const
         {
             using namespace Gdiplus;
             if (!ready_) return false;
             const auto& panel = layout.panel;
             const float radius = (std::min)(panel.Width, panel.Height) * .052f;
-            if (!PaintPanel(target, panel, radius)) return false;
+            if (!PaintPanel(background ? *background : target, panel, radius)) return false;
             Graphics graphics(&target);
             if (graphics.GetLastStatus() != Ok) return false;
             graphics.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -362,13 +364,8 @@ namespace clientmenu
             GraphicsPath clip;
             Rounded(clip, panel, radius);
             graphics.SetClip(&clip);
-            const auto& avatar = layout.Find(Avatar)->rect;
-            if (previous && outgoing && view.navigation.page != Page::Home)
-                DrawPage(graphics, *previous, *outgoing, radius);
             DrawPage(graphics, layout, view, radius);
-            if (previous && outgoing && view.navigation.page == Page::Home)
-                DrawPage(graphics, *previous, *outgoing, radius);
-            DrawAvatar(graphics, avatar);
+            DrawAvatar(graphics, layout.Find(Avatar)->rect);
             graphics.Flush(FlushIntentionSync);
             return graphics.GetLastStatus() == Ok;
         }
@@ -402,21 +399,24 @@ namespace clientmenu
             Rounded(inner, RectF(avatar.X, avatar.Y, d * 3.175f, d), d / 2);
             SolidBrush fill(Color(184, 0, 0, 0));
             graphics.FillPath(&fill, &inner);
-            const auto line = [&](const wchar_t* text, float top, Color color)
+            GraphicsPath brand, client;
+            brand.AddString(L"SkyDon", -1, family_.get(), FontStyleRegular, 120, PointF(0,0), nullptr);
+            client.AddString(L"Client", -1, family_.get(), FontStyleRegular, 120, PointF(0,0), nullptr);
+            RectF a, b;
+            if (brand.GetBounds(&a) != Ok || client.GetBounds(&b) != Ok ||
+                a.Width <= 0 || b.Width <= 0 || a.Height <= 0 || b.Height <= 0) return;
+            const float scale = (std::min)(d * .35f / (std::max)(a.Height, b.Height),
+                d * 1.68f / (std::max)(a.Width, b.Width));
+            const auto line = [&](GraphicsPath& label, RectF ink, float center, Color color)
             {
-                GraphicsPath label;
-                label.AddString(text, -1, family_.get(), FontStyleRegular, 120, PointF(0,0), nullptr);
-                RectF ink;
-                if (label.GetBounds(&ink) != Ok || ink.Width <= 0 || ink.Height <= 0) return;
-                const float scale = (std::min)(d * .35f / ink.Height, d * 1.68f / ink.Width);
                 Matrix position(scale, 0, 0, scale, avatar.GetRight() + d * .05f - ink.X * scale,
-                    avatar.Y + d * top - ink.Y * scale);
+                    avatar.Y + d * center - (ink.Y + ink.Height / 2) * scale);
                 label.Transform(&position);
                 SolidBrush brush(color);
                 graphics.FillPath(&brush, &label);
             };
-            line(L"SkyDon", .085f, Color(255, 0, 204, 255));
-            line(L"Client", .56f, Color(255, 255, 255, 255));
+            line(brand, a, .2675f, Color(255, 0, 204, 255));
+            line(client, b, .7325f, Color(255, 255, 255, 255));
         }
 
         void DrawPage(Gdiplus::Graphics& graphics, const Layout& layout, const View& view, float radius) const
@@ -578,7 +578,7 @@ namespace clientmenu
             using namespace Gdiplus;
             const bool suffix = control == MenuTransition || control == MenuZoomOutDuration ||
                 control == MenuSmoothingStrength || control == MenuNametagHud || control == MenuFpsSize ||
-                control == BlurStrength || control == MenuEaseOut || control == MenuShowCurrentFov;
+                control == BlurStrength || control == MenuEaseStrength || control == MenuShowCurrentFov;
             const std::wstring label = Label(control);
             const auto split = control == MenuNametagHud ? label.find(L" HUD") :
                 suffix || control == OpenKey || control == CloseKeys ? label.find(' ') : label.rfind(' ');
@@ -645,7 +645,7 @@ namespace clientmenu
                     if (distance <= -.5f)
                         return panelAlpha * 0x01010101; // Premultiplied white.
                     const float glow = closing ? .28f * Fade(distance, glowWidth) :
-                        .26f * Fade(distance, glowWidth * .4f) + .25f * Fade(distance, glowWidth);
+                        .20f * Fade(distance, glowWidth * .4f) + .195f * Fade(distance, glowWidth);
                     const float shadow = closing ? .68f * std::clamp(.5f - EdgeDistance(dx, shadowY, radius), 0.f, 1.f) : 0.f;
                     const float coverage = std::clamp(.5f - distance, 0.f, 1.f);
                     const auto white = static_cast<ARGB>(panelAlpha * coverage + .5f);

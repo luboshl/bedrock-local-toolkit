@@ -88,9 +88,13 @@ try
     var path = Path.Combine(directory.FullName, "bedrock-toolkit.ini");
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
+    Check(Find(defaults.ShortcutsFields, "ClientMenu").Value == "6" &&
+          Find(defaults.ZoomFields, "EaseOutStrength").Value == "5" &&
+          Find(defaults.FpsFields, "x_position").Value == "0" && Find(defaults.FpsFields, "y_position").Value == "0",
+          "fresh menu shortcut, easing and HUD positions");
     Check(Find(defaults.FpsFields, "font_size").Value == "32", "missing FPS font size defaults to 32 pixels");
-    Check(Find(defaults.ZoomFields, "ZoomInDurationMs").Value == "200" &&
-          Find(defaults.ZoomFields, "ZoomOutDurationMs").Value == "300" &&
+    Check(Find(defaults.ZoomFields, "ZoomInDurationMs").Value == "20" &&
+          Find(defaults.ZoomFields, "ZoomOutDurationMs").Value == "30" &&
           Find(defaults.ZoomFields, "ZoomInAnimationEnabled").Checked == true &&
           Find(defaults.ZoomFields, "ZoomOutAnimationEnabled").Checked == true &&
           Find(defaults.ZoomFields, "SensitivityOffsetAtFov100").Value == "30" &&
@@ -101,7 +105,22 @@ try
     Find(defaults.ZoomFields, "SensitivityOffsetAtFov1").Value = "50";
     Find(defaults.ZoomFields, "SensitivityOffsetAtFov30").Value = "-50";
     Find(defaults.ZoomFields, "ZoomInDurationMs").Value = "0";
-    Check(defaults.Validate(), "signed endpoints and zero duration are valid");
+    Check(!defaults.Validate(), "the duration editor requires at least one unit");
+    Find(defaults.ZoomFields, "ZoomInDurationMs").Value = "25";
+    Find(defaults.ZoomFields, "EaseOutStrength").Value = "10";
+    Find(defaults.FpsFields, "x_position").Value = "100";
+    Find(defaults.FpsFields, "y_position").Value = "37";
+    Check(defaults.Validate(), "signed endpoints and whole duration units are valid");
+    var savedDefaults = defaults.Save();
+    Check(File.ReadAllText(path).Contains("ZoomInDurationMs=250") &&
+          Find(savedDefaults.ZoomFields, "ZoomInDurationMs").Value == "25" &&
+          Find(savedDefaults.ZoomFields, "EaseOutStrength").Value == "10" &&
+          Find(savedDefaults.FpsFields, "x_position").Value == "100" &&
+          Find(savedDefaults.FpsFields, "y_position").Value == "37", "new values survive a round trip");
+    File.WriteAllText(path, "[Shortcuts]\nZoom=6\n");
+    Check(Find(ToolkitSettings.Load(path).ShortcutsFields, "ClientMenu").Value == "K",
+          "legacy implicit menu binding does not steal an existing 6");
+
     Find(defaults.ZoomFields, "SensitivityOffsetAtFov1").Value = "50.01";
     Check(!defaults.Validate(), "out-of-range sensitivity rejected");
 
@@ -144,12 +163,12 @@ try
     zoomKey.Value = "f07";
     Check(!settings.Validate() && zoomKey.Error.Length > 0 && nametagKey.Error.Length > 0,
         "aliases for the same virtual key produce feedback on both fields");
-    zoomKey.Value = "K";
+    zoomKey.Value = "6";
     var menu = Find(settings.ShortcutsFields, "ClientMenu");
-    Check(menu.Value == "K" && !settings.Validate() && menu.Error.Length > 0, "K conflicts with the default menu key");
+    Check(menu.Value == "6" && !settings.Validate() && menu.Error.Length > 0, "6 conflicts with the default menu key");
     menu.Value = "J";
-    Check(settings.Validate(), "K can be used after rebinding Client Menu");
-    menu.Value = "K";
+    Check(settings.Validate(), "6 can be used after rebinding Client Menu");
+    menu.Value = "6";
     zoomKey.Value = "C";
     Find(settings.FpsFields, "font_size").Value = "36";
     File.AppendAllText(path, "\nExternal=kept", iniEncoding);
@@ -172,7 +191,8 @@ try
     Find(settings.ZoomFields, "ShowCurrentFov").Value = "true";
     settings = settings.Save();
     Check(Find(settings.ZoomFields, "ShowCurrentFov").Checked == true &&
-          Find(settings.ZoomFields, "ZoomOutDurationMs").Value == "137" && File.ReadAllText(path).Contains("Fov=0.5"),
+          Find(settings.ZoomFields, "ZoomOutDurationMs").Value == "14" && File.ReadAllText(path).Contains("ZoomOutDurationMs=137") &&
+          File.ReadAllText(path).Contains("Fov=0.5"),
           "saving the HUD setting preserves exact milliseconds and unrelated legacy keys");
     foreach (var key in new[] { "SensitivityAtFov25", "SensitivityAtFov45" })
     {
@@ -190,8 +210,8 @@ try
     settings = ToolkitSettings.Load(path);
     Check(settings.Validate() && Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value == "-47" &&
         Find(settings.ZoomFields, "SensitivityOffsetAtFov1").Value == "-47.5" &&
-        Find(settings.ZoomFields, "ZoomInDurationMs").Value == "125" &&
-        Find(settings.ZoomFields, "ZoomOutDurationMs").Value == "500", "legacy settings preserve units within the new ranges");
+        Find(settings.ZoomFields, "ZoomInDurationMs").Value == "13" &&
+        Find(settings.ZoomFields, "ZoomOutDurationMs").Value == "50", "legacy settings preserve units within the new ranges");
     Find(settings.ZoomFields, "SensitivityOffsetAtFov30").Value = "18";
     Find(settings.ZoomFields, "ZoomInAnimationEnabled").Checked = false;
     Find(settings.ShortcutsFields, "ClientMenu").Value = "F12";

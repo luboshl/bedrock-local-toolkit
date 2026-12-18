@@ -12,6 +12,9 @@ $options = @('/nologo', '/std:c++17', '/EHsc', '/MT', '/O2', '/W4',
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticePixels\b' -Quiet) {
     $options += '/DVISUAL_NOTICES'
 }
+if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuFpsX\b' -Quiet) {
+    $options += '/DVISUAL_PAGE_LAYERS'
+}
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuShowCurrentFov\b' -Quiet) {
     $options += '/DVISUAL_FOV', '/DVISUAL_ZOOM_SETTINGS'
 }

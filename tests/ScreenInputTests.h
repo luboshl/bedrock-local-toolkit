@@ -118,7 +118,7 @@ namespace
             PresentFixtureBitmap();
             const auto session = g_menuSession;
             KBDLLHOOKSTRUCT held{};
-            held.vkCode = 'K';
+            held.vkCode = g_zoomConfig.menuKey;
             Check(CaptureMenuKey(held, true, false, true) && CaptureMenuKey(held, true, false, true) &&
                 g_menuKeysPending.size() == 1, "the menu captures a gameplay press and its repeat only once");
             QueueMenuMouse({MenuMouseEvent::Wheel, 250, 250, WHEEL_DELTA, presentedMenu.Read()});
@@ -126,7 +126,7 @@ namespace
             fixture.SetName(name);
             fixture.view[screens::kViewTransitionOffset] = 1;
             Check(!BeginForegroundFrame().bitmap && !MenuSuppressesNativeWheel() &&
-                !CaptureMenuKey(held, true, false, true) && !g_menuKeysCaptured['K'] &&
+                !CaptureMenuKey(held, true, false, true) && !g_menuKeysCaptured[held.vkCode] &&
                 !CaptureMenuKey(held, false, true, true), "transition passes input and skips drawing before suspension");
             Check(!available(100) && g_menuOpen && g_menuSuspended && !drawing &&
                 !presentedMenu.Read().geometry && g_menuKeysPending.empty() && !g_menuMouseCount,

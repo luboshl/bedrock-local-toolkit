@@ -60,6 +60,12 @@ namespace clientmenu
         return std::to_wstring(DurationUnits(ms));
     }
 
+    inline float StartupHeight(float width, float height)
+    {
+        // The capsule is 2.74 heights wide with a 0.16-height glow on each side.
+        return (std::min)(height * .135f, width * .92f / 3.06f);
+    }
+
     enum class Notice { None, Started, Closing };
 
     struct Notification

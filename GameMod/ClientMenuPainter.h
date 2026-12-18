@@ -109,16 +109,20 @@ namespace clientmenu
             float rasterScale = 1.f)
         {
             using Gdiplus::RectF;
-            // Match the reference panel aspect ratio, including on ultrawide
-            // and portrait windows. Use more of the available space when small.
+            // Preserve the grid dimensions when a narrow client needs more
+            // header space. Both pages must share the same stationary panel.
             const float h = (std::min)({height * .86f, width * .92f / 1.82f,
                 (std::max)(320.f * rasterScale, (std::min)(height * .69f, width * .70f / 1.82f))});
             const float w = h * 1.82f;
-            panel = RectF((width - w) / 2, (height - h) / 2, w, h);
+            // The startup portrait occupies 80% of its capsule. Keep Home
+            // larger even at the 90% scale of the opening animation.
+            const float homeDiameter = (std::max)(h * .26f, StartupHeight(float(width), float(height)) * .90f);
+            const float extra = homeDiameter - h * .26f;
+            panel = RectF((width - w) / 2, (height - (h + extra)) / 2, w, h + extra);
             const bool home = nav.page == Page::Home;
             const float gap = h * (home ? .055f : .016f);
             const float inset = h * (home ? .048f : .04f);
-            const float diameter = h * (home ? .26f : .185f);
+            const float diameter = home ? homeDiameter : h * .185f;
             const float shift = w * pageOffset * kPageTravel;
             opacity = 1.f - std::clamp(std::abs(pageOffset), 0.f, 1.f);
             const float left = panel.X + inset + shift;
@@ -126,7 +130,7 @@ namespace clientmenu
             const float avatarX = home ? panel.X + (w - diameter) / 2 : panel.GetRight() - inset - diameter;
             items.push_back({Avatar, RectF(avatarX + shift, panel.Y + h * .04f, diameter, diameter), 0});
             fontSize = h * .045f;
-            const float top = panel.Y + h * (home ? .338f : .252f);
+            const float top = panel.Y + (home ? h * .338f + extra : h * .252f);
             if (!home)
                 title = RectF(left + diameter + gap, panel.Y + inset, inner - 2 * (diameter + gap), h * .185f);
             const auto& controls = Controls(nav.page);

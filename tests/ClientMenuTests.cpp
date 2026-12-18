@@ -109,6 +109,39 @@ void TestLayout()
             (home.panel.GetBottom() - home.Find(MenuBright)->rect.GetBottom())) < .01f,
             "Home grid has equal left and bottom margins");
     }
+    for (const auto [width, height] : {std::pair{320, 480}, {480, 720}, {720, 1280}, {320, 1280},
+        {1080, 1080}, {1280, 720}, {2560, 1080}})
+    {
+        const float banner = StartupHeight(float(width), float(height));
+        const float oldHeight = (std::min)(height * .09f, width * .28f);
+        Check(banner >= oldHeight && 3.06f * banner <= width * .92f + .001f &&
+            (height > 2 * width || std::abs(banner - oldHeight * 1.5f) < .001f),
+            "startup grows by half when space allows and its glow fits narrow clients");
+        const Layout home(width, height, Navigation{});
+        const auto avatar = home.Find(Avatar)->rect;
+        const auto tile = home.Find(MenuZoom)->rect;
+        Check(avatar.Width * MenuScale(0) > .8f * banner &&
+            std::abs(avatar.X * 2 + avatar.Width - width) < .001f && avatar.GetBottom() < tile.Y &&
+            tile.Width / tile.Height > 1.8f && tile.Width / tile.Height < 2.1f &&
+            home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == 0,
+            "centered Home portrait stays larger than startup without compressing the grid");
+        for (auto page : {Page::General, Page::Zoom, Page::Nametag, Page::Fps})
+        {
+            Navigation settings;
+            settings.Show(page);
+            const Layout pageLayout(width, height, settings);
+            Check(pageLayout.panel.Equals(home.panel) && pageLayout.Find(Avatar)->rect.GetBottom() < pageLayout.viewport.Y &&
+                pageLayout.Find(Avatar)->rect.X > pageLayout.title.GetRight() && pageLayout.viewport.GetBottom() < pageLayout.panel.GetBottom(),
+                "all Settings pages share the expanded panel and preserve the header and viewport");
+            for (const auto& item : pageLayout.items)
+            {
+                if (item.control == Avatar) continue;
+                const RowParts parts(item.rect, item.control);
+                Check(parts.label.Width > 0 && (parts.track.IsEmptyArea() || parts.Travel() > 0),
+                    "narrow Settings rows retain labels and usable slider travel");
+            }
+        }
+    }
     for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps})
     {
         nav.Show(page);

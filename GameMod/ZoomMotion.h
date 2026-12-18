@@ -39,7 +39,12 @@ namespace zoom::motion
         return EaseCurve(t, 2.5 + .5 * strength);
     }
 
-    inline double WheelExponent(double strength) { return 1.75 + .25 * strength; }
+    inline double WheelExponent(double strength)
+    {
+        // Terminal acceleration decays as (1 - t)^(exponent - 2).
+        // Keep the weakest curve above two and preserve strength 5 and up.
+        return 3 + (strength - 5) * (strength < 5 ? .125 : .25);
+    }
 
     inline double ReleaseDuration(float original, float current, float preset, float minimum,
         double inMs, double outMs, bool afterWheel = false)

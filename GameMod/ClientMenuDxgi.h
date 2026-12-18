@@ -222,7 +222,7 @@ namespace clientmenu
         static D2D1_RECT_F NoticePanel(D2D1_RECT_F screen, float progress, Notice kind)
         {
             const bool started = kind == Notice::Started;
-            const float h = started ? (std::min)(screen.bottom * .135f, screen.right * .12f) :
+            const float h = started ? StartupHeight(screen.right, screen.bottom) :
                 NoticeHeight(screen.right, screen.bottom);
             const float w = h * (started ? 2.74f : 4.f);
             const float x = (screen.right - w) / 2;

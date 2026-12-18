@@ -3092,6 +3092,21 @@ namespace
                     SampleZoomCurve(state, 1).progress == 1 && SampleZoomCurve(state, 1).slope == 0,
                     "each strength progressively increases easing and retains the endpoints");
                 previous = progress;
+                if (mode == ZoomTransition::Wheel)
+                {
+                    const auto exponent = zoom::motion::WheelExponent(strength);
+                    Check(exponent > 2 && (strength != 5 || exponent == 3), "wheel curve has a smooth resting endpoint");
+                    for (const auto inherited : {0., 1.5, exponent + 1})
+                    {
+                        state.initialSlope = inherited;
+                        const auto slope = [&](double t) { return SampleZoomCurve(state, t).slope; };
+                        Check(slope(0) == inherited && slope(1) == 0 &&
+                            std::abs(slope(1 - 1e-8) / 1e-8) < .001,
+                            "wheel velocity and acceleration reach zero from rest and with inherited motion");
+                        for (int i = 0; i <= 100; ++i)
+                            Check(slope(i / 100.) >= -1e-12, "the wheel never reverses during easing");
+                    }
+                }
             }
             g_zoomConfig.easeOut = false;
             FovZoomState linear;

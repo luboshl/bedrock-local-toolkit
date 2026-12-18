@@ -112,6 +112,17 @@ namespace
         Check(screens::AllowsShortcuts(),
             "live gameplay topology: HUD/crosshair and shared cubemap/debug/toast with zero transition flags");
 
+        Check(!MenuSuppressesNativeWheel(), "a closed menu leaves the gameplay wheel alone");
+        g_menuOpen.store(true);
+        Check(!menupresent::drawing && MenuSuppressesNativeWheel() && !MenuCapturesInput(),
+            "suspension blocks delayed gameplay wheel consumption without capturing background input");
+        menu.SetName("pause_screen");
+        fixture.SetStack(fixture.global, shared.data(), 4, 4);
+        Check(!MenuSuppressesNativeWheel(), "a suspended menu cannot suppress wheel input over a game screen");
+        fixture.SetStack(fixture.global, shared.data(), 3, 4);
+        g_menuOpen.store(false);
+        Check(!MenuSuppressesNativeWheel(), "closing after focus loss releases the hotbar");
+
         g_zoomConfig = {};
         for (const int key : {g_zoomConfig.zoomKey, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10})
         {

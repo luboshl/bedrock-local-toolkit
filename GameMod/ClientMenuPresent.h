@@ -80,6 +80,8 @@ namespace clientmenu
         SwitchMotion switches;
         double sampledAt;
         bool moving, selected, keyboard;
+        float scrollVelocity;
+        uint64_t scrollRevision;
     };
 
     // Built by the worker once per bitmap. A queued press retains the hit
@@ -219,10 +221,10 @@ namespace clientmenu
         class PresentedMenu
         {
         public:
-            uint64_t Reset(float* lastOpacity = nullptr)
+            uint64_t Reset(MenuFrame* lastShown = nullptr)
             {
                 std::lock_guard lock(mutex_);
-                if (lastOpacity && shown_.bitmap) *lastOpacity = shown_.opacity;
+                if (lastShown) *lastShown = shown_;
                 visible_ = {};
                 shown_ = {};
                 firstShown_.reset();

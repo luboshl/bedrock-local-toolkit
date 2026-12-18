@@ -405,7 +405,7 @@ namespace
             RECT client{};
             if (!ScreenToClient(game, &point) || !GetClientRect(game, &client) || !PtInRect(&client, point))
                 return false;
-            if (!ClipCursor(nullptr)) return false;
+            if (!screens::AllowsShortcuts() || !ClipCursor(nullptr)) return false;
             if (!GetClipCursor(&released))
             {
                 if (GetForegroundWindow() == game) ClipCursor(&clip);
@@ -448,7 +448,7 @@ namespace
             std::lock_guard lock(mutex_);
             const DWORD thread = GetCurrentThreadId();
             if (!wanted_ || GetForegroundWindow() != wanted_ ||
-                GetWindowThreadProcessId(wanted_, nullptr) != thread)
+                GetWindowThreadProcessId(wanted_, nullptr) != thread || !screens::AllowsShortcuts())
             {
                 if (owner_ == thread)
                 {
@@ -2347,7 +2347,7 @@ namespace
     void __fastcall MenuCrosshairRender(void* renderer, void* context, void* client, void* control)
     {
         InterlockedIncrement(&g_nativeMouseCallbacks);
-        if (!g_menuOpen.load() || !menupresent::drawing.load() || GetForegroundWindow() != menupresent::window.load())
+        if (!menupresent::drawing.load() || !MenuCapturesInput())
             g_originalCrosshairRender(renderer, context, client, control);
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
@@ -3348,12 +3348,21 @@ namespace
         return consume ? MenuKeyEvent::Consume : MenuKeyEvent::Pass;
     }
 
-    bool CaptureMenuKey(const KBDLLHOOKSTRUCT& key, bool down, bool up)
+    bool CaptureMenuKey(const KBDLLHOOKSTRUCT& key, bool down, bool up,
+        bool focused = MenuFocused(g_trackedGameWindow))
     {
         const DWORD vk = key.vkCode;
         if (vk >= g_menuKeysDown.size() || (!down && !up)) return false;
         const auto event = ObserveMenuKey(vk, down);
-        if (event != MenuKeyEvent::FreshPress) return event == MenuKeyEvent::Consume;
+        if (event == MenuKeyEvent::Pass) return false;
+        if (event == MenuKeyEvent::Consume)
+        {
+            // A repeat or release can reach the hook before the worker
+            // observes the screen change and retires the captured keys.
+            if (focused && screens::AllowsShortcuts()) return true;
+            g_menuKeysCaptured[vk] = false;
+            return false;
+        }
         // Leave Windows focus switching and system shortcuts available.
         if ((key.flags & LLKHF_ALTDOWN) || vk == VK_LMENU || vk == VK_RMENU ||
             vk == VK_LWIN || vk == VK_RWIN || (vk == VK_TAB &&
@@ -3361,8 +3370,7 @@ namespace
         const bool open = g_menuOpen.load();
         if (open && !menupresent::drawing.load()) return false;
         if (!open && (!IsMenuShortcut(vk) || !MenuHostReady())) return false;
-        const HWND game = g_trackedGameWindow;
-        if (!MenuFocused(game) || !screens::AllowsShortcuts()) return false;
+        if (!focused || !screens::AllowsShortcuts()) return false;
         if (g_menuKeysPending.size() >= 64) return false;
         g_menuKeysPending.push_back(static_cast<int>(vk));
         WakeZoomWorker();
@@ -4188,9 +4196,9 @@ namespace
 
     void SuspendMenu()
     {
-        g_menuResumeDeadline = 0;
         g_menuFrameBeforeSuspend = menupresent::lastFrame.load();
         if (g_menuSuspended) return;
+        g_menuResumeDeadline = 0;
         g_menuSuspended = true;
         menupresent::drawing.store(false);
         menupresent::MenuFrame shown;
@@ -4215,7 +4223,7 @@ namespace
         // Keep the original in-game clip until this menu is dismissed. Focus
         // loss can release the OS clip before Minecraft has reestablished it.
         DropPendingMenuInput();
-        // Forward repeats and releases to the newly focused application.
+        // Forward repeats and releases to Minecraft or the newly focused app.
         // Preserve the down flags so a held key cannot become a fresh press.
         g_menuKeysCaptured.fill(false);
         BeginMenuOpening(ZoomTimeMs(), opacity);
@@ -4284,17 +4292,22 @@ namespace
 
     void CloseMenu() { DismissMenu(false); }
 
-    bool MenuHostAvailable(bool focused, bool gameplay, bool ready, ULONGLONG now)
+    bool MenuHostAvailable(bool focused, screens::State screen, bool ready, ULONGLONG now)
     {
-        if (!focused && g_menuOpen.load())
+        const bool gameplay = screen == screens::State::Gameplay;
+        if (g_menuOpen.load() && (!focused || !gameplay))
         {
             SuspendMenu();
-            return false;
+            if (!focused || screen == screens::State::MinecraftScreen)
+            {
+                g_menuResumeDeadline = 0;
+                return false;
+            }
         }
         if (g_menuSuspended)
         {
-            // Count only continuous foreground time. The old frame can
-            // still satisfy MenuHostReady after a short application switch.
+            // Bridge short transitions without granting indefinite suspension
+            // to unreadable stacks or a missing renderer on return.
             if (!g_menuResumeDeadline) g_menuResumeDeadline = now + 1500;
             if (now < g_menuResumeDeadline)
                 return gameplay && ready && menupresent::lastFrame.load() > g_menuFrameBeforeSuspend;
@@ -5129,7 +5142,8 @@ namespace
                 }
                 detachWasDown = detachDown;
             }
-            const bool gameplay = foreground && screens::AllowsShortcuts();
+            const auto screen = foreground ? screens::ReadState() : screens::State::Uncertain;
+            const bool gameplay = screen == screens::State::Gameplay;
             const int menuKey = g_zoomConfig.menuKey;
             const bool menuHeld = (GetAsyncKeyState(menuKey) & 0x8000) != 0;
             if (g_menuHookMonitor.Poll(menuKey, menuHeld, loopTime) && foreground) keyboardRepairPending = true;
@@ -5149,7 +5163,7 @@ namespace
             else
             {
                 const bool ready = MenuHostReady();
-                if (MenuHostAvailable(foreground && MenuFocused(gameWindow), gameplay, ready, loopTime))
+                if (MenuHostAvailable(foreground && MenuFocused(gameWindow), screen, ready, loopTime))
                 {
                     if (g_menuSuspended) StartMenuDrawing(gameWindow);
                     else DrainMenuKeys(fpsFrameSourceReady);
@@ -5162,11 +5176,12 @@ namespace
                 if (!g_menuCursorClip.Release(gameWindow) || !PublishClientMenu(gameWindow) ||
                     (loopTime > (std::max)(menuOpenedAt, drawn) + 1500))
                 {
-                    // Focus can change after the worker's first sample,
-                    // including during window measurement or rasterization.
-                    if (!MenuFocused(gameWindow))
+                    // Focus or the screen can change during rasterization.
+                    const bool focused = MenuFocused(gameWindow);
+                    const auto current = focused ? screens::ReadState() : screens::State::Uncertain;
+                    if (!focused || current != screens::State::Gameplay)
                     {
-                        SuspendMenu();
+                        MenuHostAvailable(focused, current, false, loopTime);
                         menuOpenedAt = 0;
                     }
                     else

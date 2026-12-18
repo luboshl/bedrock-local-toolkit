@@ -3,6 +3,7 @@
 #include "ClientMenuDxgi.h"
 #include "ClientMenuPainter.h"
 #include "ClientMenuProfile.h"
+#include "ScreenInput.h"
 #include "vendor/minhook/include/MinHook.h"
 #include <array>
 #include <intrin.h>
@@ -311,6 +312,15 @@ namespace clientmenu
         };
         inline PresentedMenu presentedMenu;
 
+        inline MenuFrame BeginForegroundFrame()
+        {
+            auto menuFrame = presentedMenu.Begin();
+            // A screen can replace gameplay between worker ticks, including
+            // during the closing fade. Notices keep their own presentation.
+            if (menuFrame.bitmap && !screens::AllowsShortcuts()) menuFrame.bitmap.reset();
+            return menuFrame;
+        }
+
         struct Callback
         {
             Callback() { InterlockedIncrement(&callbacks); }
@@ -359,7 +369,7 @@ namespace clientmenu
                             {
                                 std::lock_guard lock(graphicsMutex);
                                 notice = std::atomic_load(&noticePixels);
-                                menuFrame = presentedMenu.Begin();
+                                menuFrame = BeginForegroundFrame();
                                 if (menuFrame.bitmap || notice)
                                     drawn = painter.Draw(chain3.Get(), candidate.Get(), menuFrame.bitmap, notice,
                                         &progress, menuFrame.opacity);

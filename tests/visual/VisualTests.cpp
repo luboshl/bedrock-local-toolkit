@@ -251,7 +251,7 @@ namespace
 
         auto view = page == Page::Home ? home : SampleView(page, blur);
         float scroll = 0;
-        if (scene == L"scroll" || scene == L"zoom-bottom" || scene == L"zoom-switches")
+        if (scene == L"scroll" || scene == L"zoom-bottom" || scene == L"zoom-switches" || scene == L"suspend")
         {
             const Layout zoom(width, height, view.navigation);
             scroll = zoom.ScrollWheel(-10 * WHEEL_DELTA, zoom.viewport.X + 1, zoom.viewport.Y + 1, 0);
@@ -259,6 +259,12 @@ namespace
             if (scene == L"scroll") scroll *= t;
         }
 #ifdef VISUAL_ZOOM_SETTINGS
+        if (scene == L"suspend")
+        {
+            const Layout zoom(width, height, view.navigation, scroll);
+            view.navigation.index = hit(zoom, MenuSensitivity30);
+            view.values[MenuSensitivity30] = L"-1._";
+        }
         if (scene == L"zoom-switches")
         {
             SwitchMotion motion;
@@ -299,6 +305,12 @@ namespace
         menu->bgra = size.Empty();
 #ifdef VISUAL_NOTICES
         menuOpacity.store(1);
+        if (scene == L"suspend" && t >= .25f && t <= .75f)
+        {
+            // A suspended frame has neither menu pixels nor background blur.
+            menuOpacity.store(0);
+            return surface.Render({});
+        }
         if (scene == L"started" || scene == L"closing" || scene == L"notice-menu")
         {
             auto notice = std::make_shared<NoticePixels>();
@@ -413,7 +425,7 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_FOV
         for (auto scene : {L"hud-open", L"hud-close", L"fov-only", L"hud-large", L"zoom-in", L"zoom-out", L"zoom-partial"}) scenes.emplace_back(scene);
 #ifdef VISUAL_ZOOM_SETTINGS
-        for (auto scene : {L"zoom-deep", L"zoom-linear", L"hud-dpi", L"zoom-switches"}) scenes.emplace_back(scene);
+        for (auto scene : {L"zoom-deep", L"zoom-linear", L"hud-dpi", L"zoom-switches", L"suspend"}) scenes.emplace_back(scene);
 #endif
         const bool privateFont = AddFontResourceExW(argv[11], FR_PRIVATE, nullptr) != 0;
 #endif
@@ -429,7 +441,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"suspend" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)

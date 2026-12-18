@@ -22,6 +22,7 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | `Scroll` | Zoom viewport clipping at evenly spaced positions. The fixture skips production scroll easing. |
 | `Drag` | First FOV slider rendering and track hit testing. The fixture supplies display values directly and skips value application and release handling. |
 | `Open`, `Close`, `Slide`, `Return`, `Switch` | Menu visibility, Home to Zoom and back, and the Nametag HUD switch |
+| `Suspend` | Use `-Frames 5` to see a scrolled Zoom page with an unfinished sensitivity edit, three background-only frames, then the same page and edit. The fixture supplies the visibility states. Native tests exercise screen detection and session recovery. |
 | `Hud-Open`, `Hud-Close`, `Fov-Only`, `Hud-Large` | Inverse menu fade, FOV without FPS, and maximum font size at 144 DPI. `Hud-Dpi` renders both counters at 31 DIP and 144 DPI. Check for equal padding and a transparent gap. Uses the production counter raster and opacity with sample numbers, without a desktop popup. |
 | `Zoom-In`, `Zoom-Out`, `Zoom-Partial`, `Zoom-Deep`, `Zoom-Linear` | Synthetic grid projection over 300 ms. Use 13 frames for 25 ms steps. The first two go between 70° and 25° in 200 ms. Partial releases after a 40 ms hold. Deep returns from 5° in 300 ms. Linear disables Ease out on activation. These scenes exercise timing and cannot determine the game’s camera limits. |
 | `Zoom-Switches` | Ease out switching off and Show current FOV switching on at the bottom of Zoom Settings. |
@@ -41,7 +42,7 @@ Capture a known-good reference, make the change, then render the same scenes wit
 .\visual-test.ps1 -Scene Hover -Frames 9 -Baseline artifacts/visual/before -Output artifacts/visual/after -Tolerance 0
 ```
 
-Each output directory must be new. Only requested frames are compared, by filename. Missing or differently sized references fail. A pixel differs if any RGB channel changes by more than `-Tolerance` (default 2, range 0–255). Zero requests exact RGB equality. Alpha is ignored. The script reports pixel counts, writes red-on-black `*-diff.png` masks for changed frames and fails after creating the gallery. Inspect intentional changes before accepting a new reference.
+Each output directory must be new. Only requested frames are compared, by filename. Missing or differently sized references fail. If an older baseline lacks a new scene such as `Suspend`, use `-Scene` to compare existing scenes individually and capture a separate baseline for the new scene. A pixel differs if any RGB channel changes by more than `-Tolerance` (default 2, range 0–255). Zero requests exact RGB equality. Alpha is ignored. The script reports pixel counts, writes red-on-black `*-diff.png` masks for changed frames and fails after creating the gallery. Inspect intentional changes before accepting a new reference.
 
 ## Checks that create windows
 

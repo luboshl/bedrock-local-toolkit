@@ -23,7 +23,7 @@ void TestMotion()
         "interrupted opening closes from its current opacity");
     Motion slide{1, 0, 100, 150};
     Check(PageOffset(slide, 100) == 1 && PageOffset(slide, 175) == .125f && PageOffset(slide, 250) == 0 &&
-        PageOffset({-1, 0, 100, 150}, 175) == -.875f,
+        PageOffset({-1, 0, 100, 150}, 175) == -.125f,
         "Settings ease out over 150 ms and return in reverse");
     for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov})
     {
@@ -96,7 +96,8 @@ void TestLayout()
         Navigation general;
         general.Show(Page::General);
         const Layout settings(dimensions.first, dimensions.second, general);
-        Check(!home.Find(Settings) && avatar.Width > 1.3f * settings.Find(Avatar)->rect.Width &&
+        Check(std::abs(avatar.X * 2 + avatar.Width - dimensions.first) < .01f &&
+            !home.Find(Settings) && avatar.Width > 1.3f * settings.Find(Avatar)->rect.Width &&
             home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == 0 &&
             home.Hit(home.items[3].rect.X + 2, home.items[4].rect.Y + 2) == -1,
             "one shared avatar provides navigation without a separate gear or sixth tile");
@@ -128,10 +129,10 @@ void TestLayout()
             {
                 const auto& avatar = start.items.front().rect;
                 Check(std::abs(avatar.Y - start.panel.Y - left) < .01f &&
-                    std::abs(avatar.X - start.panel.X - left) < .01f &&
-                    avatar.GetRight() < start.title.X && avatar.Width < start.panel.Height * .2f &&
+                    std::abs(start.panel.GetRight() - avatar.GetRight() - left) < .01f &&
+                    avatar.X > start.title.GetRight() && avatar.Width < start.panel.Height * .2f &&
                     std::abs(start.title.X * 2 + start.title.Width - dimensions.first) < .01f,
-                    "small top-left portrait and centered title");
+                    "small top-right portrait and centered title");
             }
         }
         for (const auto& item : compact.items)
@@ -147,6 +148,9 @@ void TestLayout()
             const int index = compact.Hit(hit.X + hit.Width / 2, header ? rect.Y + rect.Height / 2 : y);
             if (numeric)
             {
+                Check(std::abs(parts.ThumbCenter(0) - parts.thumb / 2 - parts.track.X) < .001f &&
+                    std::abs(parts.ThumbCenter(1) + parts.thumb / 2 - parts.track.GetRight()) < .001f,
+                    "both ends of a slider contain the full thumb");
                 Check(compact.Hit(parts.label.X + 1, y) < 0 && compact.Hit(parts.value.X - 1, y) < 0 &&
                     compact.Hit(parts.value.X, parts.value.Y) < 0, "row, label and rounded corners reject editing");
             }
@@ -187,8 +191,8 @@ void TestLayout()
         "scroll reveals the last setting when rows overflow");
     const Layout entry(320, 200, nav, 0, 1);
     Check(entry.opacity == 0 && first.opacity == 1 &&
-        std::abs(entry.viewport.X - first.viewport.X - first.panel.Width * .25f) < .001f,
-        "Settings travel the last quarter from the right and fade in from zero");
+        std::abs(entry.viewport.X - first.viewport.X - first.panel.Width * .20f) < .001f,
+        "Settings travel the last fifth from the right and fade in from zero");
     const Layout middle(320, 200, nav, first.maxScroll / 2.f);
     Check(std::abs(first.scrollThumb.Y - first.viewport.Y) < .01f &&
         std::abs(last.scrollThumb.GetBottom() - last.viewport.GetBottom()) < .01f &&
@@ -225,7 +229,7 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
         Check(!pixel.GetR() && !pixel.GetG() && !pixel.GetB(), "the exterior effects are black");
         return int(pixel.GetA());
     };
-    Check(std::abs(alpha(bottom) - alpha(top)) <= 1 && alpha(bottom) > 110 && alpha(bottom) < 140,
+    Check(std::abs(alpha(bottom) - alpha(top)) <= 1 && alpha(bottom) > 90 && alpha(bottom) < 105,
         "an equally bright glow on both sides replaces the downward shadow");
     const float radius = panel.Height * .052f;
     for (const float side : {panel.X + radius, panel.GetRight() - radius})
@@ -348,21 +352,27 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
     {
         View home, settings;
         settings.navigation.Show(Page::Zoom);
-        Layout left(1280, 720, home.navigation, 0, -.35f), right(1280, 720, settings.navigation, 0, .65f);
-        Gdiplus::Bitmap transition(1280, 720, PixelFormat32bppPARGB);
-        Check(painter.Draw(transition, right, settings, &left, &home), "draw both pages during a slide");
-        const auto& panel = right.panel;
-        const auto& tile = left.Find(MenuDay)->rect;
-        const auto& row = right.Find(ActivationKey)->rect;
-        Gdiplus::Color oldPage, newPage, outside, oppositeGlow;
-        transition.GetPixel(int(tile.GetRight() - 12), int(tile.Y + tile.Height / 2), &oldPage);
-        transition.GetPixel(int(row.X + 5), int(row.Y + row.Height / 2), &newPage);
-        transition.GetPixel(int(panel.GetRight() + 40), int(row.Y + row.Height / 2), &outside);
-        transition.GetPixel(int(panel.X) - 41, int(row.Y + row.Height / 2), &oppositeGlow);
-        Check(oldPage.GetA() > 130 && oldPage.GetA() < 150 && newPage.GetA() > 80 &&
-            newPage.GetA() < 150 && outside.GetValue() == oppositeGlow.GetValue() &&
-            right.Hit(row.X + 5, row.Y + 5) == 1 && right.Hit(panel.GetRight() + 40, row.Y + 5) == -1,
-            "both page contents move inside the fixed panel and hidden portions cannot receive input");
+        Layout page(1280, 720, settings.navigation);
+        Gdiplus::Bitmap foreground(1280, 720, PixelFormat32bppPARGB);
+        Gdiplus::Bitmap background(1280, 720, PixelFormat32bppPARGB);
+        Check(painter.Draw(foreground, page, settings, &background), "draw separate panel and content");
+        const auto& row = page.Find(ActivationKey)->rect;
+        Gdiplus::Color base, content;
+        background.GetPixel(int(row.X + 8), int(row.Y + row.Height / 2), &base);
+        foreground.GetPixel(int(row.X + 8), int(row.Y + row.Height / 2), &content);
+        Check(base.GetA() == 32 && content.GetA() >= 184, "only the incoming content moves over the panel");
+        for (int frame = 0; frame <= 9; ++frame)
+        {
+            const double ms = frame * 1000. / 60;
+            const float offset = PageOffset({1, 0, 0, 150}, ms);
+            Layout incoming(1280, 720, settings.navigation, 0, offset);
+            Layout returning(1280, 720, home.navigation, 0, -offset);
+            Check(offset == -PageOffset({-1, 0, 0, 150}, ms) &&
+                incoming.opacity == returning.opacity &&
+                incoming.Find(Avatar)->rect.Width == page.Find(Avatar)->rect.Width &&
+                std::abs(incoming.Find(Avatar)->rect.X - page.Find(Avatar)->rect.X -
+                    offset * page.panel.Width * .2f) < .001f, "60 Hz motion mirrors position and opacity without resizing");
+        }
     }
     for (const auto kind : {Notice::Started, Notice::Closing})
     {

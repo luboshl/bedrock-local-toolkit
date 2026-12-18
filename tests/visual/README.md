@@ -21,9 +21,10 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | `Hover`, `Press` | Zoom tile scale on the Home page |
 | `Scroll` | Zoom viewport clipping at evenly spaced positions. The fixture skips production scroll easing. |
 | `Drag` | First FOV slider rendering and track hit testing. The fixture supplies display values directly and skips value application and release handling. |
-| `Open`, `Close`, `Slide`, `Return`, `Switch` | Menu visibility, Home to Zoom and back, and the Nametag HUD switch |
+| `Open`, `Close`, `Slide`, `Return`, `Switch` | Menu visibility, Home to Zoom and back, and the Nametag HUD switch. With `-Frames 10`, Slide and Return sample the mirrored 150 ms entrances every 1/60 s. |
 | `Suspend` | Use `-Frames 5` to see a scrolled Zoom page with an unfinished sensitivity edit, three background-only frames, then the same page and edit. The fixture supplies the visibility states. Native tests exercise screen detection and session recovery. |
-| `Hud-Open`, `Hud-Close`, `Fov-Only`, `Hud-Large` | Inverse menu fade, FOV without FPS, and maximum font size at 144 DPI. `Hud-Dpi` renders both counters at 31 DIP and 144 DPI. Check for equal padding and a transparent gap. Uses the production counter raster and opacity with sample numbers, without a desktop popup. |
+| `Hud-Open`, `Hud-Close`, `Fov-Only`, `Hud-Large` | Inverse menu fade, FOV without FPS, and maximum font size at 144 DPI. `Hud-Dpi` renders both counters at 31 DIP and 144 DPI. Check the mirrored anchors and square, pixel-aligned panels. Uses the production counter raster and opacity with sample numbers, without a desktop popup. |
+| `Fps-Position` | Preview the position sliders and move the FPS panel from bottom left to top right over the FPS settings page. |
 | `Zoom-In`, `Zoom-Out`, `Zoom-Partial`, `Zoom-Deep`, `Zoom-Linear` | Synthetic grid projection over 300 ms. Use 13 frames for 25 ms steps. The first two go between 70° and 25° in 200 ms. Partial releases after a 40 ms hold. Deep returns from 5° in 300 ms. Linear disables Ease out on activation. These scenes exercise timing and cannot determine the game’s camera limits. |
 | `Zoom-Switches` | Ease out switching off and Show current FOV switching on at the bottom of Zoom Settings. |
 | `Started`, `Closing`, `Notice-Menu` | Fully visible notifications. Notice-Menu checks the banner against the same frame with a transparent, zero-blur menu layer. |

@@ -6,6 +6,7 @@
 #include "ScreenInput.h"
 #include "vendor/minhook/include/MinHook.h"
 #include <array>
+#include <chrono>
 #include <intrin.h>
 #include <mutex>
 #include <optional>
@@ -116,6 +117,13 @@ namespace clientmenu
         std::shared_ptr<const MenuGeometry> geometry;
         float opacity = 0;
         std::shared_ptr<const MenuState> state;
+        std::optional<float> presentedOffset;
+
+        float Offset() const { return presentedOffset.value_or(geometry ? geometry->offset : 0); }
+        float PageX(float x) const
+        {
+            return x - presentedOffset.value_or(0) * kPageTravel * geometry->layout.panel.Width;
+        }
 
         bool MatchesClient(int width, int height) const
         {
@@ -129,8 +137,11 @@ namespace clientmenu
 
         int Hit(int x, int y, int width, int height) const
         {
-            return Fits(width, height) ? geometry->layout.Hit(ToMenuCoordinate(x, width, opacity),
-                ToMenuCoordinate(y, height, opacity), &geometry->home) : -1;
+            if (!Fits(width, height) || std::abs(Offset()) >= 1.f) return -1;
+            const float px = ToMenuCoordinate(x, width, opacity);
+            const float py = ToMenuCoordinate(y, height, opacity);
+            if (!geometry->layout.panel.Contains(px, py)) return -1;
+            return geometry->layout.Hit(PageX(px), py, &geometry->home);
         }
     };
 
@@ -217,6 +228,7 @@ namespace clientmenu
             std::shared_ptr<const MenuPixels> bitmap;
             float opacity = 0;
             uint64_t serial = 0;
+            std::optional<float> offset;
         };
 
         class PresentedMenu
@@ -238,10 +250,20 @@ namespace clientmenu
                 return firstShown_;
             }
 
-            MenuFrame Begin()
+            MenuFrame Begin(double now = ClockMs())
             {
                 std::lock_guard lock(mutex_);
-                return {drawing.load() ? std::atomic_load(&pixels) : nullptr, menuOpacity.load(), ++menuSerial};
+                MenuFrame sample{drawing.load() ? std::atomic_load(&pixels) : nullptr, menuOpacity.load(), ++menuSerial};
+                if (sample.bitmap && !sample.bitmap->background.empty())
+                {
+                    const auto& slide = sample.bitmap->slide;
+                    // Closing retains both the last uploaded texture and the
+                    // transform of its last successful foreground presentation.
+                    if (sample.bitmap->geometry->session != session_) sample.offset = shown_.offset;
+                    else if (slide.start != slideId_) sample.offset = slide.from;
+                    else sample.offset = PageOffset(slide, slide.start + (now - slideStarted_));
+                }
+                return sample;
             }
 
             MenuFrame Freeze(uint64_t& session)
@@ -279,7 +301,7 @@ namespace clientmenu
 
             // Callbacks can finish out of order. Neither a late completion
             // nor a presentation from a closed menu may replace newer input.
-            bool Complete(const MenuFrame& rendered, HRESULT draw, HRESULT present, bool foreground)
+            bool Complete(const MenuFrame& rendered, HRESULT draw, HRESULT present, bool foreground, double now = ClockMs())
             {
                 if (!foreground || present != S_OK || !rendered.bitmap || !rendered.bitmap->geometry) return false;
                 std::lock_guard lock(mutex_);
@@ -295,16 +317,27 @@ namespace clientmenu
                     if (current && shown_.bitmap)
                     {
                         if (!firstShown_) QueryPerformanceCounter(&firstShown_.emplace());
-                        input = {rendered.bitmap->geometry, rendered.opacity, rendered.bitmap->state};
+                        if (rendered.offset && slideId_ != rendered.bitmap->slide.start)
+                        {
+                            slideId_ = rendered.bitmap->slide.start;
+                            slideStarted_ = now;
+                        }
+                        input = {rendered.bitmap->geometry, rendered.opacity, rendered.bitmap->state, rendered.offset};
                     }
                 }
-                if (visible_.geometry == input.geometry && visible_.opacity == input.opacity) return false;
+                if (visible_.geometry == input.geometry && visible_.opacity == input.opacity &&
+                    visible_.presentedOffset == input.presentedOffset) return false;
                 visible_ = std::move(input);
                 return true;
             }
 
         private:
             std::mutex mutex_;
+            static double ClockMs()
+            {
+                return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            }
+            double slideId_ = -1, slideStarted_ = 0;
             MenuInput visible_;
             MenuFrame shown_;
             std::optional<LARGE_INTEGER> firstShown_;
@@ -409,7 +442,7 @@ namespace clientmenu
                                 menuFrame = BeginForegroundFrame();
                                 if (menuFrame.bitmap || notice)
                                     drawn = painter.Draw(chain3.Get(), candidate.Get(), menuFrame.bitmap, notice,
-                                        &progress, menuFrame.opacity);
+                                        &progress, menuFrame.opacity, menuFrame.offset.value_or(0));
                                 if (menuFrame.bitmap) drawResult.store(drawn);
                             }
                         }

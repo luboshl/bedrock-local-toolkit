@@ -41,21 +41,23 @@ namespace clientmenu
         return center + (point - center) / MenuScale(opacity);
     }
 
+    constexpr float kPageTravel = .2f;
+
     inline float PageOffset(const Motion& slide, double now)
     {
-        // Negative offsets bring Home back. Run the same cubic backwards
-        // from the most recently displayed position, including on reversal.
-        if (slide.from >= 0 || !slide.duration) return slide.At(now, true);
-        const float t = std::clamp(float((now - slide.start) / slide.duration), 0.f, 1.f);
-        return slide.from * (1 - t * t * t);
+        return slide.At(now, true);
+    }
+
+    inline unsigned DurationUnits(unsigned ms)
+    {
+        // Old INIs can specify individual milliseconds. Keep that timing until
+        // edited and display the nearest selectable ten-millisecond unit.
+        return std::clamp((ms + 5) / 10, 1u, 50u);
     }
 
     inline std::wstring DurationLabel(unsigned ms)
     {
-        // One decimal for slider steps. Keep exact milliseconds for old INIs.
-        auto label = std::to_wstring(ms / 100) + L"." + std::to_wstring(ms / 10 % 10);
-        if (ms % 10) label += wchar_t(L'0' + ms % 10);
-        return label;
+        return std::to_wstring(DurationUnits(ms));
     }
 
     enum class Notice { None, Started, Closing };
@@ -103,7 +105,7 @@ namespace clientmenu
     enum Control {
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
-        MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize,
+        MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize, MenuFpsX, MenuFpsY,
         OpenKey, CloseKeys, BlurStrength
     };
 
@@ -112,9 +114,9 @@ namespace clientmenu
         static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov,
             MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
-            MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuShowCurrentFov};
+            MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov};
         static const std::vector<Control> nametag{Avatar, MenuNametagHud};
-        static const std::vector<Control> fps{Avatar, MenuFpsSize};
+        static const std::vector<Control> fps{Avatar, MenuFpsSize, MenuFpsX, MenuFpsY};
         static const std::vector<Control> general{Avatar, OpenKey, CloseKeys, BlurStrength};
         switch (page)
         {
@@ -134,6 +136,7 @@ namespace clientmenu
         case MenuTransition: return MenuInEnabled;
         case MenuZoomOutDuration: return MenuOutEnabled;
         case MenuSmoothingStrength: return MenuSmoothing;
+        case MenuEaseStrength: return MenuEaseOut;
         default: return control;
         }
     }
@@ -218,8 +221,8 @@ namespace clientmenu
             L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV",
             L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
-            L"100 FOV Sensitivity", L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Show current FOV",
-            L"Show when HUD hidden", L"Font size", L"Open Client menu key", L"Close Client menu keys", L"Background blur"
+            L"100 FOV Sensitivity", L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
+            L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Background blur"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

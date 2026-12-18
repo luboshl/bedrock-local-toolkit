@@ -117,12 +117,20 @@ public:
     std::vector<BYTE> Render(const std::shared_ptr<const clientmenu::MenuPixels>& menu
 #ifdef VISUAL_NOTICES
         , const std::shared_ptr<const clientmenu::NoticePixels>& notice = {}
+#ifdef VISUAL_PAGE_LAYERS
+        , float offset = 0
+#endif
 #endif
     )
     {
         Copy(true);
 #ifdef VISUAL_NOTICES
+#ifdef VISUAL_PAGE_LAYERS
+        Check(painter_.Draw(chain_.Get(), queue_.Get(), menu, notice, nullptr, clientmenu::menuOpacity.load(), offset),
+            "Draw menu layers and notice");
+#else
         Check(painter_.Draw(chain_.Get(), queue_.Get(), menu, notice), "Draw menu and notice");
+#endif
 #else
         Check(painter_.Draw(chain_.Get(), queue_.Get(), menu), "Draw menu");
 #endif

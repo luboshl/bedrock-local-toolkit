@@ -63,10 +63,34 @@ namespace fpscounter
         return ParseFontSize(value);
     }
 
+    struct Position
+    {
+        int x = 0, y = 0;
+        bool operator!=(Position other) const { return x != other.x || y != other.y; }
+    };
+
+    inline int ReadPosition(const std::wstring& path, const std::wstring& decoded, const wchar_t* key)
+    {
+        std::wstring text;
+        if (decoded.empty())
+        {
+            wchar_t value[32]{};
+            const DWORD length = GetPrivateProfileStringW(L"fps_counter", key, L"", value, std::size(value), path.c_str());
+            if (length >= std::size(value) - 1) return 0;
+            text = value;
+        }
+        else toolkitini::ReadDecodedConfigValue(decoded, L"fps_counter", key, text);
+        wchar_t* end = nullptr;
+        const long parsed = std::wcstol(text.c_str(), &end, 10);
+        while (*end == L' ' || *end == L'\t') ++end;
+        return !*end && parsed >= 0 && parsed <= 100 ? int(parsed) : 0;
+    }
+
     struct Settings
     {
         bool enabled = true;
         int fontSize = kDefaultFontSize;
+        Position position{};
     };
 
     inline Settings LoadSettings(const std::wstring& path)
@@ -74,10 +98,11 @@ namespace fpscounter
         std::wstring decoded;
         if (!toolkitini::ReadUtf8BomConfig(path, decoded))
             return {false, kDefaultFontSize};
-        if (decoded.empty())
-            return {LoadProfileEnabled(path), LoadProfileFontSize(path)};
-
         Settings result;
+        result.position = {ReadPosition(path, decoded, L"x_position"), ReadPosition(path, decoded, L"y_position")};
+        if (decoded.empty())
+            return {LoadProfileEnabled(path), LoadProfileFontSize(path), result.position};
+
         std::wstring value;
         if (toolkitini::ReadDecodedConfigValue(decoded, L"fps_counter", L"enabled", value))
             result.enabled = _wcsicmp(value.c_str(), L"true") == 0;
@@ -101,12 +126,17 @@ namespace fpscounter
     constexpr int kSamples = 4;
     inline int RasterHeight(int size, UINT dpi) { return Dip(kSamples * size, dpi); }
 
-    inline RECT PanelRect(const RECT& client, SIZE_T width, SIZE_T height, UINT dpi = USER_DEFAULT_SCREEN_DPI)
+    inline RECT PanelRect(const RECT& client, LONG width, LONG height, UINT dpi = USER_DEFAULT_SCREEN_DPI,
+        Position position = {}, const RECT* reserved = nullptr)
     {
         const LONG margin = Dip(8, dpi);
-        const LONG left = client.left + margin;
-        const LONG bottom = client.bottom - margin;
-        return {left, bottom - static_cast<LONG>(height), left + static_cast<LONG>(width), bottom};
+        const LONG yRange = (std::max)(0L, client.bottom - client.top - height - 2 * margin);
+        const LONG bottom = client.bottom - margin - MulDiv(yRange, std::clamp(position.y, 0, 100), 100);
+        LONG right = client.right - margin;
+        if (reserved && bottom + margin > reserved->top) right = reserved->left - margin;
+        const LONG xRange = (std::max)(0L, right - client.left - margin - width);
+        const LONG left = client.left + margin + MulDiv(xRange, std::clamp(position.x, 0, 100), 100);
+        return {left, bottom - height, left + width, bottom};
     }
 
     inline bool IsGameForegroundWindow(HWND foreground, HWND game)
@@ -131,7 +161,7 @@ namespace fpscounter
     }
 
     inline bool CenterText(uint32_t* pixels, LONG width, LONG height, SIZE& panel,
-        LONG padding, int samples = 1)
+        LONG padding, int samples = 1, LONG vertical = -1)
     {
         RECT ink{width, height, 0, 0};
         for (LONG y = 0; y < height; ++y)
@@ -148,7 +178,8 @@ namespace fpscounter
         const LONG inkHeight = ink.bottom - ink.top;
         const LONG w = (inkWidth + samples - 1) / samples;
         const LONG h = (inkHeight + samples - 1) / samples;
-        panel = {w + 2 * padding, h + 2 * padding};
+        if (vertical < 0) vertical = padding;
+        panel = {w + 2 * padding, h + 2 * vertical};
         if (panel.cx > width || panel.cy > height) return false;
         // Reduce into the top-left corner before shifting the smaller mask
         // down and right. No output overwrites an unread source pixel.
@@ -159,20 +190,18 @@ namespace fpscounter
                 for (int dy = 0; dy < samples && y * samples + dy < inkHeight; ++dy)
                     for (int dx = 0; dx < samples && x * samples + dx < inkWidth; ++dx)
                         total += pixels[(ink.top + y * samples + dy) * width + ink.left + x * samples + dx] & 255;
-                pixels[y * width + x] = Pixel(BYTE((total + samples * samples / 2) / (samples * samples)));
+                // Snap the pixel font to the device grid. Keep whole strokes
+                // opaque instead of blending a supersampled edge into the panel.
+                pixels[y * width + x] = Pixel(samples == 1 ? BYTE(total) :
+                    BYTE(total * 2 >= 255u * samples * samples ? 255 : 0));
             }
         for (LONG y = h; y-- > 0;)
-            std::memmove(pixels + (padding + y) * width + padding, pixels + y * width, w * sizeof(*pixels));
+            std::memmove(pixels + (vertical + y) * width + padding, pixels + y * width, w * sizeof(*pixels));
 
-        const LONG radius = padding / 2;
         for (LONG y = 0; y < panel.cy; ++y)
             for (LONG x = 0; x < panel.cx; ++x)
-            {
-                if (x >= padding && x < padding + w && y >= padding && y < padding + h) continue;
-                const LONG dx = (std::max)(0L, radius - (std::min)(x, panel.cx - 1 - x));
-                const LONG dy = (std::max)(0L, radius - (std::min)(y, panel.cy - 1 - y));
-                pixels[y * width + x] = dx * dx + dy * dy > radius * radius ? 0 : Pixel(0);
-            }
+                if (x < padding || x >= padding + w || y < vertical || y >= vertical + h)
+                    pixels[y * width + x] = Pixel(0);
         return true;
     }
 
@@ -203,33 +232,23 @@ namespace fpscounter
 
     template<typename Present>
     inline bool PaintHud(HDC dc, HFONT font, const RECT& client, const Labels& labels, Present present,
-        UINT dpi = USER_DEFAULT_SCREEN_DPI)
+        UINT dpi = USER_DEFAULT_SCREEN_DPI, Position position = {})
     {
         if (labels.empty()) return false;
         HGDIOBJ oldFont = SelectObject(dc, font);
-        SIZE fps{}, fov{}, longest{};
-        const auto measure = [&](const std::wstring& text, SIZE& size)
-        {
-            return text.empty() || GetTextExtentPoint32W(dc, text.data(), int(text.size()), &size);
-        };
-        if (!measure(labels.fps, fps) || !measure(labels.fov, fov) || !measure(L"FOV: 110.00", longest))
-        {
-            SelectObject(dc, oldFont);
-            return false;
-        }
-        const LONG padding = Dip(8, dpi);
-        const LONG gap = Dip(16, dpi);
-        // On very small clients at high DPI, fit the longest reading without
-        // clipping either panel or changing the requested edge margin.
-        const LONG available = client.right - client.left - 4 * padding;
-        if (available <= 0)
+        const LONG margin = Dip(8, dpi), padding = Dip(12, dpi), vertical = Dip(6, dpi);
+        const bool both = !labels.fov.empty() && !labels.fps.empty();
+        const LONG slot = both ? (client.right - client.left - 3 * margin) / 2 : client.right - client.left - 2 * margin;
+        const LONG available = slot - 2 * padding;
+        SIZE longest{};
+        if (available <= 0 || !GetTextExtentPoint32W(dc, L"FOV: 110.00", 11, &longest))
         {
             SelectObject(dc, oldFont);
             return false;
         }
         const int samples = (std::max)(kSamples, int((longest.cx + available - 1) / available));
-        const LONG width = (std::max)(fps.cx, fov.cx) + 2 * padding;
-        const LONG height = fps.cy + fov.cy + 4 * padding + gap;
+        const LONG width = longest.cx + 2 * padding;
+        const LONG height = longest.cy + 2 * vertical;
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         info.bmiHeader.biWidth = width;
@@ -243,35 +262,26 @@ namespace fpscounter
         if (bitmap != nullptr)
         {
             HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
-            PatBlt(dc, 0, 0, width, height, BLACKNESS);
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, RGB(255, 255, 255));
             auto* pixels = static_cast<uint32_t*>(bits);
-            // Compose two independently sized rounded panels on one transparent
-            // surface. FOV occupies its own slot even with FPS switched off.
-            const auto render = [&](const std::wstring& text, LONG y, SIZE& size)
+            RECT reserved{};
+            // Draw into two small popups rather than allocating a desktop-sized
+            // transparent surface to span opposite corners.
+            const auto render = [&](const std::wstring& text, bool fov)
             {
                 if (text.empty()) return true;
-                return TextOutW(dc, padding, y + padding, text.data(), int(text.size())) && GdiFlush() &&
-                    CenterText(pixels + y * width, width, size.cy + 2 * padding, size, padding, samples);
+                SIZE size{};
+                if (!PatBlt(dc, 0, 0, width, height, BLACKNESS) ||
+                    !TextOutW(dc, padding, vertical, text.data(), int(text.size())) || !GdiFlush() ||
+                    !CenterText(pixels, width, height, size, padding, samples, vertical)) return false;
+                const auto panel = PanelRect(client, size.cx, size.cy, dpi, fov ? Position{100, 0} : position,
+                    !fov && both ? &reserved : nullptr);
+                if (fov) reserved = panel;
+                return panel.top >= client.top + margin && panel.right <= client.right - margin &&
+                    size.cx <= slot && present(panel, size, pixels, width, fov);
             };
-            const LONG fpsSource = fov.cy + 2 * padding + gap;
-            if (render(labels.fov, 0, fov) && render(labels.fps, fpsSource, fps))
-            {
-                const LONG fpsTop = fov.cy ? fov.cy + gap : 0;
-                SIZE size{(std::max)(fov.cx, fps.cx), fpsTop + (fps.cy ? fps.cy : fov.cy)};
-                for (LONG y = 0; y < size.cy; ++y)
-                {
-                    auto* row = pixels + y * width;
-                    const LONG used = y < fov.cy ? fov.cx : y >= fpsTop ? fps.cx : 0;
-                    if (y >= fpsTop && fps.cx)
-                        std::memmove(row, pixels + (fpsSource + y - fpsTop) * width, fps.cx * sizeof(*row));
-                    std::fill(row + used, row + size.cx, 0);
-                }
-                const auto panel = PanelRect(client, size.cx, size.cy, dpi);
-                drawn = panel.top >= client.top && panel.right <= client.right &&
-                    present(panel, size, pixels, width);
-            }
+            drawn = render(labels.fov, true) && render(labels.fps, false);
             SelectObject(dc, oldBitmap);
             DeleteObject(bitmap);
         }
@@ -309,6 +319,7 @@ namespace fpscounter
 
         bool Enabled() const { return enabled_.load(); }
         HWND Window() const { return window_.load(); }
+        HWND FovWindow() const { return fovWindow_.load(); }
 
         void NoteFrame()
         {
@@ -316,10 +327,11 @@ namespace fpscounter
         }
 
         void Publish(HWND gameWindow, bool showCounter, bool frameSourceReady,
-            float menuOpacity = 0, float currentFov = 0)
+            float menuOpacity = 0, float currentFov = 0, Position position = {})
         {
             gameWindow_.store(gameWindow);
             fov_.store(currentFov);
+            position_.store(position);
             frameSource_.store(frameSourceReady);
             alpha_.store(showCounter ? HudAlpha(menuOpacity) : 0);
         }
@@ -409,14 +421,20 @@ namespace fpscounter
             HWND window = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 kWindowClass, L"FPS counter", WS_POPUP, 0, 0, 0, 0, initialGameWindow, nullptr, module_, nullptr);
-            if (window == nullptr)
+            HWND fovWindow = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                kWindowClass, L"FOV counter", WS_POPUP, 0, 0, 0, 0, initialGameWindow, nullptr, module_, nullptr);
+            if (!window || !fovWindow)
             {
+                if (window) DestroyWindow(window);
+                if (fovWindow) DestroyWindow(fovWindow);
                 ReportStatus("fps-overlay-window-failed", true);
                 UnregisterClassW(kWindowClass, module_);
                 SetThreadDpiAwarenessContext(previousDpiContext);
                 return;
             }
             window_.store(window);
+            fovWindow_.store(fovWindow);
             HDC dc = CreateCompatibleDC(nullptr);
             if (dc == nullptr) ReportStatus("fps-overlay-device-context-failed", true);
             HFONT font = nullptr;
@@ -426,7 +444,8 @@ namespace fpscounter
             int fontSize = kDefaultFontSize;
             bool fontConfigurationRead = false;
             RECT lastClient{};
-            RECT panel{};
+            RECT fpsPanel{}, fovPanel{};
+            Position lastPosition{};
             Labels lastLabel;
             UINT dpi = 0;
             BYTE lastAlpha = 0;
@@ -515,21 +534,26 @@ namespace fpscounter
                     OffsetRect(&client, origin.x, origin.y);
                     // Windows can move or demote a visible layered popup during
                     // display changes without changing the game's client rect.
-                    RECT actual{};
-                    const bool shown = IsWindowVisible(window) != FALSE;
-                    if (!shown || label != lastLabel || alpha != lastAlpha || !EqualRect(&client, &lastClient) ||
-                        !GetWindowRect(window, &actual) || !EqualRect(&actual, &panel))
+                    const auto displaced = [](HWND popup, const RECT& panel)
+                    {
+                        RECT actual{};
+                        return !IsWindowVisible(popup) || !GetWindowRect(popup, &actual) || !EqualRect(&actual, &panel);
+                    };
+                    const auto position = position_.load();
+                    if (label != lastLabel || alpha != lastAlpha || !EqualRect(&client, &lastClient) ||
+                        position != lastPosition || (!label.fps.empty() && displaced(window, fpsPanel)) ||
+                        (!label.fov.empty() && displaced(fovWindow, fovPanel)))
                     {
                         const bool drawn = PaintHud(dc, font, client, label,
-                            [&](RECT bounds, SIZE size, const uint32_t*, LONG)
+                            [&](RECT bounds, SIZE size, const uint32_t*, LONG, bool fov)
                             {
-                                panel = bounds;
-                                POINT destination{panel.left, panel.top};
+                                (fov ? fovPanel : fpsPanel) = bounds;
+                                POINT destination{bounds.left, bounds.top};
                                 POINT source{};
                                 BLENDFUNCTION blend{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
-                                return UpdateLayeredWindow(window, nullptr, &destination, &size,
+                                return UpdateLayeredWindow(fov ? fovWindow : window, nullptr, &destination, &size,
                                     dc, &source, 0, &blend, ULW_ALPHA) != FALSE;
-                            }, dpi);
+                            }, dpi, position);
                         if (!drawn)
                         {
                             if (!drawFailureReported)
@@ -538,21 +562,35 @@ namespace fpscounter
                                 drawFailureReported = true;
                             }
                             ShowWindow(window, SW_HIDE);
+                            ShowWindow(fovWindow, SW_HIDE);
                             lastClient = {};
                             continue;
                         }
                         lastLabel = label;
+                        lastPosition = position;
                         lastAlpha = alpha;
                         lastClient = client;
                     }
-                    if (!shown || !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST))
-                        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+                    const auto show = [](HWND popup, bool enabled)
+                    {
+                        if (!enabled) ShowWindow(popup, SW_HIDE);
+                        else if (!IsWindowVisible(popup) || !(GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_TOPMOST))
+                            SetWindowPos(popup, HWND_TOPMOST, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+                    };
+                    show(window, !label.fps.empty());
+                    show(fovWindow, !label.fov.empty());
                 }
-                else ShowWindow(window, SW_HIDE);
+                else
+                {
+                    ShowWindow(window, SW_HIDE);
+                    ShowWindow(fovWindow, SW_HIDE);
+                }
             }
             enabled_.store(false);
             if (window != nullptr) DestroyWindow(window);
+            DestroyWindow(fovWindow);
+            fovWindow_.store(nullptr);
             window_.store(nullptr);
             if (font != nullptr) DeleteObject(font);
             if (dc != nullptr) DeleteDC(dc);
@@ -576,7 +614,8 @@ namespace fpscounter
         std::atomic<BYTE> alpha_{0};
         std::atomic<float> fov_{0};
         std::atomic<HWND> gameWindow_{nullptr};
-        std::atomic<HWND> window_{nullptr};
+        std::atomic<HWND> window_{nullptr}, fovWindow_{nullptr};
+        std::atomic<Position> position_{};
         std::atomic<uint64_t> frames_{0};
     };
 }

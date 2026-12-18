@@ -179,32 +179,32 @@ namespace
         auto& monitor = g_menuHookMonitor;
         monitor = {};
         KBDLLHOOKSTRUCT openKey{};
-        openKey.vkCode = 'K';
+        openKey.vkCode = '6';
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
             "unavailable frame or input integration leaves the opening shortcut to the game");
-        Check(!monitor.Poll('K', true, 10) && g_menuKeysDown['K'],
+        Check(!monitor.Poll('6', true, 10) && g_menuKeysDown['6'],
             "a key held across a blocked screen still needs release");
-        Check(!monitor.Poll('K', false, 20) && !g_menuKeysDown['K'],
+        Check(!monitor.Poll('6', false, 20) && !g_menuKeysDown['6'],
             "an unobserved background release clears on return to gameplay");
-        Check(monitor.Poll('K', true, 30) && !monitor.Poll('K', true, 40),
+        Check(monitor.Poll('6', true, 30) && !monitor.Poll('6', true, 40),
             "an unobserved press signals keyboard hook loss once");
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
             "hook recovery neither replays a missed press nor accepts auto-repeat");
-        Check(!CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['K'],
+        Check(!CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['6'],
             "a passed-through press retains its native release");
-        monitor.Poll('K', false, 50);
+        monitor.Poll('6', false, 50);
 
-        g_menuKeysCaptured['K'] = g_menuKeysDown['K'] = true;
+        g_menuKeysCaptured['6'] = g_menuKeysDown['6'] = true;
         monitor.observed = true;
-        Check(!monitor.Poll('K', false, 60) && monitor.Poll('K', true, 70) &&
-            !monitor.Poll('K', true, 80), "lost hook between captured down and up recovers once per press");
+        Check(!monitor.Poll('6', false, 60) && monitor.Poll('6', true, 70) &&
+            !monitor.Poll('6', true, 80), "lost hook between captured down and up recovers once per press");
         // The lost hook also captured menu controls and observed passed-through
-        // keys before disappearing. Only K and Tab are visible as held.
+        // keys before disappearing. Only 6 and Tab are visible as held.
         g_menuKeysCaptured[VK_SPACE] = g_menuKeysDown[VK_SPACE] = true;
         g_menuKeysCaptured[VK_RETURN] = g_menuKeysDown[VK_RETURN] = true;
         g_menuKeysDown[VK_TAB] = g_menuKeysDown['J'] = true;
         ResetMenuInputAfterHookInstall([](int key) -> SHORT {
-            return key == 'K' || key == VK_TAB ? SHRT_MIN : 0;
+            return key == '6' || key == VK_TAB ? SHRT_MIN : 0;
         });
         KBDLLHOOKSTRUCT space{};
         space.vkCode = VK_SPACE;
@@ -222,13 +222,13 @@ namespace
         Check(!g_menuKeysDown['J'], "recovery clears stale passed-through keys");
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty() &&
             !CaptureMenuKey(openKey, false, true), "stale capture leaves native repeat and release untouched");
-        Check(ObserveMenuKey('K', true) == MenuKeyEvent::FreshPress,
+        Check(ObserveMenuKey('6', true) == MenuKeyEvent::FreshPress,
             "a fresh press can enter normal menu eligibility checks after recovery");
-        g_menuKeysCaptured['K'] = true;
-        Check(!monitor.Poll('K', false, 90) && ObserveMenuKey('K', true) == MenuKeyEvent::Consume &&
-            !monitor.Poll('K', true, 100), "observed repeat never requests hook repair");
-        Check(!monitor.Poll('K', false, 110) && g_menuKeysDown['K'] &&
-            ObserveMenuKey('K', false) == MenuKeyEvent::Consume && !g_menuKeysDown['K'],
+        g_menuKeysCaptured['6'] = true;
+        Check(!monitor.Poll('6', false, 90) && ObserveMenuKey('6', true) == MenuKeyEvent::Consume &&
+            !monitor.Poll('6', true, 100), "observed repeat never requests hook repair");
+        Check(!monitor.Poll('6', false, 110) && g_menuKeysDown['6'] &&
+            ObserveMenuKey('6', false) == MenuKeyEvent::Consume && !g_menuKeysDown['6'],
             "an intercepted press requires a real key-up even when async state reports released");
 
         g_zoom.active = true;
@@ -238,21 +238,21 @@ namespace
         QueueZoomWheel(WHEEL_DELTA);
         openKey.flags = LLKHF_ALTDOWN;
         Check(!CaptureMenuKey(openKey, true, false), "Alt plus menu key is forwarded during Zoom");
-        Check(!monitor.Poll('K', false, 120) && !monitor.Poll('K', false, 130) &&
-            g_menuKeysDown['K'] && !monitor.Poll('K', true, 140),
+        Check(!monitor.Poll('6', false, 120) && !monitor.Poll('6', false, 130) &&
+            g_menuKeysDown['6'] && !monitor.Poll('6', true, 140),
             "delayed publication of a forwarded press never requests hook repair");
         Check(!g_zoom.restoring && g_zoomKeyDown && TakeZoomWheelInput().steps == 1 &&
             !ShortcutNeedsRelease(g_zoomConfig.zoomKey), "forwarded shortcut preserves held Zoom and wheel input");
-        Check(!CaptureMenuKey(openKey, false, true) && !monitor.Poll('K', true, 145) &&
-            !monitor.Poll('K', true, 148) && ObserveMenuKey('K', true) == MenuKeyEvent::FreshPress,
+        Check(!CaptureMenuKey(openKey, false, true) && !monitor.Poll('6', true, 145) &&
+            !monitor.Poll('6', true, 148) && ObserveMenuKey('6', true) == MenuKeyEvent::FreshPress,
             "stale held samples after forwarded release cannot turn the next fresh press into a repeat");
-        Check(!monitor.Poll('K', true, 149) && !CaptureMenuKey(openKey, false, true) &&
-            !monitor.Poll('K', false, 150) && !g_menuKeysDown['K'],
+        Check(!monitor.Poll('6', true, 149) && !CaptureMenuKey(openKey, false, true) &&
+            !monitor.Poll('6', false, 150) && !g_menuKeysDown['6'],
             "immediately published down and release leave the shortcut available");
-        Check(!CaptureMenuKey(openKey, true, false) && !monitor.Poll('K', false, 160) &&
-            !monitor.Poll('K', false, 500) && !g_menuKeysDown['K'] && monitor.Poll('K', true, 510),
+        Check(!CaptureMenuKey(openKey, true, false) && !monitor.Poll('6', false, 160) &&
+            !monitor.Poll('6', false, 500) && !g_menuKeysDown['6'] && monitor.Poll('6', true, 510),
             "missing publication and release cannot mask a later lost hook indefinitely");
-        monitor.Poll('K', false, 520);
+        monitor.Poll('6', false, 520);
         monitor = {};
         QueueZoomWheel(WHEEL_DELTA);
         g_getAsyncKeyStateTarget = &g_zoom;
@@ -283,7 +283,7 @@ namespace
         g_menuEditing = true;
         EditMenuValue(ActivationKey, g_zoomConfig.exitKey);
         Check(g_menuEditing && g_zoomConfig.zoomKey == 'T', "conflicting shortcut preserves old binding");
-        EditMenuValue(ActivationKey, 'K');
+        EditMenuValue(ActivationKey, '6');
         Check(g_menuEditing && g_zoomConfig.zoomKey == 'T', "menu key cannot be assigned to Zoom");
         EditMenuValue(ActivationKey, 'C');
         Check(!g_menuEditing && g_zoomConfig.zoomKey == 'C' && g_liveZoomKey.load() == 'C', "supported shortcut applied live");
@@ -293,25 +293,26 @@ namespace
             g_zoomConfig.alwaysDayKey, g_zoomConfig.fullBrightKey})
         {
             EditMenuValue(OpenKey, conflict);
-            Check(g_menuEditing && IsMenuShortcut('K'), "conflicting key keeps the menu binding");
+            Check(g_menuEditing && IsMenuShortcut('6'), "conflicting key keeps the menu binding");
         }
         EditMenuValue(OpenKey, 'J');
         ZoomConfig reloaded;
-        Check(!g_menuEditing && IsMenuShortcut('J') && !IsMenuShortcut('K') &&
+        Check(!g_menuEditing && IsMenuShortcut('J') && !IsMenuShortcut('6') &&
             ReadZoomConfig(config.Path(), reloaded) && reloaded.menuKey == 'J' &&
             MenuView().values[CloseKeys] == L"Esc / J", "menu shortcut applies immediately and persists");
         g_menuEditing = true;
         g_menuEditValue = L"1.255";
         EditMenuValue(MenuTransition, VK_RETURN);
         Check(g_menuEditing, "animation duration rejects fractional milliseconds");
-        g_menuEditValue = L"1.2";
+        g_menuEditValue = L"12";
         EditMenuValue(MenuTransition, VK_RETURN);
         Check(!g_menuEditing && g_zoomConfig.transitionDurationMs == 120, "whole animation duration saved");
         std::wstring saved;
         Check(ReadToolkitConfigValue(L"Shortcuts", L"Zoom", saved, config.Path()) && saved == L"C", "binding persists");
         Check(ReadToolkitConfigValue(L"Zoom", L"ZoomInDurationMs", saved, config.Path()) && saved == L"120" &&
             g_menuFeedback.empty(), "duration persists without a save notification");
-        Check(!SaveMenuNumber(MenuZoomOutDuration, 612) && SaveMenuNumber(MenuZoomOutDuration, 125) &&
+        Check(!SaveMenuNumber(MenuZoomOutDuration, 612) && !SaveMenuNumber(MenuZoomOutDuration, 125) &&
+            SaveMenuNumber(MenuZoomOutDuration, 130) &&
             g_menuFeedback.empty(), "reject excess milliseconds and clear errors on success");
         SaveMenuNumber(MenuSensitivity100, 22.5);
         Check(g_zoomConfig.sensitivityAtFov100 == 22.5f, "the menu applies wide sensitivity immediately");
@@ -320,7 +321,7 @@ namespace
         g_menuEditValue.clear();
         for (const int key : {VK_OEM_MINUS, int('2'), VK_DECIMAL, int('5'), VK_RETURN})
             EditMenuValue(MenuSensitivity1, key);
-        Check(ReadToolkitConfigValue(L"Zoom", L"ZoomOutDurationMs", saved, config.Path()) && saved == L"125" &&
+        Check(ReadToolkitConfigValue(L"Zoom", L"ZoomOutDurationMs", saved, config.Path()) && saved == L"130" &&
             ReadToolkitConfigValue(L"Zoom", L"SensitivityOffsetAtFov30", saved, config.Path()) && saved == L"-30" &&
             ReadToolkitConfigValue(L"Zoom", L"SensitivityOffsetAtFov1", saved, config.Path()) && saved == L"-2.5" &&
             !g_menuEditing && g_menuFeedback.empty(), "signed keyboard entry persists independently");
@@ -336,7 +337,7 @@ namespace
             Check(!g_menuEditing && LoadZoomConfigFromPath(config.Path()) &&
                 (row == MenuSensitivity1 ? g_zoomConfig.sensitivityAtFov1 : g_zoomConfig.sensitivityAtFov30) == 12.345678f &&
                 g_zoomConfig.zoomKey == 'C' && g_zoomConfig.transitionDurationMs == 120 &&
-                g_zoomConfig.zoomOutDurationMs == 125, "fractional endpoints survive a menu save and reload");
+                g_zoomConfig.zoomOutDurationMs == 130, "fractional endpoints survive a menu save and reload");
         }
         ApplyLiveZoomConfig(previousConfig);
         g_toolkitConfigPath = previousPath;
@@ -365,7 +366,7 @@ namespace
             const auto revision = g_settingsRevision.load();
             EditMenuValue(OpenKey, 'J');
             ZoomConfig reloaded;
-            Check(g_menuEditing && IsMenuShortcut('K') && g_liveZoomKey.load() == 'T' &&
+            Check(g_menuEditing && IsMenuShortcut('6') && g_liveZoomKey.load() == 'T' &&
                 g_settingsRevision.load() == revision && bytes() == external &&
                 ReadZoomConfig(config.Path(), reloaded) && reloaded.menuKey == 'K' && reloaded.zoomKey == 'J',
                 "an unrefreshed Zoom conflict preserves the live keys and reloadable INI");
@@ -720,10 +721,14 @@ namespace
             "all shortcut keys parsed");
 
         config.Set(L"Shortcuts", L"StatusIndicator", L"NotAKey");
-        Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('K') && !IsMenuShortcut(VK_F4),
+        Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('6') && !IsMenuShortcut(VK_F4),
             "legacy menu binding is ignored");
+        config.Set(L"Shortcuts", L"SafeDetach", L"6");
+        Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('K') && g_zoomConfig.exitKey == '6',
+            "legacy shortcut on 6 preserves the implicit K binding");
+        config.Set(L"Shortcuts", L"ClientMenu", L"6");
+        Check(!LoadZoomConfigFromPath(config.Path()), "explicit duplicate keys remain invalid");
         config.Set(L"Shortcuts", L"SafeDetach", L"K");
-        Check(!LoadZoomConfigFromPath(config.Path()), "K conflicts with the default Client Menu key");
         config.Set(L"Shortcuts", L"ClientMenu", L"J");
         Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('J') && !IsMenuShortcut('K') &&
             g_zoomConfig.exitKey == 'K', "K is available after rebinding Client Menu");
@@ -975,6 +980,58 @@ namespace
     {
         event.input = FixtureInput();
         UseMenuMouseEvent(event);
+    }
+
+    void TestPresentationClock()
+    {
+        using namespace menupresent;
+        PresentedMenu presentation;
+        const auto oldPixels = std::atomic_load(&pixels);
+        const auto oldDrawing = drawing.exchange(true);
+        const auto oldOpacity = menuOpacity.exchange(1);
+        for (const float direction : {-1.f, 1.f})
+        {
+            auto session = presentation.Reset();
+            View view;
+            view.navigation.Show(direction < 0 ? Page::Home : Page::Zoom);
+            Layout layout(1280, 720, view.navigation);
+            auto bitmap = std::make_shared<MenuPixels>();
+            bitmap->geometry = std::make_shared<MenuGeometry>(session, 1280, 720, view, layout,
+                HomeMotion{}, direction, true, nullptr);
+            bitmap->background.resize(1);
+            bitmap->slide = {direction, 0, 500 + direction, 150};
+            std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>(bitmap));
+            presentation.Complete(presentation.Begin(0), S_OK, E_FAIL, true, 0);
+            float previous = 2;
+            for (int i = 0; i <= 9; ++i)
+            {
+                const double now = 500 + i * (1000. / 60);
+                const auto rendered = presentation.Begin(now);
+                Check(rendered.bitmap == bitmap && rendered.offset &&
+                    std::abs(*rendered.offset) < previous &&
+                    std::abs(*rendered.offset - direction * std::pow(1. - i / 9., 3)) < .00001,
+                    "60 Hz presents reuse one bitmap and sample the mirrored curve after first success");
+                previous = std::abs(*rendered.offset);
+                presentation.Complete(rendered, S_OK, S_OK, true, now);
+                const auto input = presentation.Read();
+                const auto& rect = direction < 0 ? layout.Find(MenuNametag)->rect : layout.Find(ActivationKey)->rect;
+                const int x = int(rect.X + rect.Width / 2 + *rendered.offset * kPageTravel * layout.panel.Width);
+                const int y = int(rect.Y + rect.Height / 2);
+                Check(input.Offset() == *rendered.offset && (input.Hit(x, y, 1280, 720) >= 0) == (i > 0),
+                    "presented motion and hit testing use the same transform");
+            }
+            bitmap = std::make_shared<MenuPixels>(*bitmap);
+            bitmap->slide.start += 50;
+            std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>(bitmap));
+            presentation.Complete(presentation.Begin(700), S_OK, S_OK, true, 700);
+            presentation.Complete(presentation.Begin(775), S_OK, S_OK, true, 775);
+            const auto frozen = presentation.Freeze(session);
+            Check(frozen.offset == direction * .125f && presentation.Begin(900).offset == frozen.offset,
+                "closing retains the displayed page transform after the animation deadline");
+        }
+        std::atomic_store(&pixels, oldPixels);
+        drawing.store(oldDrawing);
+        menuOpacity.store(oldOpacity);
     }
 
     void TestPresentedMenuInput()
@@ -1465,7 +1522,7 @@ namespace
             click(home.Find(MenuZoom)->rect, MenuMouseEvent::Right);
             const Layout reversed(1280, 720, g_menuNavigation, g_menuScroll, g_pageSlide.from);
             Check(g_menuNavigation.page == Page::Zoom && !g_pendingNavigation &&
-                g_pageSlide.from == homeOffset + 1 && g_menuScroll == scroll && g_menuScrollTarget == scroll &&
+                g_pageSlide.from == 1 && g_menuScroll == scroll && g_menuScrollTarget == scroll &&
                 g_menuScrollVelocity == 0 && reversed.scrollThumb.Y == zoom.scrollThumb.Y &&
                 reversed.Find(MenuSensitivity100) && reversed.Find(MenuSensitivity100)->rect.Y ==
                     zoom.Find(MenuSensitivity100)->rect.Y,
@@ -1565,19 +1622,19 @@ namespace
                     continue;
                 }
                 Check(g_menuNavigation.page == Page::Zoom && !g_pendingNavigation &&
-                    g_pageSlide.from == -.03f + 1 && g_menuScroll == scroll &&
+                    g_pageSlide.from == 1 && g_menuScroll == scroll &&
                     g_menuScrollTarget == scroll && g_menuScrollVelocity == 0 &&
                     OutgoingMenuPage()->view.navigation.page == Page::Home,
-                    "mouse and keyboard reverse from the captured Home offset and scrolled Zoom rows");
+                    "mouse and keyboard reenter Zoom from the right with its captured rows");
                 prepare(.2f, 280);
                 PresentFixtureBitmap();
                 prepare(0, 320);
                 queue(Avatar, MenuMouseEvent::Left);
                 if (presentedAfterQueue) PresentFixtureBitmap();
                 DrainMenuMouse();
-                Check(g_menuNavigation.page == Page::Home && g_pageSlide.from == .2f - 1 &&
+                Check(g_menuNavigation.page == Page::Home && g_pageSlide.from == -1 &&
                     OutgoingMenuPage()->scroll == scroll,
-                    "the opposite reversal uses the incoming settings offset seen by the avatar press");
+                    "the avatar press starts a mirrored Home entrance");
                 g_menuKeysPending = {VK_DOWN, VK_APPS};
                 DrainMenuKeys(true);
                 Check(g_menuNavigation.page == Page::Zoom && g_menuScroll == scroll &&
@@ -1723,14 +1780,14 @@ namespace
             g_menuKeysPending = {VK_RETURN, VK_RIGHT, VK_APPS};
             DrainMenuKeys(true);
             Check(g_pendingNavigation && g_pendingNavigation->page == Page::Nametag &&
-                g_menuNavigation.page == Page::Home && g_pageSlide.from == offset - 1 &&
+                g_menuNavigation.page == Page::Home && g_pageSlide.from == -1 &&
                 OutgoingMenuPage()->view.navigation.page == Page::Zoom && OutgoingMenuPage()->scroll == scroll,
                 "queued Nametag request preserves Zoom until the first Home paint");
             CommitMenuPage({MenuView(), 0, -.25f});
             ContinueNavigation();
             Check(g_menuNavigation.page == Page::Home && g_outgoingPage->view.navigation.page == Page::Zoom &&
                 g_outgoingPage->scroll == scroll && g_pendingNavigation,
-                "Zoom keeps sliding right while Home is still arriving");
+                "Zoom state is retained while Home is still arriving");
             CommitMenuPage({MenuView(), 0, 0});
             PrepareFixtureBitmap();
             PresentFixtureBitmap();
@@ -1871,8 +1928,15 @@ namespace
         SetMenuScroll(0);
         const Layout zoom(1280, 720, g_menuNavigation);
         const RowParts fov(zoom.Find(MenuFirstFov)->rect, MenuFirstFov);
-        Check(DurationLabel(10) == L"0.1" && DurationLabel(200) == L"2.0" && DurationLabel(250) == L"2.5" &&
-            DurationLabel(125) == L"1.25" && DurationLabel(500) == L"5.0", "menu units retain whole milliseconds");
+        Check(DurationLabel(10) == L"1" && DurationLabel(200) == L"20" && DurationLabel(250) == L"25" &&
+            DurationLabel(125) == L"13" && DurationLabel(500) == L"50", "whole menu units map to 10 milliseconds");
+        Check(SaveMenuNumber(MenuEaseStrength, 10) && !SaveMenuNumber(MenuEaseStrength, 10.1) &&
+            ReadZoomConfig(config.Path(), g_zoomConfig) && g_zoomConfig.easeOutStrength == 10,
+            "easing strength persists and rejects invalid values");
+        Check(SaveMenuNumber(MenuFpsX, 100) && SaveMenuNumber(MenuFpsY, 62) &&
+            !SaveMenuNumber(MenuFpsX, 101) && !SaveMenuNumber(MenuFpsY, -1) &&
+            fpscounter::LoadSettings(config.Path()).position.x == 100 &&
+            fpscounter::LoadSettings(config.Path()).position.y == 62, "FPS positions have safe ranges and persist");
         for (auto key : {MenuEaseOut, MenuShowCurrentFov})
         {
             const bool before = MenuView().enabled[key];
@@ -1892,10 +1956,26 @@ namespace
         Check(ReadZoomConfig(legacy.Path(), migrated) && migrated.firstPersonFov == kZoomMinimumFov &&
             migrated.thirdPersonFov == kZoomMaximumFov && migrated.transitionDurationMs == 7 &&
             migrated.zoomOutDurationMs == 137, "old INIs saturate presets without losing timing precision");
+        g_menuOpen.store(true);
+        g_menuHasSelection = true;
+        g_menuNavigation.index = zoom.Find(MenuTransition)->index;
+        g_zoomConfig.transitionDurationMs = 125;
+        ApplyMenuKey(VK_RIGHT, true, {});
+        Check(g_zoomConfig.transitionDurationMs == 140 && MenuView().values[MenuTransition] == L"14",
+            "keyboard editing advances one whole unit from the displayed legacy duration");
+        ActivateMenuControl(MenuTransition);
+        ApplyMenuKey('6', true, {});
+        ApplyMenuKey(VK_DECIMAL, true, {});
+        Check(g_menuOpen && g_menuEditing && g_menuEditValue == L"6",
+            "the menu shortcut types a digit during duration editing and ignores decimal points");
+        ApplyMenuKey(VK_RETURN, true, {});
+        Check(g_zoomConfig.transitionDurationMs == 60 && !g_menuEditing, "six units save as 60 ms");
+        g_menuOpen.store(false);
+        g_menuNavigation.Show(Page::Zoom);
         const auto initial = g_zoomConfig.firstPersonFov;
         menuOpacity.store(.25f);
         g_displayedPage = MenuPage{MenuView(), 0, .1f};
-        const float visibleThumb = fov.ThumbCenter(SettingForRow(MenuFirstFov).Progress()) + .025f * zoom.panel.Width;
+        const float visibleThumb = fov.ThumbCenter(SettingForRow(MenuFirstFov).Progress()) + .1f * kPageTravel * zoom.panel.Width;
         const int pressedX = int(640 + (visibleThumb - 640) * MenuScale(.25f));
         UseFixtureMouse({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
         Check(g_menuDrag && g_menuDrag->control == MenuFirstFov, "the animated thumb accepts a press at its visible position");
@@ -2005,7 +2085,7 @@ namespace
         UseFixtureMouse({MenuMouseEvent::Left, int(avatar.X + avatar.Width / 2), int(avatar.Y + avatar.Height / 2)});
         Check(g_menuNavigation.page == Page::General, "clicking the avatar opens General immediately");
         Check(OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
-            PageOffset(g_pageSlide, g_pageSlide.start + 75) == .125f, "Home exits left as General arrives");
+            PageOffset(g_pageSlide, g_pageSlide.start + 75) == .125f, "Home yields to the incoming General page");
         g_menuNavigation.Show(Page::Home);
         AnimatePageChange();
         Check(!g_outgoingPage && g_pageSlide.At(g_pageSlide.start) == 0,
@@ -2014,7 +2094,7 @@ namespace
         g_displayedPage = MenuPage{MenuView(), 0, .25f};
         g_menuNavigation.Show(Page::Home);
         AnimatePageChange();
-        Check(g_pageSlide.from == -.75f && g_pageSlide.to == 0, "return animation starts at the displayed offset");
+        Check(g_pageSlide.from == -1 && g_pageSlide.to == 0, "return animation starts at the mirrored edge");
         CommitMenuPage({MenuView(), 0, -.3f});
         const auto shownAvatar = Layout(1280, 720, g_menuNavigation, 0, -.3f).Find(Avatar)->rect;
         g_outgoingPage->view.navigation.Show(Page::Zoom);
@@ -2107,6 +2187,18 @@ namespace
         const RECT scaled = fpscounter::PanelRect({0, 0, 2560, 1440}, 100, 32, 144);
         Check(scaled.left == 12 && scaled.bottom == 1428 && fpscounter::RasterHeight(31, 144) == 186,
             "DIP fonts and client margins follow monitor scaling");
+        for (const UINT dpi : {96u, 120u, 144u, 192u})
+        {
+            const RECT client{-1920, -50, 0, 1030};
+            const LONG margin = fpscounter::Dip(8, dpi);
+            const auto corner = fpscounter::PanelRect(client, 140, 50, dpi, {100, 0});
+            const auto top = fpscounter::PanelRect(client, 112, 50, dpi, {200, 200}, &corner);
+            const auto low = fpscounter::PanelRect(client, 112, 50, dpi, {200, -1}, &corner);
+            Check(corner.right == client.right - margin && corner.bottom == client.bottom - margin &&
+                top.right == corner.right && top.top == client.top + margin &&
+                low.right + margin == corner.left && low.bottom == corner.bottom,
+                "position limits reserve the mirrored FOV and preserve margins across DPI changes");
+        }
         const uint32_t pixel = fpscounter::Pixel(128);
         Check((pixel >> 24) >= (pixel & 0xFF), "text edge pixels use premultiplied alpha");
         uint32_t mask[5 * 5]{};
@@ -2184,9 +2276,9 @@ namespace
         config.Set(L"fps_counter", L"enabled", L"false");
         waitFor([&] { return !counter.Enabled(); }, "counter thread reloads disabled without restarting");
         counter.Publish(gameWindow, true, true, .5f, 25.5f);
-        waitFor([&] { return IsWindowVisible(counter.Window()); }, "Zoom shows FOV independently of FPS");
+        waitFor([&] { return IsWindowVisible(counter.FovWindow()); }, "Zoom shows FOV independently of FPS");
         counter.Publish(gameWindow, true, true, 1, 25.5f);
-        waitFor([&] { return !IsWindowVisible(counter.Window()); }, "a fully open menu hides the FOV counter");
+        waitFor([&] { return !IsWindowVisible(counter.FovWindow()); }, "a fully open menu hides the FOV counter");
         counter.Publish(gameWindow, false, false);
         config.Set(L"fps_counter", L"enabled", L"true");
         waitFor([&] { return counter.Enabled(); }, "counter thread reloads enabled without restarting");
@@ -2200,6 +2292,16 @@ namespace
             (GetWindowLongPtrW(counter.Window(), GWL_EXSTYLE) & WS_EX_NOACTIVATE) &&
             !(GetWindowLongPtrW(gameWindow, GWL_EXSTYLE) & WS_EX_TOPMOST),
             "showing the owned non-activating FPS popup does not promote the game");
+        counter.Publish(gameWindow, true, true, 0, 25.5f, {100, 100});
+        waitFor([&] {
+            RECT fps{}, fov{}, client{};
+            return IsWindowVisible(counter.FovWindow()) && GetWindowRect(counter.Window(), &fps) &&
+                GetWindowRect(counter.FovWindow(), &fov) && GetWindowRect(gameWindow, &client) &&
+                fps.right == client.right - 8 && fps.top == client.top + 8 &&
+                fov.right == client.right - 8 && fov.bottom == client.bottom - 8;
+        }, "live position updates move only FPS and leave the FOV window at bottom right");
+        counter.Publish(gameWindow, true, true);
+        waitFor([&] { return !IsWindowVisible(counter.FovWindow()); }, "the FOV window hides independently");
         const HWND firstPanel = counter.Window();
         RECT anchor{};
         Check(GetWindowRect(firstPanel, &anchor) &&
@@ -2238,7 +2340,7 @@ namespace
             "draw failure hides the panel and reports a status");
         counter.BeginShutdown();
         waitFor([&] { return counter.FinishShutdown(); }, "counter drains before module unload");
-        Check(counter.Window() == nullptr, "counter destroys its window before shutdown completes");
+        Check(!counter.Window() && !counter.FovWindow(), "both HUD windows are destroyed before shutdown completes");
         Check(g_zoomLogEventCount == firstEvent + 1 && g_zoomLogEvents[firstEvent].error &&
             std::strcmp(g_zoomLogEvents[firstEvent].name, "fps-overlay-draw-failed") == 0,
             "default logging keeps the FPS drawing error and omits routine status messages");
@@ -2946,6 +3048,61 @@ namespace
         g_zoomRestorePending = false;
     }
 
+    void TestSessionLimitsAndEasing()
+    {
+        const auto old = std::exchange(g_zoomConfig, ZoomConfig{});
+        for (float normal : {30.f, 50.f, 71.5f, 107.4f, 110.f})
+        {
+            FovZoomState state;
+            state.originalValue = normal;
+            state.displayedValue = 15;
+            ClearZoomWheelInput();
+            const auto limit = (std::min)(normal, kZoomMaximumFov);
+            Check(ScheduleZoomWheelTransition(state, -100, 0) && state.transitionTargetValue == limit,
+                "outward wheel travel ends at the original or responsive ceiling");
+            state.displayedValue = limit;
+            state.transitionActive = false;
+            PublishWheelLimit(state);
+            QueueZoomWheel(-260);
+            Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder &&
+                !ScheduleZoomWheelTransition(state, -1, 200) && !state.transitionActive,
+                "no hidden travel or animation at each session ceiling");
+            QueueZoomWheel(120);
+            Check(TakeZoomWheelInput().Schedule(state) && state.transitionTargetValue < limit,
+                "the first inward notch responds at the session ceiling");
+        }
+        ClearZoomWheelInput();
+        FovZoomState wide;
+        wide.originalValue = 30;
+        wide.displayedValue = 90;
+        Check(!ScheduleZoomWheelTransition(wide, -1, 0) && ScheduleZoomWheelTransition(wide, 1, 0) &&
+            wide.transitionStartValue == 90 && wide.transitionTargetValue > 86 && wide.transitionTargetValue < 90,
+            "a wider preset permits immediate inward travel without jumping to the normal FOV");
+        for (auto mode : {ZoomTransition::Preset, ZoomTransition::Wheel, ZoomTransition::Restore})
+        {
+            double previous = 0;
+            for (int strength = 1; strength <= 10; ++strength)
+            {
+                FovZoomState state;
+                state.displayedValue = 70;
+                g_zoomConfig.easeOutStrength = float(strength);
+                StartZoomTransition(state, 25, 0, mode);
+                const auto progress = SampleZoomCurve(state, .5).progress;
+                Check(progress > previous && SampleZoomCurve(state, 0).progress == 0 &&
+                    SampleZoomCurve(state, 1).progress == 1 && SampleZoomCurve(state, 1).slope == 0,
+                    "each strength progressively increases easing and retains the endpoints");
+                previous = progress;
+            }
+            g_zoomConfig.easeOut = false;
+            FovZoomState linear;
+            linear.displayedValue = 70;
+            StartZoomTransition(linear, 25, 0, mode);
+            Check(SampleZoomCurve(linear, .5).progress == .5, "the switch bypasses even the strongest curve");
+            g_zoomConfig.easeOut = true;
+        }
+        g_zoomConfig = old;
+    }
+
     void TestZoomWheelBursts()
     {
         const auto previous = g_zoomConfig;
@@ -3282,10 +3439,10 @@ namespace
         next.zoomOutEnabled = true;
         for (const SHORT direction : {SHORT{-1}, SHORT{1}})
         {
-            const auto stop = direction > 0 ? kZoomMinimumFov : kZoomMaximumFov;
+            const auto stop = direction > 0 ? kZoomMinimumFov : g_zoom.originalValue;
             fixture.Value(stop);
             g_zoom.displayedValue = stop;
-            next.firstPersonFov = direction > 0 ? 20.f : 90.f;
+            next.firstPersonFov = direction > 0 ? 20.f : 50.f;
             ApplyLiveZoomConfig(next);
             QueueZoomWheel(direction * 150);
             Check(g_zoom.transitionTargetValue == next.firstPersonFov && !TakeZoomWheelInput().steps &&
@@ -3666,6 +3823,7 @@ int main()
         TestClosingGateContention();
         TestInterruptedStartup();
         TestMenuBlur();
+        TestPresentationClock();
         TestPresentedMenuInput();
         TestMenuFocusRecovery();
         TestSuspendedMenuScroll();
@@ -3694,6 +3852,7 @@ int main()
         TestMenuWheel();
         TestMenuFrameSubmissions();
         TestZoomWheelTransitionRetargeting();
+        TestSessionLimitsAndEasing();
         TestZoomWheelBursts();
         TestZoomWheelPartialReversals();
         TestZoomWheelLimits();

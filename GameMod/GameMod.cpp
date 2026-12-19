@@ -2308,28 +2308,71 @@ namespace
     constexpr IID kGameInputReadingV2Iid =
         { 0x65f06483, 0xdb76, 0x40b7, { 0xb7, 0x45, 0xf5, 0x91, 0xfa, 0xe5, 0x5f, 0xc9 } };
 
-    // Bedrock can sample a mouse throughout suspension but dispatch its
-    // cumulative wheel delta only when pointer capture resumes. Remember the
-    // newest reading already seen with the menu open. Match that exact sample
-    // on the dispatch thread, never the first new gameplay reading.
-    struct MenuWheelReading
+    // Bedrock can dispatch a cumulative wheel delta on recapture. Match
+    // the exact reading on the dispatch thread, independently for each mouse.
+    class MenuWheelReading
     {
-        std::atomic<uint64_t> latest{};
-        static inline thread_local uint64_t current = 0;
-
-        void Observe(uint64_t timestamp, bool open)
+        struct Reading
         {
-            current = timestamp;
-            auto last = latest.load();
-            if (open)
-            {
-                while (timestamp > last && !latest.compare_exchange_weak(last, timestamp)) {}
-            }
-            else if (last && timestamp > last)
-                latest.compare_exchange_strong(last, 0);
+            APP_LOCAL_DEVICE_ID device;
+            uint64_t timestamp;
+        };
+        static inline thread_local Reading current_{};
+        std::array<Reading, 32> devices_{};
+        std::mutex mutex_;
+        std::atomic<bool> pending_{false};
+
+        static bool Same(const APP_LOCAL_DEVICE_ID& a, const APP_LOCAL_DEVICE_ID& b)
+        {
+            return std::memcmp(a.value, b.value, sizeof(a.value)) == 0;
         }
 
-        bool Repeated() const { return current && current == latest.load(); }
+    public:
+        bool Pending() const { return pending_.load(); }
+
+        void Reset()
+        {
+            std::lock_guard lock(mutex_);
+            devices_ = {};
+            pending_.store(false);
+            current_ = {};
+        }
+
+        void Observe(const APP_LOCAL_DEVICE_ID& device, uint64_t timestamp, bool open)
+        {
+            current_ = {};
+            if (!timestamp || Same(device, {})) return;
+            std::lock_guard lock(mutex_);
+            auto* oldest = &devices_.front();
+            for (auto& sample : devices_)
+            {
+                if (sample.timestamp < oldest->timestamp) oldest = &sample;
+                if (!Same(device, sample.device)) continue;
+                if (open) sample.timestamp = (std::max)(sample.timestamp, timestamp);
+                else if (timestamp > sample.timestamp)
+                {
+                    sample = {};
+                    pending_.store(std::any_of(devices_.begin(), devices_.end(),
+                        [](const Reading& item) { return item.timestamp != 0; }));
+                }
+                if (timestamp == sample.timestamp) current_ = sample;
+                return;
+            }
+            if (!open) return;
+            // Keep storage bounded even as devices disconnect. Unknown or
+            // evicted samples pass through, never matching by time alone.
+            *oldest = current_ = {device, timestamp};
+            pending_.store(true);
+        }
+
+        bool Repeated()
+        {
+            if (!current_.timestamp || !Pending()) return false;
+            std::lock_guard lock(mutex_);
+            for (const auto& sample : devices_)
+                if (sample.timestamp == current_.timestamp && Same(sample.device, current_.device)) return true;
+            return false;
+        }
     };
     MenuWheelReading g_menuWheelReading;
 
@@ -2342,14 +2385,22 @@ namespace
         }
 
         const bool open = g_menuOpen.load();
-        if (open || g_menuWheelReading.latest.load())
+        if (open || g_menuWheelReading.Pending())
         {
             // Use the public SDK interface even for V2 readings. Unsupported
             // interfaces cannot identify a replay and must pass through.
             Microsoft::WRL::ComPtr<IGameInputReading> sample;
             if (reading) reading->QueryInterface(IID_PPV_ARGS(&sample));
-            g_menuWheelReading.Observe(sample ? sample->GetTimestamp() : 0, open);
+            Microsoft::WRL::ComPtr<IGameInputDevice> device;
+            if (sample) sample->GetDevice(&device);
+            const auto* info = device ? device->GetDeviceInfo() : nullptr;
+            if (info && info->infoSize >= offsetof(GameInputDeviceInfo, deviceId) + sizeof(info->deviceId))
+            {
+                g_menuWheelReading.Observe(info->deviceId, sample->GetTimestamp(), open);
+                return;
+            }
         }
+        g_menuWheelReading.Observe({}, 0, open);
 
         // Keep each device's cumulative reading intact, including during Zoom.
         // Muting is done after the game computes its delta; this also leaves
@@ -4262,14 +4313,14 @@ namespace
         return true;
     }
 
-    void SuspendMenu()
+    void SuspendMenu(bool keepNotice = false)
     {
         menupresent::resumeFrame.Cancel();
         if (g_menuSuspended)
         {
             // A notice-only foreground frame can arrive before input resumes.
             // A second interruption invalidates that sample as well.
-            if (std::atomic_load(&menupresent::noticePixels))
+            if (!keepNotice && std::atomic_load(&menupresent::noticePixels))
                 menupresent::presentedMenu.ConfirmNotice(++menupresent::menuSerial, {}, false);
             return;
         }
@@ -4277,7 +4328,7 @@ namespace
         g_menuSuspended = true;
         menupresent::drawing.store(false);
         menupresent::MenuFrame shown;
-        g_menuSession = menupresent::presentedMenu.Reset(&shown);
+        g_menuSession = menupresent::presentedMenu.Reset(&shown, false, keepNotice);
         const float opacity = shown.bitmap ? shown.opacity : g_menuVisibility.from;
         if (shown.bitmap && shown.bitmap->state)
         {
@@ -4324,11 +4375,43 @@ namespace
         LogZoomStatus("client-menu-suspended");
     }
 
+    bool FreshPresentation(ULONGLONG now, ULONGLONG last)
+    {
+        return last && (last >= now || now - last < 300);
+    }
+
+    // Before the first menu commit and after dismissal the same composition
+    // target carries just the sharp banner. A menu commit adds artwork under
+    // it atomically, even when the worker trails several game presentations.
+    void UpdateStandaloneNotice(HWND game)
+    {
+        using namespace menupresent;
+        const bool menu = drawing.load() || g_menuOpen.load();
+        if (menu && g_menuOverlay.VisibleMenu()) return;
+        const auto active = std::atomic_load(&noticePixels);
+        const auto sample = presentedMenu.ForegroundNotice(active);
+        const auto eligible = [&]
+        {
+            return game && game == menupresent::window.load() && observing.load() &&
+                GetForegroundWindow() == game && FreshPresentation(GetTickCount64(), lastFrame.load());
+        };
+        if (sample.pixels)
+        {
+            const HRESULT result = eligible() ?
+                g_menuOverlay.Present(game, {}, 0, 0, eligible, sample, menu) : S_FALSE;
+            if (result == S_OK && eligible()) return;
+            if (FAILED(result)) sample.Committed(result, false, GetTickCount64());
+            presentedMenu.ConfirmNotice(++menuSerial, {}, false);
+        }
+        if (menu && g_menuOverlay.Artwork()) g_menuOverlay.Park();
+        else if (g_menuOverlay.Window()) g_menuOverlay.Hide();
+    }
+
     void ClearMenuFrame()
     {
         menupresent::drawing.store(false);
-        g_menuOverlay.Hide();
         g_menuSession = menupresent::presentedMenu.Reset();
+        UpdateStandaloneNotice(menupresent::window.load());
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuVisibility = {};
         g_menuOpeningPending = false;
@@ -4374,7 +4457,7 @@ namespace
     void HideMenuOverlay()
     {
         menupresent::presentedMenu.SetPassive({});
-        g_menuOverlay.Park();
+        if (g_menuOverlay.VisibleMenu()) g_menuOverlay.Park();
     }
 
     void DismissMenu(bool animate)
@@ -4400,7 +4483,7 @@ namespace
         const bool gameplay = screen == screens::State::Gameplay;
         if (g_menuOpen.load() && (!focused || !gameplay))
         {
-            SuspendMenu();
+            SuspendMenu(focused && screen == screens::State::MinecraftScreen);
             if (!focused || screen == screens::State::MinecraftScreen)
             {
                 g_menuResumeDeadline = 0;
@@ -4688,7 +4771,7 @@ namespace
     }
 
     template<typename HostValid>
-    void InterruptMenuOverlay(HWND game, HostValid hostValid)
+    void InterruptMenuOverlay(HWND game, HostValid hostValid, bool keepNotice = false)
     {
         if (!g_menuOpen.load())
         {
@@ -4698,7 +4781,7 @@ namespace
         }
         // Retire input at the first observed loss, even if the foreground
         // changes again before MenuHostAvailable runs in this worker tick.
-        SuspendMenu();
+        SuspendMenu(keepNotice);
         POINT origin{};
         SIZE size{};
         if (!hostValid() || !MenuOverlay::Bounds(game, origin, size)) HideMenuOverlay();
@@ -4734,7 +4817,8 @@ namespace
         SIZE size{};
         if (!hostValid() || !MenuOverlay::Bounds(game, origin, size))
         {
-            InterruptMenuOverlay(game, [] { return false; });
+            InterruptMenuOverlay(game, [] { return false; },
+                MenuFocused(game) && screens::ReadState() == screens::State::MinecraftScreen);
             return;
         }
         const bool active = focused();
@@ -4762,7 +4846,7 @@ namespace
             };
             if (g_menuOverlay.Artwork() &&
                 g_menuOverlay.Refresh(game, g_menuPainter, [] { return MenuView(); }, g_menuScroll,
-                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur, notice))
+                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur, notice, g_menuSize))
                 presentedMenu.SetPassive(g_menuOverlay.Artwork(), g_menuOverlay.Opacity());
             if (interrupted || (active && !eligible())) InterruptMenuOverlay(game, hostValid);
             return;
@@ -5071,11 +5155,6 @@ namespace
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>(std::move(menu)));
         g_menuDirty = false;
         return true;
-    }
-
-    bool FreshPresentation(ULONGLONG now, ULONGLONG last)
-    {
-        return last && (last >= now || now - last < 300);
     }
 
     struct NoticeSession
@@ -5741,6 +5820,7 @@ namespace
                 notification.Startup(ready);
             }
             else notification.AdvanceClosing(GetTickCount64(), foreground);
+            UpdateStandaloneNotice(gameWindow);
             if (cameraRotationReady)
             {
                 const HWND eligible = active && g_zoom.active && !g_zoomRestorePending ? gameWindow : nullptr;
@@ -5754,7 +5834,8 @@ namespace
             UpdateZoomDiagnostics();
             WaitForWorkerInput(workerTimer, g_fovScan.result == FovScanResult::Running ||
                 (g_zoom.transitionActive && !g_zoomRestorePending) ? 1 :
-                g_menuOpen.load() || menupresent::drawing.load() ? 4 : 16);
+                g_menuOpen.load() || menupresent::drawing.load() ||
+                notification.animation.kind != Notice::None ? 4 : 16);
         }
 
         g_zoomWorkerThread.store(0);
@@ -5769,6 +5850,7 @@ namespace
         const auto waitForRestoration = [&]
         {
             notification.AdvanceClosing(GetTickCount64(), IsGameActive(menupresent::window.load()));
+            UpdateStandaloneNotice(menupresent::window.load());
             MSG pending{};
             while (PeekMessageW(&pending, nullptr, 0, 0, PM_REMOVE))
             {
@@ -5817,6 +5899,7 @@ namespace
         // Only the presenter remains while a healthy foreground can still
         // show Closing. Gate contention never postpones the restores above.
         while (notification.pendingClosing || notification.gate) waitForRestoration();
+        g_menuOverlay.Hide();
         while (!menupresent::Stop(g_module, moduleSize))
         {
             menuRestore.Report("client-menu-hook-restore-pending");
@@ -5858,7 +5941,7 @@ static DWORD InitializeGameMod()
 
     InterlockedExchange(&g_stopRequested, 0);
     g_menuOpen.store(false);
-    g_menuWheelReading.latest.store(0);
+    g_menuWheelReading.Reset();
     g_zoomEnabled.store(true);
     g_menuNavigation.Show(Page::Home);
     g_menuEditing = false;

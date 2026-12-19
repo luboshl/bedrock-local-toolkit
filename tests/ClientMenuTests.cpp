@@ -473,10 +473,23 @@ void TestMenuOverlay(const Painter& painter)
         Check(painter.DrawNotice(banner, Notice::Started), "paint the overlapping startup banner");
     }
     startup->animation.kind = Notice::Started;
-    const auto correction = NoticeSample{startup, .83f, {640, 360}};
-    Check(overlay.Present(game, image, .47f, 0, [&] { return valid; }, correction) == S_OK &&
+    const auto notice = NoticeSample{startup, .83f, {640, 360}, true};
+    const auto window = overlay.Window();
+    Check(overlay.Present(game, {}, 0, 0, [&] { return valid; }, notice) == S_OK &&
+        overlay.Window() == window && !overlay.Artwork() && IsWindowVisible(window),
+        "a standalone startup banner stays visible on dismissal");
+    Check(overlay.Present(game, image, .47f, 0, [&] { return valid; }, notice) == S_OK &&
+        overlay.Window() == window &&
         overlay.Artwork() == image && overlay.Opacity() == .47f,
         "an updated banner can cover the retained page without changing menu geometry");
+    overlay.Park();
+    Check(overlay.Present(game, {}, 0, 0, [&] { return valid; }, notice, true) == S_OK &&
+        IsWindowVisible(window) && !overlay.VisibleMenu() && overlay.Artwork() == image &&
+        overlay.Opacity() == .47f, "a foreground native screen shows only startup, preserving the parked page");
+    overlay.Park();
+    Check(!IsWindowVisible(window) && overlay.Artwork() == image &&
+        overlay.Present(game, image, .47f, 0, [&] { return valid; }) == S_OK && overlay.VisibleMenu(),
+        "focus loss hides the standalone banner and gameplay restores the parked menu without the banner");
     overlay.SyncVisible(game, {}, [&] { return valid; });
     ++snapshots;
     const auto popup = overlay.Window();
@@ -492,12 +505,27 @@ void TestMenuOverlay(const Painter& painter)
         return GetWindowRect(game, &expected) && GetWindowRect(popup, &rect) && EqualRect(&expected, &rect);
     };
     Check(matches() && show() && snapshots == 1, "a stationary overlay reuses its raster");
+    view.navigation.index = 1;
+    const auto refreshSelection = [&](int width, int height, bool resized)
+    {
+        std::vector<BYTE> expected(width * height * 4), other(expected);
+        Check(MenuOverlay::Paint(expected.data(), width, height, painter, view, 250, resized) &&
+            MenuOverlay::Paint(other.data(), width, height, painter, view, 250, !resized) &&
+            (resized || expected != other), "keyboard selection can be scrolled offscreen");
+        overlay.Invalidate();
+        Check(overlay.Refresh(game, painter, [&] { return view; }, 250, true,
+            [&] { return valid; }, blur, {}, {640, 360}) && overlay.Artwork()->bgra == expected,
+            "only a client resize reveals a scrolled-away keyboard selection");
+    };
+    refreshSelection(640, 360, false);
     Check(SetWindowPos(game, nullptr, -480, -80, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) &&
         show() && matches() && snapshots == 1, "follow negative desktop coordinates without repainting");
     Check(SetWindowPos(game, nullptr, 0, 0, 480, 720, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) &&
         show() && matches() && snapshots == 2, "repaint a resized client at the new dimensions");
     Check(SetWindowPos(popup, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) &&
         show() && (GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_TOPMOST), "recover a demoted passive menu");
+    refreshSelection(480, 720, true);
+    refreshSelection(480, 720, true);
     view.navigation.Show(Page::General);
     view.values[BlurStrength] = L"3";
     view.progress[BlurStrength] = 3.f / 8;

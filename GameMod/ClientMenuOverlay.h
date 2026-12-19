@@ -12,7 +12,7 @@
 namespace clientmenu
 {
     // One worker-owned composition target, retained across focus changes.
-    // The game buffer contains only the scene, its blur and game notices.
+    // The game buffer supplies the scene and blur for both menu and startup.
     class MenuOverlay
     {
         template<typename T> using Ptr = Microsoft::WRL::ComPtr<T>;
@@ -28,6 +28,7 @@ namespace clientmenu
         NoticeSample notice_;
         SIZE painted_{};
         bool dirty_ = false;
+        bool standalone_ = false;
 
         bool Initialize()
         {
@@ -94,6 +95,7 @@ namespace clientmenu
     public:
         HWND Window() const { return window_; }
         const auto& Artwork() const { return shown_; }
+        bool VisibleMenu() const { return shown_ && !standalone_ && IsWindowVisible(window_); }
         float Opacity() const { return opacity_; }
         void Invalidate() { dirty_ = true; }
 
@@ -105,6 +107,7 @@ namespace clientmenu
         void Hide()
         {
             shown_.reset();
+            standalone_ = false;
             notice_ = {};
             painted_ = {};
             dirty_ = false;
@@ -144,19 +147,21 @@ namespace clientmenu
 
         template<typename Eligible>
         HRESULT Present(HWND game, const std::shared_ptr<const MenuPixels>& image,
-            float opacity, float offset, Eligible eligible, const NoticeSample& notice = {})
+            float opacity, float offset, Eligible eligible, const NoticeSample& notice = {}, bool parkMenu = false)
         {
             DpiScope dpi(game);
             POINT origin{};
             SIZE size{};
-            if (!dpi.previous || !image || !Bounds(game, origin, size) || !eligible()) return S_FALSE;
+            if (!dpi.previous || (!image && !notice.pixels) || !Bounds(game, origin, size) || !eligible()) return S_FALSE;
             if (!window_ && !Initialize())
             {
                 Hide();
                 return E_NOINTERFACE;
             }
             const bool resize = !surface_ || size.cx != painted_.cx || size.cy != painted_.cy;
-            if (resize || image != shown_ || opacity != opacity_ || offset != offset_ || notice != notice_)
+            const bool change = image ? standalone_ || image != shown_ || opacity != opacity_ || offset != offset_
+                                      : !standalone_;
+            if (resize || change || notice != notice_)
             {
                 auto next = surface_;
                 if (resize)
@@ -176,11 +181,18 @@ namespace clientmenu
                 if (FAILED(hr = device_->Commit())) return hr;
                 surface_ = std::move(next);
                 painted_ = size;
+                standalone_ = !image;
+                notice_ = notice;
+                if (parkMenu) dirty_ |= resize;
+                else dirty_ = false;
+            }
+            // Native screens can still show a foreground notice. Keep the
+            // parked menu and its pose ready for a gameplay presentation.
+            if (!parkMenu)
+            {
                 shown_ = image;
                 opacity_ = opacity;
                 offset_ = offset;
-                notice_ = notice;
-                dirty_ = false;
             }
             RECT old{};
             if (!GetWindowRect(window_, &old) || old.left != origin.x || old.top != origin.y ||
@@ -188,13 +200,14 @@ namespace clientmenu
                 !IsWindowVisible(window_) || !(GetWindowLongPtrW(window_, GWL_EXSTYLE) & WS_EX_TOPMOST))
                 if (!SetWindowPos(window_, HWND_TOPMOST, origin.x, origin.y, size.cx, size.cy,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW)) return E_FAIL;
+            notice.Committed(S_OK, game == GetForegroundWindow(), GetTickCount64());
             return S_OK;
         }
 
         template<typename Eligible>
         HRESULT SyncVisible(HWND game, const NoticeSample& notice, Eligible eligible)
         {
-            if (!shown_ || !IsWindowVisible(window_)) return S_OK;
+            if (!VisibleMenu()) return S_OK;
             // Keep the popup aligned even when the game stops presenting.
             // Present skips painting when only the client origin changed.
             // Updating a banner must not cancel a pending slide or settings redraw.
@@ -208,7 +221,7 @@ namespace clientmenu
         // geometry without granting input or advancing the foreground clocks.
         template<typename Snapshot, typename Eligible>
         bool Refresh(HWND game, const Painter& painter, Snapshot snapshot, float scroll,
-            bool revealSelection, Eligible eligible, int blur, const NoticeSample& notice = {})
+            bool revealSelection, Eligible eligible, int blur, const NoticeSample& notice = {}, SIZE layoutSize = {})
         {
             DpiScope dpi(game);
             POINT origin{};
@@ -223,7 +236,11 @@ namespace clientmenu
                 raster->height = size.cy;
                 raster->blur = float(blur);
                 raster->bgra.resize(size_t(size.cx) * size.cy * 4);
-                if (!Paint(raster->bgra.data(), size.cx, size.cy, painter, snapshot(), scroll, revealSelection))
+                // Match PublishClientMenu: reveal keyboard selection on a
+                // real layout change only. A wheel can scroll it offscreen.
+                // Compare with the foreground layout across repeated repaints.
+                const bool resized = layoutSize.cx != size.cx || layoutSize.cy != size.cy;
+                if (!Paint(raster->bgra.data(), size.cx, size.cy, painter, snapshot(), scroll, resized && revealSelection))
                     return false;
                 return Present(game, raster, opacity_, 0, eligible, notice) == S_OK;
             }

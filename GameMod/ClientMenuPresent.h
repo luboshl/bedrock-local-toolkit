@@ -234,15 +234,18 @@ namespace clientmenu
         class PresentedMenu
         {
         public:
-            uint64_t Reset(MenuFrame* lastShown = nullptr, bool resuming = false)
+            uint64_t Reset(MenuFrame* lastShown = nullptr, bool resuming = false, bool keepNotice = false)
             {
                 std::lock_guard lock(mutex_);
                 pending_ = {};
                 if (lastShown)
                 {
                     *lastShown = shown_;
-                    notice_ = {};
-                    noticeSerial_ = menuSerial.load();
+                    if (!keepNotice)
+                    {
+                        notice_ = {};
+                        noticeSerial_ = menuSerial.load();
+                    }
                 }
                 if (lastShown && shown_.bitmap) handoff_ = shown_;
                 else if (!resuming && !lastShown) handoff_ = {};
@@ -266,14 +269,11 @@ namespace clientmenu
                 return shown_.bitmap || handoff_.bitmap;
             }
 
-            // The first visible notice still needs the game presentation.
-            // Once the menu has committed, keep the moving banner on the
-            // same surface as the artwork. A failed or occluded presentation
-            // can clear the visible sample without changing this decision.
-            bool RetainNotice(const std::shared_ptr<const NoticePixels>& active)
+            // The sharp startup banner has one owner throughout its life,
+            // including the outgoing slide when Closing interrupts it.
+            static bool RetainNotice(const std::shared_ptr<const NoticePixels>& active)
             {
-                return active && active->animation.kind == Notice::Started &&
-                    active->firstPresented.load() && HasArtwork();
+                return active && (active->animation.kind == Notice::Started || active->outgoing);
             }
 
             // Notice-only frames can precede the first interactive frame on
@@ -284,12 +284,14 @@ namespace clientmenu
                 if (serial <= noticeSerial_) return;
                 noticeSerial_ = serial;
                 notice_ = visible ? sample : NoticeSample{};
+                notice_.serial = serial;
             }
 
             NoticeSample ForegroundNotice(const std::shared_ptr<const NoticePixels>& active)
             {
                 std::lock_guard lock(mutex_);
-                return active && active == notice_.pixels ? notice_ : NoticeSample{};
+                return active && notice_.retained &&
+                    (active == notice_.pixels || active->outgoing == notice_.pixels) ? notice_ : NoticeSample{};
             }
 
             // Select the blur source independently of the notice. Failed
@@ -559,7 +561,7 @@ namespace clientmenu
                             drawn = presentedMenu.DrawScene(menuFrame, allowHeld, notice != nullptr,
                                 [&](const MenuFrame& scene)
                                 {
-                                    const bool retain = scene.bitmap && presentedMenu.RetainNotice(notice);
+                                    const bool retain = presentedMenu.RetainNotice(notice);
                                     std::lock_guard lock(graphicsMutex);
                                     return painter.Draw(chain3.Get(), candidate.Get(), scene.bitmap, notice,
                                         &progress, scene.opacity, 0, false, &sampledNotice, retain);
@@ -575,8 +577,12 @@ namespace clientmenu
             const auto now = GetTickCount64();
             if (notice)
             {
-                notice->Presented(progress, drawn, result, foreground, now, menuFrame.serial);
-                presentedMenu.ConfirmNotice(menuFrame.serial, sampledNotice, foreground && drawn == S_OK && result == S_OK);
+                const bool visible = foreground && drawn == S_OK && result == S_OK;
+                // The verified game frame establishes eligibility. Only the
+                // worker can confirm visibility of retained sharp pixels.
+                if (!visible || !sampledNotice.retained)
+                    notice->Presented(progress, drawn, result, foreground, now, menuFrame.serial);
+                presentedMenu.ConfirmNotice(menuFrame.serial, sampledNotice, visible);
             }
             presentedMenu.Submit(menuFrame, drawn, result, foreground);
             if (foreground && result == S_OK)

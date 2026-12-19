@@ -243,20 +243,47 @@ namespace
         fixture.SetStack(fixture.global, shared.data(), 3, 4);
         g_menuOpen.store(false);
         Check(!MenuSuppressesNativeWheel(), "closing after focus loss releases the hotbar");
-        g_menuWheelReading.Observe(101, true);
-        g_menuWheelReading.Observe(77, true);
-        g_menuWheelReading.Observe(77, false);
-        Check(!MenuSuppressesNativeWheel(), "an older reading from another mouse passes through");
-        g_menuWheelReading.Observe(101, false);
+        const APP_LOCAL_DEVICE_ID a{{1}}, b{{2}}, c{{3}};
+        g_menuWheelReading.Reset();
+        g_menuWheelReading.Observe(b, 77, true);
+        g_menuWheelReading.Observe(a, 101, true);
+        g_menuWheelReading.Observe(b, 77, false);
+        Check(MenuSuppressesNativeWheel(), "a newer reading on another mouse cannot hide a replay");
+        g_menuWheelReading.Observe(c, 101, false);
+        Check(!MenuSuppressesNativeWheel(), "the same timestamp on an unrelated device passes through");
+        g_menuWheelReading.Observe(a, 101, false);
         Check(MenuSuppressesNativeWheel(), "a replay after recapture cannot scroll the hotbar");
         fixture.SetStack(fixture.global, shared.data(), 4, 4);
         Check(!MenuSuppressesNativeWheel(), "a replay never suppresses native screen input");
         fixture.SetStack(fixture.global, shared.data(), 3, 4);
-        g_menuWheelReading.Observe(0, false);
-        Check(!MenuSuppressesNativeWheel(), "an unidentifiable reading cannot be suppressed");
-        g_menuWheelReading.Observe(102, false);
-        Check(!MenuSuppressesNativeWheel() && !g_menuWheelReading.latest.load(),
+        g_menuWheelReading.Observe({}, 101, false);
+        Check(!MenuSuppressesNativeWheel(), "a missing device cannot identify a replay");
+        g_menuWheelReading.Observe(a, 0, false);
+        Check(!MenuSuppressesNativeWheel(), "a missing timestamp cannot identify a replay");
+        g_menuWheelReading.Observe(b, 77, false);
+        std::thread dispatch([&]
+        {
+            Check(!g_menuWheelReading.Repeated(), "the current reading belongs to the calling thread");
+            g_menuWheelReading.Observe(b, 78, false);
+            Check(!g_menuWheelReading.Repeated(), "a new reading on the second mouse passes through");
+        });
+        dispatch.join();
+        Check(!MenuSuppressesNativeWheel(), "retirement invalidates stale samples across dispatch threads");
+        g_menuWheelReading.Observe(a, 101, false);
+        Check(MenuSuppressesNativeWheel(), "retiring a second mouse leaves the first replay protected");
+        g_menuWheelReading.Observe(a, 102, false);
+        Check(!MenuSuppressesNativeWheel() && !g_menuWheelReading.Pending(),
             "the first new gameplay reading is immediately available");
+        g_menuWheelReading.Observe(b, 80, true);
+        g_menuWheelReading.Reset();
+        g_menuWheelReading.Observe(b, 80, false);
+        Check(!MenuSuppressesNativeWheel(), "no retained device identity survives a reset");
+        for (BYTE id = 1; id <= 40; ++id) g_menuWheelReading.Observe({{id}}, id, true);
+        g_menuWheelReading.Observe(a, 1, false);
+        Check(!MenuSuppressesNativeWheel(), "an evicted mouse passes through");
+        g_menuWheelReading.Observe({{40}}, 40, false);
+        Check(MenuSuppressesNativeWheel(), "a recent mouse stays protected after device churn");
+        g_menuWheelReading.Reset();
 
         g_zoomConfig = {};
         for (const int key : {g_zoomConfig.zoomKey, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10})

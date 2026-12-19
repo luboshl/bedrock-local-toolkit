@@ -99,6 +99,13 @@ namespace clientmenu
         float progress = 0;
         D2D1_SIZE_U size{};
         bool retained = false;
+        uint64_t serial = 0;
+
+        void Committed(HRESULT result, bool foreground, ULONGLONG now) const
+        {
+            if (pixels && retained)
+                pixels->Presented(progress, result, S_OK, foreground, now, serial);
+        }
 
         bool operator==(const NoticeSample& other) const
         {
@@ -149,13 +156,11 @@ namespace clientmenu
         std::shared_ptr<const MenuPixels> uploaded_;
         Ptr<ID2D1Bitmap1> banner_;
         std::shared_ptr<const NoticePixels> bannerPixels_;
-        Ptr<ID2D1CommandList> correction_;
         NoticeSample recorded_;
 
         HRESULT PrepareNotice(ID2D1DeviceContext* canvas, const NoticeSample& sample)
         {
             if (sample == recorded_) return S_OK;
-            correction_.Reset();
             recorded_ = {};
             if (!sample.pixels)
             {
@@ -174,18 +179,6 @@ namespace clientmenu
                 if (FAILED(hr)) return hr;
                 bannerPixels_ = pixels;
             }
-            Ptr<ID2D1CommandList> commands;
-            HRESULT hr = canvas->CreateCommandList(&commands);
-            if (FAILED(hr)) return hr;
-            canvas->SetTarget(commands.Get());
-            canvas->BeginDraw();
-            canvas->SetTransform(D2D1::Matrix3x2F::Identity());
-            NoticeSample::Draw(canvas, banner_.Get(), D2D1::RectF(0, 0,
-                float(sample.size.width), float(sample.size.height)), sample.progress, pixels->animation.kind);
-            hr = canvas->EndDraw();
-            canvas->SetTarget(nullptr);
-            if (FAILED(hr) || FAILED(hr = commands->Close())) return hr;
-            correction_ = std::move(commands);
             recorded_ = sample;
             return S_OK;
         }
@@ -196,6 +189,13 @@ namespace clientmenu
         {
             const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            if (!menu && uploaded_)
+            {
+                interface_.Reset();
+                background_.Reset();
+                pageMask_.Reset();
+                uploaded_.reset();
+            }
             if (menu && menu != uploaded_)
             {
                 uploaded_.reset();
@@ -219,7 +219,7 @@ namespace clientmenu
             return PrepareNotice(canvas, notice);
         }
 
-        void Draw(ID2D1DeviceContext* canvas, D2D1_SIZE_U size, const MenuPixels* menu,
+        void DrawMenu(ID2D1DeviceContext* canvas, D2D1_SIZE_U size, const MenuPixels* menu,
             float opacity, float offset) const
         {
             const float margin = (1.f - MenuScale(opacity)) * .5f;
@@ -245,17 +245,23 @@ namespace clientmenu
                     D2D1_INTERPOLATION_MODE_LINEAR);
                 canvas->PopLayer();
             }
-            if (correction_)
+        }
+
+        void Draw(ID2D1DeviceContext* canvas, D2D1_SIZE_U size, const MenuPixels* menu,
+            float opacity, float offset) const
+        {
+            if (menu) DrawMenu(canvas, size, menu, opacity, offset);
+            if (recorded_.pixels)
             {
-                // Source-atop keeps menu alpha M.a. Its premultiplied color
-                // becomes N*M.a + M*(1-N.a). Over the game-rendered notice N
-                // this gives exactly N over M over the blurred game scene.
+                // One full sharp banner, including the area outside the menu.
+                // Menu arrival or dismissal never transfers pixels between surfaces.
                 D2D1_MATRIX_3X2_F saved{};
                 canvas->GetTransform(&saved);
                 canvas->SetTransform(D2D1::Matrix3x2F::Scale(float(size.width) / recorded_.size.width,
                     float(size.height) / recorded_.size.height) * saved);
-                canvas->DrawImage(correction_.Get(), nullptr, nullptr, D2D1_INTERPOLATION_MODE_LINEAR,
-                    recorded_.retained ? D2D1_COMPOSITE_MODE_SOURCE_OVER : D2D1_COMPOSITE_MODE_SOURCE_ATOP);
+                NoticeSample::Draw(canvas, banner_.Get(), D2D1::RectF(0, 0,
+                    float(recorded_.size.width), float(recorded_.size.height)),
+                    recorded_.progress, recorded_.pixels->animation.kind);
                 canvas->SetTransform(saved);
             }
         }

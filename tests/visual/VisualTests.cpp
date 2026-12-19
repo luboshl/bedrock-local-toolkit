@@ -429,23 +429,41 @@ namespace
             {
                 const double time = notice->animation.start + elapsed;
                 menuOpacity.store(elapsed == 130 ? .85f : 1.f);
-                const auto reference = surface.Render(menu, notice, 0, true, nullptr, time);
-                NoticeSample sample;
-                together = surface.Render(menu, notice, 0, false, &sample, time);
-                Require(sample.pixels == notice && sample.progress == notice->Progress(time),
-                    "Missing confirmed banner sample");
-                WarpSurface::Composite(together, menu, sample);
-                const auto differences = Differences(together, reference, 2);
-                std::printf("Layered Home and startup at %d ms: %zu differing pixels\n", elapsed, differences);
-                Require(differences == 0, "Retained Home obscured the notification");
-                auto returned = surface.Render(menu, notice, 0, false, &sample, time, true);
-                Require(sample.retained, "The returning banner must share the menu surface");
-                WarpSurface::Composite(returned, menu, sample);
+                NoticeSample shown;
+                auto alone = surface.Render({}, notice, 0, false, &shown, time, true);
+                Require(shown.retained && shown.progress == notice->Progress(time),
+                    "Missing standalone banner");
+                WarpSurface::Composite(alone, {}, shown);
+                const auto standaloneReference = surface.Render({}, notice, 0, true, nullptr, time);
                 // The transparent intermediate rounds both color and alpha
-                // before desktop blending, including two partial opacities.
-                const auto returnedDifferences = Differences(returned, reference, elapsed == 130 ? 3 : 2);
-                std::printf("Returning Home and startup at %d ms: %zu differing pixels\n", elapsed, returnedDifferences);
-                Require(returnedDifferences == 0, "The first return obscured the notification");
+                // before desktop blending, including partial entrance opacity.
+                const int tolerance = elapsed == 130 ? 3 : 2;
+                Require(Differences(alone, standaloneReference, tolerance) == 0,
+                    "The standalone surface lost sharp banner pixels");
+                // Delay the next worker update across five game presentations.
+                // Keep the entire committed banner, even outside the Home panel.
+                const auto reference = surface.Render(menu, notice, 0, true, nullptr, time);
+                for (int frame = 0; frame <= 5; ++frame)
+                {
+                    NoticeSample pending;
+                    together = surface.Render(menu, notice, 0, false, &pending, time + frame, true);
+                    Require(pending.retained && pending.pixels == notice, "The sharp banner changed owner");
+                    WarpSurface::Composite(together, menu, shown);
+                    // During entry the game's moving mask can change even
+                    // while the sharp pixels are held. Compare the aligned
+                    // entrance and every frame during the stationary hold.
+                    if (elapsed == 300 || !frame)
+                        Require(Differences(together, reference, tolerance) == 0,
+                            "Home obscured or duplicated the retained notice");
+                    else
+                    {
+                        auto expected = surface.Render(menu, notice, 0, true, nullptr, time + frame, true);
+                        WarpSurface::Composite(expected, {}, shown);
+                        Require(Differences(together, expected, 3) == 0,
+                            "A delayed entrance lost or duplicated sharp pixels");
+                    }
+                }
+                std::printf("Standalone, Home and five delayed startup frames matched at %d ms\n", elapsed);
             }
 #else
             together = surface.Render(menu, notice);

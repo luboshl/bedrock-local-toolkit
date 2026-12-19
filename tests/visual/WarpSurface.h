@@ -129,7 +129,7 @@ public:
         Ptr<ID2D1Device> drawing;
         Check(D2D1CreateDevice(dxgi.Get(), nullptr, &drawing), "Overlay drawing");
         Check(drawing->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas), "Overlay context");
-        const auto size = D2D1::SizeU(menu->width, menu->height);
+        const auto size = menu ? D2D1::SizeU(menu->width, menu->height) : sample.size;
         const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
         Ptr<ID2D1Bitmap1> target, cpu;
         Check(canvas->CreateBitmap(size, nullptr, 0, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,

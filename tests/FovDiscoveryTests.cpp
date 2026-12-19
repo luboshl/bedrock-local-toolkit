@@ -1062,7 +1062,8 @@ namespace
                 "a startup notice still includes the held menu blur during activation");
             auto startup = std::make_shared<NoticePixels>();
             startup->animation.kind = Notice::Started;
-            Check(!suspended.RetainNotice(startup), "the first arrival still requires a visible game presentation");
+            Check(suspended.RetainNotice(startup) && !suspended.ForegroundNotice(startup).pixels,
+                "the first arrival still requires a visible game presentation");
             startup->firstPresented.store(10);
             Check(suspended.RetainNotice(startup), "draw the returning banner over the already retained menu");
             const NoticeSample banner{startup, .84f, {640, 360}, true};
@@ -1141,17 +1142,31 @@ namespace
         menu->geometry = std::make_shared<MenuGeometry>(session, 640, 360, view, layout,
             HomeMotion{}, 0, true, nullptr);
         MenuFrame sample{menu, .02f, ++menuSerial};
-        Check(!presentation.RetainNotice(startup), "a standalone banner belongs in the game");
-        startup->Presented(.23f, S_OK, DXGI_STATUS_OCCLUDED, true, 1);
-        Check(!startup->firstPresented, "an occluded first frame cannot transfer the startup clock");
-        startup->Presented(.23f, S_OK, S_OK, true, 2);
-        Check(!presentation.RetainNotice(startup) && presentation.Submit(sample, S_OK, S_OK, true) &&
-            !presentation.RetainNotice(startup), "a queued menu leaves the standalone banner visible");
+        Check(presentation.RetainNotice(startup) && !presentation.ForegroundNotice(startup).pixels,
+            "standalone startup awaits the verified foreground frame");
         const NoticeSample original{startup, .35f, {640, 360}, presentation.RetainNotice(startup)};
+        presentation.ConfirmNotice(sample.serial, original, false);
+        Check(!presentation.ForegroundNotice(startup).pixels && !startup->firstPresented,
+            "an occluded first frame cannot transfer the startup clock");
+        sample.serial = ++menuSerial;
         presentation.ConfirmNotice(sample.serial, original, true);
-        Check(presentation.Complete(presentation.Take(), S_OK, S_OK, true) &&
-            presentation.ForegroundNotice(startup) == original,
-            "the first intersection applies source-atop over an existing game banner");
+        auto shown = presentation.ForegroundNotice(startup);
+        Check(shown == original && !startup->firstPresented, "a game presentation alone cannot start the hold");
+        shown.Committed(E_FAIL, true, 1);
+        Check(!startup->firstPresented && startup->failed, "a failed overlay cannot start startup");
+        sample.serial = ++menuSerial;
+        presentation.ConfirmNotice(sample.serial, original, true);
+        shown = presentation.ForegroundNotice(startup);
+        shown.Committed(S_OK, false, 2);
+        Check(!startup->firstPresented, "a background overlay cannot start startup");
+        sample.serial = ++menuSerial;
+        presentation.ConfirmNotice(sample.serial, original, true);
+        shown = presentation.ForegroundNotice(startup);
+        shown.Committed(S_OK, true, 3);
+        Check(startup->firstPresented == 3 && !startup->failed && presentation.Submit(sample, S_OK, S_OK, true) &&
+            presentation.Complete(presentation.Take(), S_OK, S_OK, true) &&
+            presentation.ForegroundNotice(startup) == shown && shown.retained,
+            "a visible first banner belongs to the same surface before and after the first Home commit");
         // Delay the next surface commit through multiple game frames.
         for (const float progress : {.52f, .8f, 1.f, .94f, .7f})
         {
@@ -1160,6 +1175,9 @@ namespace
             Check(banner.retained && presentation.Submit(sample, S_OK, S_OK, true),
                 "ordinary notice motion never goes behind a committed Home page");
             presentation.ConfirmNotice(sample.serial, banner, true);
+            Check(shown.retained && startup->Displayed() == original.progress &&
+                presentation.ForegroundNotice(startup).retained,
+                "every delayed frame keeps the complete last committed banner");
         }
         Check(presentation.Take().serial == sample.serial && presentation.ForegroundNotice(startup).progress == .7f,
             "the worker catches up to the latest coalesced notice and frame");
@@ -1167,12 +1185,20 @@ namespace
         closing->animation.kind = Notice::Closing;
         closing->firstPresented.store(10);
         Check(!presentation.RetainNotice(closing) && !presentation.ForegroundNotice(closing).pixels,
-            "Closing cannot inherit the startup surface or its last sample");
+            "ordinary Closing does not inherit a startup sample");
+        presentation.Reset();
+        Check(presentation.RetainNotice(startup) && presentation.ForegroundNotice(startup).progress == .7f,
+            "menu dismissal preserves the sharp banner");
+        MenuFrame parked;
+        presentation.Reset(&parked, false, true);
+        Check(presentation.ForegroundNotice(startup).retained && !presentation.Read().geometry,
+            "a native Minecraft screen keeps its foreground notice without menu input");
+        closing->outgoing = startup;
+        Check(presentation.RetainNotice(closing) && presentation.ForegroundNotice(closing).progress == .7f,
+            "interruption preserves the outgoing startup surface until the first Closing frame");
         presentation.ConfirmNotice(++menuSerial, {}, false);
         Check(!presentation.ForegroundNotice(startup).pixels && !presentation.RetainNotice({}),
             "withdrawal clears the visible sample");
-        presentation.Reset();
-        Check(!presentation.RetainNotice(startup), "dismissing the menu restores standalone presentation");
     }
 
     void TestPresentedMenuInput()
@@ -1909,7 +1935,7 @@ namespace
             g_menuFeedback == L"Could not save bedrock-toolkit.ini", "failed saves retain the accepted position");
         FinishSliderDrag();
         g_toolkitConfigPath = config.Path();
-        for (const auto interrupt : {CloseMenu, SuspendMenu})
+        for (const auto interrupt : {CloseMenu, +[] { SuspendMenu(); }})
         {
             config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"3");
             g_menuOpen.store(true);

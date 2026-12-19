@@ -4,17 +4,19 @@ using System.IO;
 
 namespace MinecraftClient.Launcher;
 
+internal sealed class UnsupportedBuildException(string message) : InvalidOperationException(message);
+
 internal static class ModuleStartup
 {
     internal static void ConfirmStart(uint result, Func<bool> active)
     {
         // StartGameMod reports validation failures before a worker can write feature logs.
         if (result == 4)
-            throw new InvalidOperationException("The native module rejected this Minecraft build during compatibility validation.");
+            throw new UnsupportedBuildException("The native module rejected this Minecraft build during compatibility validation.");
         if (result == 0)
             throw new InvalidOperationException("The native module could not start the toolkit worker.");
         if (result != 1 || !active())
-            throw new InvalidOperationException("The toolkit worker did not confirm startup.");
+            throw new InvalidOperationException("The toolkit worker did not confirm startup. Check Client Menu rendering and input initialization in the diagnostics.");
     }
 
     internal static void RequireAssets(string directory)

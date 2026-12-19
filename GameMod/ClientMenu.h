@@ -10,6 +10,32 @@ namespace clientmenu
     constexpr int kDefaultBlur = 3;
     constexpr int kMaxBlur = 8;
 
+    constexpr unsigned kDefaultMainColor = 0x00CCFF;
+
+    inline std::wstring ColorLabel(unsigned rgb)
+    {
+        std::wstring result = L"#000000";
+        for (int i = 6; i > 0; --i, rgb >>= 4) result[i] = L"0123456789ABCDEF"[rgb & 15];
+        return result;
+    }
+
+    inline bool ParseMainColor(const std::wstring& value, unsigned& result)
+    {
+        if (value.size() != 7 || value.front() != L'#') return false;
+        unsigned rgb = 0;
+        for (size_t i = 1; i < value.size(); ++i)
+        {
+            const wchar_t c = value[i];
+            rgb <<= 4;
+            if (c >= L'0' && c <= L'9') rgb |= c - L'0';
+            else if (c >= L'A' && c <= L'F') rgb |= c - L'A' + 10;
+            else if (c >= L'a' && c <= L'f') rgb |= c - L'a' + 10;
+            else return false;
+        }
+        result = rgb;
+        return true;
+    }
+
     struct Motion
     {
         float from = 0, to = 0;
@@ -41,11 +67,10 @@ namespace clientmenu
         return center + (point - center) / MenuScale(opacity);
     }
 
-    constexpr float kPageTravel = .1f;
+    constexpr float kPageTravel = .05f;
     inline float PageTravel(float offset)
     {
-        // Keep the return to Home unchanged.
-        return offset * (offset < 0 ? .2f : kPageTravel);
+        return offset * kPageTravel;
     }
 
     inline float Fade(float distance, float width)
@@ -86,7 +111,19 @@ namespace clientmenu
 
     struct Notification
     {
-        static constexpr double kSlideMs = 220;
+        // Progress is a reversible clock. The first half moves the portrait
+        // down, the second expands the centered capsule and reveals the text.
+        static constexpr double kSlideMs = 440;
+        static float Arrival(float progress)
+        {
+            const float t = (std::max)(0.f, 1 - 2 * progress);
+            return 1 - t * t * t;
+        }
+        static float Expansion(float progress)
+        {
+            const float t = (std::max)(0.f, 2 * progress - 1);
+            return t * t * (3 - 2 * t);
+        }
         Notice kind = Notice::None;
         double start = 0;
         bool announced = false;
@@ -107,19 +144,15 @@ namespace clientmenu
             }
         }
 
-        double Duration() const { return 2 * kSlideMs + (kind == Notice::Closing ? 600 : 5000); }
+        double Duration() const { return 2 * kSlideMs + 5000; }
 
         float Progress(double now) const
         {
             if (kind == Notice::None) return 0;
-            if (outgoing > 0 && now < start)
-            {
-                const float t = std::clamp(float((start - now) / (kSlideMs * outgoing)), 0.f, 1.f);
-                return outgoing * (1 - (1 - t) * (1 - t) * (1 - t));
-            }
             const double elapsed = now - start;
-            const float t = std::clamp(float((std::min)(elapsed, Duration() - elapsed) / kSlideMs), 0.f, 1.f);
-            return 1 - (1 - t) * (1 - t) * (1 - t);
+            if (outgoing > 0 && elapsed < 0)
+                return (std::min)(outgoing, float(-elapsed / kSlideMs));
+            return std::clamp(float((std::min)(elapsed, Duration() - elapsed) / kSlideMs), 0.f, 1.f);
         }
     };
 
@@ -128,7 +161,7 @@ namespace clientmenu
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
         MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize, MenuFpsX, MenuFpsY,
-        OpenKey, CloseKeys, BlurStrength
+        OpenKey, CloseKeys, MainColor, BlurStrength
     };
 
     inline const std::vector<Control>& Controls(Page page)
@@ -139,7 +172,7 @@ namespace clientmenu
             MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov};
         static const std::vector<Control> nametag{Avatar, MenuNametagHud};
         static const std::vector<Control> fps{Avatar, MenuFpsSize, MenuFpsX, MenuFpsY};
-        static const std::vector<Control> general{Avatar, OpenKey, CloseKeys, BlurStrength};
+        static const std::vector<Control> general{Avatar, OpenKey, CloseKeys, BlurStrength, MainColor};
         switch (page)
         {
         case Page::Home: return home;
@@ -255,7 +288,7 @@ namespace clientmenu
             L"Activation key", L"First-person FOV", L"Third-person FOV",
             L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
             L"100 FOV Sensitivity", L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
-            L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Background blur"
+            L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Main Color", L"Background blur"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

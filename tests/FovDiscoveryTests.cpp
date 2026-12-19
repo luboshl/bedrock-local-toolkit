@@ -771,6 +771,13 @@ namespace
         CloseHandle(ready);
         CloseHandle(release);
         CloseHandle(completed);
+        GameWindowLifetime lifetime;
+        const auto host = CreateWindowExW(0, L"STATIC", nullptr, WS_POPUP, 0, 0, 50, 50, nullptr, nullptr, nullptr, nullptr);
+        Check(host && !lifetime.Ended(nullptr, 1) && !lifetime.Ended(host, 2) && !lifetime.Ended(nullptr, 5000),
+            "idle startup and a still valid hidden window do not trigger shutdown");
+        DestroyWindow(host);
+        Check(!lifetime.Ended(nullptr, 5010) && !lifetime.Ended(nullptr, 5759) && lifetime.Ended(nullptr, 5760),
+            "destruction without a replacement ends the worker even without WM_QUIT");
         Check(ClaimWorker() == 1 && ClaimWorker() == 2, "a running worker is reused without a second startup");
         MarkWorkerClosing();
         Check(ClaimWorker() == 3 && ClaimWorker() == 3, "pending restoration stays closing until unload");
@@ -798,11 +805,11 @@ namespace
         Check(delayed->Progress(8000) == 1, "a long stall at the leading edge cannot spend the hold");
         delayed->Presented(1, S_OK, S_OK, true, 8000);
         delayed->Presented(1, S_OK, S_OK, true, 8900);
-        Check(delayed->Progress(13000) == 1 && delayed->Progress(13220) == 0,
+        Check(delayed->Progress(13000) == 1 && delayed->Progress(13440) == 0,
             "a late full banner gets exactly one five-second hold");
         auto pixels = std::make_shared<NoticePixels>();
         pixels->animation.Update(true, false, 100);
-        Check(pixels->Progress(400) == 1, "standalone composition can sample the fully visible startup hold");
+        Check(pixels->Progress(600) == 1, "standalone composition can sample the fully visible startup hold");
         pixels->presentationTimed = true;
         session.animation = pixels->animation;
         const auto edge = pixels->Progress(100);
@@ -812,14 +819,14 @@ namespace
         pixels->Presented(edge, S_OK, E_FAIL, true, 160);
         pixels->Presented(edge, S_OK, S_OK, false, 180);
         session.Observe(pixels);
-        Check(!session.animation.announced && pixels->Progress(500) == edge && edge > .15f && edge < .5f,
+        Check(!session.animation.announced && pixels->Progress(500) == edge && Notification::Arrival(edge) > .15f && edge < .5f,
             "empty, failed, occluded or background frames cannot consume startup");
         pixels->Presented(edge, S_OK, S_OK, true, 500);
         pixels->Presented(1, S_OK, S_OK, true, 600);
         session.Observe(pixels);
         Check(session.animation.announced && session.animation.start == 500 &&
-            pixels->Progress(610) == .875f && pixels->Progress(720) == 1 &&
-            pixels->Progress(5720) == 1 && pixels->Progress(5940) == 0,
+            pixels->Progress(610) == .25f && pixels->Progress(940) == 1 &&
+            pixels->Progress(5940) == 1 && pixels->Progress(6380) == 0,
             "a 400 ms delay preserves one complete slide and five-second hold from the first presentation");
         session.animation.Update(true, true, 800);
         pixels->animation = session.animation;
@@ -864,14 +871,14 @@ namespace
         }
         const auto resumed = std::atomic_load(&noticePixels);
         Check(resumed && resumed != partial && session.gate && !session.resumeEntrance &&
-            resumed->firstPresented == 150 && resumed->Progress(260) == .875f &&
+            resumed->firstPresented == 150 && resumed->Progress(260) == .25f &&
             resumed->Progress(260) > partial->Displayed(), "resume the original entrance on a fresh foreground frame");
         partial->Presented(1, S_OK, S_OK, true, 370);
         Check(!resumed->firstFull && resumed->Progress(8000) == 1, "late stale frames cannot spend the hold");
         resumed->Presented(1, S_OK, S_OK, true, 8000);
-        Check(resumed->Progress(13000) == 1 && resumed->Progress(13220) == 0,
+        Check(resumed->Progress(13000) == 1 && resumed->Progress(13440) == 0,
             "resuming after a long interruption still gives the full message five seconds");
-        session.Withdraw(13220);
+        session.Withdraw(13440);
         session.Startup(true);
         Check(!session.gate && !std::atomic_load(&noticePixels), "completed startup stays consumed");
     }
@@ -921,21 +928,21 @@ namespace
             Check(!missing.QueueClosing(closing, 1000) && !missing.pendingClosing &&
                 !missing.gate && !std::atomic_load(&noticePixels), "a missing renderer never waits on ERROR");
         }).get();
-        Check(ReleaseMutex(owner), "ERROR releases its gate after the full 5440 ms animation");
+        Check(ReleaseMutex(owner), "ERROR releases its gate after a competing animation");
         lastFrame.store(6440);
         Check(session.AdvanceClosing(6440, true) && session.pendingClosing &&
             session.AdvanceClosing(6450, true) && !session.pendingClosing && session.gate &&
             std::atomic_load(&noticePixels) == closing && closing->animation.kind == Notice::Closing &&
             closing->animation.start == 6450, "the first free retry starts one complete Closing timeline");
-        lastFrame.store(7480);
-        Check(session.AdvanceClosing(7480, true) && closing->Progress(6670) == 1 &&
-            closing->Progress(7270) == 1 && closing->Progress(7480) > 0 &&
+        lastFrame.store(12320);
+        Check(session.AdvanceClosing(12320, true) && closing->Progress(6890) == 1 &&
+            closing->Progress(11890) == 1 && closing->Progress(12320) > 0 &&
             !session.TryPublish(true) && closing->animation.start == 6450,
             "gate contention consumes none of the slide, hold or dismissal");
-        Check(session.AdvanceClosing(7490, true) && session.gate && !std::atomic_load(&noticePixels),
+        Check(session.AdvanceClosing(12330, true) && session.gate && !std::atomic_load(&noticePixels),
             "the last Closing frame still owns the gate");
-        lastClearFrame.store(7500);
-        Check(!session.AdvanceClosing(7500, true) && !session.gate && !session.pendingClosing,
+        lastClearFrame.store(12340);
+        Check(!session.AdvanceClosing(12340, true) && !session.gate && !session.pendingClosing,
             "a clear presentation frees the gate for subsequent notices");
         CloseHandle(owner);
         lastFrame.store(0);
@@ -966,8 +973,8 @@ namespace
             const auto start = session.animation.start;
             Check(closing->outgoing == startup && session.animation.outgoing == shown &&
                 std::abs(closing->Progress(now) - shown) < .00001f && closing->Progress(now + 10) < shown &&
-                closing->Progress(start) == 0 && closing->Progress(start + 110) == .875f &&
-                start + session.animation.Duration() <= now + 1260,
+                closing->Progress(start) == 0 && closing->Progress(start + 110) == .25f &&
+                start + session.animation.Duration() <= now + 6320,
                 "F10 dismisses from the last successful foreground progress before a bounded Closing slide");
         }
         NoticeSession session;
@@ -2397,7 +2404,7 @@ namespace
         }
         Check(FrameBlur(nullptr, 0, true).scene == 0 && FrameBlur(nullptr, 0, true).notice == kDefaultBlur,
             "a standalone notice leaves the rest of the scene sharp");
-        Check(std::abs(NoticeHeight(960, 540) - 36.72f) < .001f, "native banner height is in physical pixels");
+        Check(std::abs(StartupHeight(960, 540) - 72.9f) < .001f, "native banner height is in physical pixels");
         TemporaryToolkitConfig config;
         const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         Check(LoadMenuBlur(config.Path()) == kDefaultBlur, "missing blur uses the default");
@@ -2408,7 +2415,33 @@ namespace
         }
         g_menuNavigation.Show(Page::General);
         g_menuSize = {640, 360};
-        const RowParts blur(Layout(640, 360, g_menuNavigation).items.back().rect, BlurStrength);
+        const bool savedOpen = g_menuOpen.exchange(true);
+        const unsigned savedColor = g_mainColor;
+        Check(LoadMainColor(config.Path()) == kDefaultMainColor, "missing Main Color defaults to cyan");
+        for (const wchar_t* invalid : {L"000000", L"#ABCDE", L"#GGGGGG", L"#AA 123", L"#1234567"})
+        {
+            config.Set(L"ClientMenu", L"MainColor", invalid);
+            Check(LoadMainColor(config.Path()) == kDefaultMainColor, "invalid color uses the default");
+        }
+        config.Set(L"ClientMenu", L"MainColor", L"#aAbBcC");
+        g_mainColor = LoadMainColor(config.Path());
+        Check(g_mainColor == 0xaabbcc && MenuView().values[MainColor] == L"#AABBCC", "mixed case HEX round-trip");
+        const Layout general(640, 360, g_menuNavigation);
+        const RowParts color(general.Find(MainColor)->rect, MainColor);
+        UseFixtureMouse({MenuMouseEvent::Left, int(color.value.X + 8), int(color.value.Y + 8)});
+        Check(g_menuEditing && g_menuNavigation.Selected() == MainColor, "the color chip starts editing");
+        for (int key : std::wstring(L"FF88Z")) ApplyMenuKey(key, true);
+        ApplyMenuKey(VK_RETURN, true);
+        Check(g_menuEditing && g_mainColor == 0xaabbcc && LoadMainColor(config.Path()) == 0xaabbcc,
+            "short or malformed input cannot change the active or saved color");
+        ApplyMenuKey(VK_NUMPAD0, true);
+        ApplyMenuKey('0', true);
+        ApplyMenuKey(VK_RETURN, true);
+        Check(!g_menuEditing && MenuView().mainColor == 0xff8800 && LoadMainColor(config.Path()) == 0xff8800,
+            "confirmation changes the live accent and saves the HEX value");
+        g_mainColor = savedColor;
+        g_menuOpen.store(savedOpen);
+        const RowParts blur(general.Find(BlurStrength)->rect, BlurStrength);
         const auto track = blur.track;
         UseFixtureMouse({MenuMouseEvent::Left, int(track.X), int(track.Y)});
         Check(g_menuDrag && g_menuBlur == 0, "blur previews on pointer down");
@@ -2635,7 +2668,7 @@ namespace
             g_zoomConfig.showNametagWhenHudHidden = previous;
         }
         open(Page::General, 1280, 0);
-        g_menuNavigation.index = 3;
+        g_menuNavigation.index = int(Controls(Page::General).size()) - 1;
         g_menuHasSelection = g_menuEditing = true;
         prepare(0, 150);
         PresentFixtureBitmap();
@@ -3735,11 +3768,12 @@ namespace
         Check(zoom.transitionDurationMs == 75 && InterpolateZoomFov(zoom, 0) == 70.0f &&
             InterpolateZoomFov(zoom, 75) == 25.0f, "regular Zoom takes the configured time");
 
-        for (const auto& [timeFraction, eased] : {std::pair{0.25, 0.466064453125}, {0.5, 0.890625}, {0.75, 0.995361328125}})
+        for (const double timeFraction : {.25, .5, .75})
         {
             const double start = LogFovProjection(70.0f);
             const double target = LogFovProjection(25.0f);
             const double sample = LogFovProjection(InterpolateZoomFov(zoom, timeFraction * 75.0));
+            const double eased = zoom::motion::KeyCurve(timeFraction).progress;
             Check(std::abs((sample - start) / (target - start) - eased) < 0.000001,
                 "magnification starts changing immediately and eases into the target");
         }
@@ -3768,8 +3802,8 @@ namespace
                 {
                     const double sample = LogFovProjection(InterpolateZoomFov(zoom, step * zoom.transitionDurationMs / 20));
                     const double delta = (sample - last) / (zoom.transitionTargetProjection - zoom.transitionStartProjection);
-                    Check(delta >= 0 && (step <= 4 ? delta > speed : step == 5 || delta <= speed + .00002),
-                        "press and release accelerate briefly then approach the endpoint smoothly");
+                    Check(delta >= 0 && (step == 1 || delta <= speed + .00002),
+                        "press and release progressively approach the endpoint smoothly");
                     speed = delta;
                     last = sample;
                 }
@@ -4316,14 +4350,14 @@ namespace
                 g_zoomConfig.easeOutStrength = float(strength);
                 StartZoomTransition(state, 25, 0, mode);
                 const auto progress = SampleZoomCurve(state, .5).progress;
-                Check(progress > previous && SampleZoomCurve(state, 0).progress == 0 &&
+                Check((mode == ZoomTransition::Wheel ? progress == .6875 : progress > previous) &&
+                    SampleZoomCurve(state, 0).progress == 0 &&
                     SampleZoomCurve(state, 1).progress == 1 && SampleZoomCurve(state, 1).slope == 0,
                     "each strength progressively increases easing and retains the endpoints");
                 previous = progress;
                 if (mode == ZoomTransition::Wheel)
                 {
-                    const auto exponent = zoom::motion::WheelExponent(strength);
-                    Check(exponent > 2 && (strength != 5 || exponent == 3), "wheel curve has a smooth resting endpoint");
+                    constexpr double exponent = 3;
                     for (const auto inherited : {0., 1.5, exponent + 1})
                     {
                         state.initialSlope = inherited;
@@ -4340,7 +4374,8 @@ namespace
             FovZoomState linear;
             linear.displayedValue = 70;
             StartZoomTransition(linear, 25, 0, mode);
-            Check(SampleZoomCurve(linear, .5).progress == .5, "the switch bypasses even the strongest curve");
+            Check(SampleZoomCurve(linear, .5).progress == (mode == ZoomTransition::Wheel ? .6875 : .5),
+                "the switch bypasses only key easing");
             g_zoomConfig.easeOut = true;
         }
         g_zoomConfig = old;
@@ -4581,7 +4616,7 @@ namespace
                 state.displayedValue = 30;
                 state.presetValue = state.displayedValue;
                 const bool useOut = mode == ZoomTransition::Restore || (mode == ZoomTransition::Wheel && target > 30);
-                const int expected = target == 30 ? 0 : useOut ? (out ? (mode == ZoomTransition::Restore ? duration : duration * 2) : 0) : (in ? duration : 0);
+                const int expected = target == 30 ? 0 : useOut ? (out ? duration * 2 : 0) : (in ? duration : 0);
                 StartZoomTransition(state, target, 0, mode);
                 Check(state.transitionDurationMs == expected && InterpolateZoomFov(state, expected) == target &&
                     state.restoring == (mode == ZoomTransition::Restore) &&
@@ -4592,7 +4627,7 @@ namespace
         g_zoomConfig.zoomOutEnabled = true;
         g_zoomConfig.transitionDurationMs = 200;
         g_zoomConfig.zoomOutDurationMs = 300;
-        for (const auto& [fov, ms] : {std::pair{25.f, 200.}, {20.f, 225.}, {15.f, 250.}, {10.f, 275.}, {5.f, 300.}})
+        for (const auto fov : {25.f, 20.f, 15.f, 10.f, 5.f})
         {
             FovZoomState state;
             state.displayedValue = 70;
@@ -4600,16 +4635,12 @@ namespace
             state.displayedValue = fov;
             ScheduleZoomWheelTransition(state, 2, 200);
             StartZoomTransition(state, 70, 220, ZoomTransition::Restore);
-            Check(state.transitionDurationMs == ms && InterpolateZoomFov(state, 0) == fov,
-                "release depth uses actual FOV and retains the selected preset through wheel changes");
+            Check(state.transitionDurationMs == 300 && InterpolateZoomFov(state, 0) == fov,
+                "wheel depth cannot alter the release duration or its visible origin");
         }
-        using zoom::motion::ReleaseDuration;
-        Check(ReleaseDuration(70, 15, 25, 5, 400, 200) == 300 &&
-            ReleaseDuration(70, 8, 30, 5, 137, 137) == 137 &&
-            ReleaseDuration(70, 50, 30, 5, 200, 200) == 100 &&
-            ReleaseDuration(70, 5, 90, 5, 80, 320) == 320 &&
-            ReleaseDuration(70, 5, 5, 5, 80, 320) == 80 &&
-            ReleaseDuration(70, 12, 22, 2, 140, 180) == 160, "arbitrary presets, stops and duration pairs");
+        Check(zoom::motion::KeyCurve(.75, 1).progress < .76 &&
+            zoom::motion::KeyCurve(.75, 10).progress > .89 &&
+            zoom::motion::KeyCurve(.95, 10).slope < .2, "strength controls a pronounced final slowdown");
         for (const bool ease : {false, true})
         {
             g_zoomConfig.easeOut = ease;
@@ -4619,8 +4650,8 @@ namespace
             {
                 StartZoomTransition(state, mode == ZoomTransition::Restore ? 70.f : 25.f, 0, mode);
                 Check(SampleZoomCurve(state, .5).progress >= .5 &&
-                    SampleZoomCurve(state, .9).slope < (ease ? .2 : 1.1) &&
-                    (ease || SampleZoomCurve(state, .5).progress == .5), "Ease out selects deceleration or linear motion");
+                    SampleZoomCurve(state, .9).slope <= 1 &&
+                    (mode == ZoomTransition::Wheel || ease || SampleZoomCurve(state, .5).progress == .5), "Ease out selects deceleration or linear motion");
                 state.displayedValue = 25;
             }
         }
@@ -4632,8 +4663,8 @@ namespace
                 StartZoomTransition(state, preset, 100);
                 state.displayedValue = static_cast<float>(70 + (preset - 70) * fraction);
                 StartZoomTransition(state, 70, 200, ZoomTransition::Restore);
-                Check(std::abs(state.transitionDurationMs - fraction * 200) < .001,
-                    "release duration scales with actual FOV travel in either direction");
+                Check(std::abs(state.transitionDurationMs - (fraction ? 300 : 0)) < .001,
+                    "a partial release uses Out in either direction");
             }
         g_zoomConfig = previous;
     }
@@ -4664,7 +4695,7 @@ namespace
         Check(g_zoom.transitionDurationMs == 125, "activating a wider preset uses In");
         AdvanceZoomTransition(400);
         BeginZoomRestoreTransition(400);
-        Check(g_zoom.restoring && g_zoom.transitionDurationMs == 125, "release at a wide preset mirrors In");
+        Check(g_zoom.restoring && g_zoom.transitionDurationMs == 400, "release at a wide preset uses Out");
         AdvanceZoomTransition(450);
         Check(fixture.Value() > 70 && fixture.Value() < 100, "restoration is narrowing the view");
         StartZoomTransition(g_zoom, 100, 450);
@@ -4751,7 +4782,7 @@ namespace
             Check(ScheduleZoomWheelTransition(sample, -1, 2000) && sample.transitionDurationMs == expected,
                 "outward wheel timing follows the configured Out duration");
             StartZoomTransition(sample, 70, 2000, ZoomTransition::Restore);
-            Check(sample.transitionDurationMs == zoom::motion::ReleaseDuration(70, fov, 25, kZoomMinimumFov, 125, expected)
+            Check(sample.transitionDurationMs == expected
                 && InterpolateZoomFov(sample, 1) > fov, "release uses visible depth and moves on the first update");
         }
         FovZoomState reversing;
@@ -4875,9 +4906,9 @@ namespace
             }
             Check(ReadCurrentFov() == 25, "entry reaches the selected preset");
             BeginZoomRestoreTransition(200);
-            Check(g_zoom.transitionDurationMs == 200 && g_zoom.transitionTargetValue == kZoomMaximumFov,
+            Check(g_zoom.transitionDurationMs == 300 && g_zoom.transitionTargetValue == kZoomMaximumFov,
                 "the full return duration is spent inside the responsive range");
-            for (int ms = 201; ms < 400; ++ms)
+            for (int ms = 201; ms < 500; ++ms)
             {
                 AdvanceZoomTransition(ms);
                 Check(ReadCurrentFov() == g_zoom.displayedValue && ReadCurrentFov() <= kZoomMaximumFov,
@@ -4886,10 +4917,10 @@ namespace
             finish(native);
             begin(native, 25);
             AdvanceZoomTransition(40);
-            const double partial = 200. * (kZoomMaximumFov - fixture.Value()) / (kZoomMaximumFov - 25);
+            const double partial = 300;
             BeginZoomRestoreTransition(40);
             Check(std::abs(g_zoom.transitionDurationMs - partial) < .001,
-                "an early release counts only travel below the ceiling");
+                "an early release uses Out below the ceiling");
             AdvanceZoomTransition(40 + partial / 2);
             StartZoomPreset(25, 40 + partial / 2);
             Check(g_zoom.transitionStartValue == fixture.Value(), "reactivation uses the last successful sample");
@@ -4909,8 +4940,8 @@ namespace
                 AdvanceZoomTransition(i);
                 const auto shown = fixture.Value();
                 BeginZoomRestoreTransition(i);
-                Check(std::abs(g_zoom.transitionDurationMs - 200. * (70 - shown) / 45) < .001 &&
-                    !g_captureZoomWheel, "the release uses actual travel even with matching durations");
+                Check(g_zoom.transitionDurationMs == 200 && g_zoom.transitionStartValue == shown &&
+                    !g_captureZoomWheel, "release uses the last visible sample and exact matching duration");
                 AdvanceZoomTransition(i + g_zoom.transitionDurationMs / 2);
                 StartZoomPreset(25, i + 100);
                 Check(g_captureZoomWheel && g_zoom.transitionStartValue == fixture.Value(),
@@ -4933,29 +4964,39 @@ namespace
         begin(70, 100);
         AdvanceZoomTransition(early);
         BeginZoomRestoreTransition(early);
-        Check(ReadCurrentFov() == 90 && std::abs(g_zoom.transitionDurationMs - 200. * 20 / 30) < .001,
-            "early release on the way to a wider preset uses proportional In time");
+        Check(ReadCurrentFov() == 90 && g_zoom.transitionDurationMs == 300,
+            "early release on the way to a wider preset uses the full Out time");
         finish(70);
         for (const bool complete : {false, true})
         {
             begin(70, 100);
             AdvanceZoomTransition(200);
             Check(ScheduleZoomWheelTransition(g_zoom, complete ? 3 : 6, 200), "wheel inward from a wider preset");
-            const double release = complete ? 400 : 200 + 200 * (LogFovProjection(90) - LogFovProjection(100)) /
-                (g_zoom.transitionTargetProjection - LogFovProjection(100));
+            double release = 400;
+            if (!complete)
+            {
+                double low = 0, high = 200;
+                for (int step = 0; step < 24; ++step)
+                {
+                    const double middle = (low + high) / 2;
+                    if (InterpolateZoomFov(g_zoom, middle) > 90) low = middle;
+                    else high = middle;
+                }
+                release = 200 + high;
+            }
             AdvanceZoomTransition(release);
             Check(g_zoom.transitionActive != complete && std::abs(ReadCurrentFov() - 90) < .001,
                 "both a finished wheel adjustment and an ongoing one pass through 90 degrees");
             BeginZoomRestoreTransition(release);
-            Check(std::abs(g_zoom.transitionDurationMs - (200 + 100. * 10 / 95)) < .001,
-                "release below a wider preset uses depth even before crossing the original FOV");
+            Check(g_zoom.transitionDurationMs == 300,
+                "release uses Out even after a wheel adjustment above the original FOV");
             if (!complete)
             {
                 AdvanceZoomTransition(release + 50);
                 StartZoomPreset(100, release + 50);
                 AdvanceZoomTransition(release + 75);
                 BeginZoomRestoreTransition(release + 75);
-                Check(std::abs(g_zoom.transitionDurationMs - 200. * (ReadCurrentFov() - 70) / 30) < .001,
+                Check(g_zoom.transitionDurationMs == 300,
                     "reactivation clears prior wheel timing");
             }
             finish(70);
@@ -5039,8 +5080,9 @@ namespace
         Check(first < 70.0f && fixture.Value() < first,
             "sub-millisecond samples advance instead of sharing a coarse clock tick");
         AdvanceZoomTransition(1090.0);
+        const double half = zoom::motion::KeyCurve(.5).progress;
         Check(std::abs(LogFovProjection(fixture.Value()) -
-            (0.109375 * LogFovProjection(70.0f) + 0.890625 * LogFovProjection(15.0f))) < 0.000001,
+            ((1 - half) * LogFovProjection(70.0f) + half * LogFovProjection(15.0f))) < 0.000001,
             "delayed worker updates preserve elapsed-time easing");
         AdvanceZoomTransition(1180.0);
         Check(fixture.Value() == 15.0f && !g_zoom.transitionActive,

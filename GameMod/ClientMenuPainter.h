@@ -41,8 +41,8 @@ namespace clientmenu
             const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov;
             if (!switchOnly)
             {
-                const bool key = control == ActivationKey || control == OpenKey || control == CloseKeys;
-                const float width = h * (key && characters > 4 ? (std::min)(5.f, characters * .32f) : 1.4f);
+                const bool key = control == ActivationKey || control == OpenKey || control == CloseKeys || control == MainColor;
+                const float width = h * (control == MainColor ? 4.5f : key && characters > 4 ? (std::min)(5.f, characters * .32f) : 1.4f);
                 value = {right - width, center - h * .35f, width, h * .70f};
                 limit = value.X - gap;
                 if (!key)
@@ -230,6 +230,7 @@ namespace clientmenu
     struct View
     {
         Navigation navigation;
+        unsigned mainColor = kDefaultMainColor;
         float scale[MenuBright + 1]{};
         float progress[BlurStrength + 1]{};
         std::wstring values[BlurStrength + 1];
@@ -314,37 +315,22 @@ namespace clientmenu
 
         bool Ready() const { return ready_; }
 
-        bool DrawNotice(Gdiplus::Bitmap& target, Notice kind) const
+        // Upload the capsule, portrait and lettering once as a single atlas.
+        // Animation samples three independent regions without stretching the ink.
+        bool DrawNotice(Gdiplus::Bitmap& target, Notice kind, unsigned mainColor = kDefaultMainColor) const
         {
             using namespace Gdiplus;
-            if (!family_ || !family_->IsAvailable()) return false;
-            if (kind == Notice::Started)
-            {
-                const RectF panel(158, 32, 548, 200);
-                if (!PaintPanel(target, panel, panel.Height / 2, false, .395f)) return false;
-                Graphics graphics(&target);
-                graphics.SetSmoothingMode(SmoothingModeAntiAlias);
-                const RectF avatar(178, 52, 160, 160);
-                DrawBrand(graphics, avatar);
-                DrawAvatar(graphics, avatar);
-                graphics.Flush(FlushIntentionSync);
-                return graphics.GetLastStatus() == Ok;
-            }
-            const RectF panel(32, 32, 800, 200);
-            if (!PaintPanel(target, panel, 40, true)) return false;
+            if (!family_ || !family_->IsAvailable() || !avatar_) return false;
+            const RectF panel(32, 32, 548, 200);
+            if (!PaintPanel(target, panel, panel.Height / 2, false, .395f)) return false;
             Graphics graphics(&target);
             graphics.SetSmoothingMode(SmoothingModeAntiAlias);
-            const auto* font = titleFamily_ ? titleFamily_.get() : family_.get();
-            GraphicsPath label;
-            label.AddString(L"Closing", -1, font, FontStyleRegular, 120, PointF(0,0), nullptr);
-            RectF ink;
-            if (label.GetBounds(&ink) != Ok || ink.Width <= 0 || ink.Height <= 0) return false;
-            const float scale = (std::min)(panel.Width * .84f / ink.Width, panel.Height * .46f / ink.Height);
-            Matrix place(scale, 0, 0, scale, panel.X + (panel.Width - ink.Width * scale) / 2 - ink.X * scale,
-                panel.Y + (panel.Height - ink.Height * scale) / 2 - ink.Y * scale);
-            label.Transform(&place);
-            SolidBrush brush(Color(255,255,255,255));
-            graphics.FillPath(&brush, &label);
+            GraphicsPath inner;
+            Rounded(inner, RectF(52, 52, 508, 160), 80);
+            SolidBrush fill(Color(184, 0, 0, 0));
+            graphics.FillPath(&fill, &inner);
+            DrawAvatar(graphics, RectF(620, 52, 160, 160));
+            if (!DrawBrand(graphics, kind, mainColor)) return false;
             graphics.Flush(FlushIntentionSync);
             return graphics.GetLastStatus() == Ok;
         }
@@ -391,32 +377,35 @@ namespace clientmenu
             graphics.FillEllipse(&portrait, rect);
         }
 
-        void DrawBrand(Gdiplus::Graphics& graphics, const Gdiplus::RectF& avatar) const
+        bool DrawBrand(Gdiplus::Graphics& graphics, Notice kind, unsigned mainColor) const
         {
             using namespace Gdiplus;
-            const float d = avatar.Height;
-            GraphicsPath inner;
-            Rounded(inner, RectF(avatar.X, avatar.Y, d * 3.175f, d), d / 2);
-            SolidBrush fill(Color(184, 0, 0, 0));
-            graphics.FillPath(&fill, &inner);
-            GraphicsPath brand, client;
-            brand.AddString(L"SkyDon", -1, family_.get(), FontStyleRegular, 120, PointF(0,0), nullptr);
-            client.AddString(L"Client", -1, family_.get(), FontStyleRegular, 120, PointF(0,0), nullptr);
-            RectF a, b;
-            if (brand.GetBounds(&a) != Ok || client.GetBounds(&b) != Ok ||
-                a.Width <= 0 || b.Width <= 0 || a.Height <= 0 || b.Height <= 0) return;
-            const float scale = (std::min)(d * .35f / (std::max)(a.Height, b.Height),
-                d * 1.68f / (std::max)(a.Width, b.Width));
-            const auto line = [&](GraphicsPath& label, RectF ink, float center, Color color)
+            GraphicsPath brand, client, closing;
+            RectF a, b, c;
+            auto shape = [&](GraphicsPath& path, const wchar_t* text, RectF& bounds)
             {
-                Matrix position(scale, 0, 0, scale, avatar.GetRight() + d * .05f - ink.X * scale,
-                    avatar.Y + d * center - (ink.Y + ink.Height / 2) * scale);
+                return path.AddString(text, -1, family_.get(), FontStyleRegular, 120, PointF(0,0), nullptr) == Ok &&
+                    path.GetBounds(&bounds) == Ok && !bounds.IsEmptyArea();
+            };
+            const bool status = kind == Notice::Closing;
+            if (!shape(brand, L"SkyDon", a) || !shape(client, L"Client", b) ||
+                (status && !shape(closing, L"Closing...", c))) return false;
+            const float gap = 42;
+            const float width = status ? (std::max)(a.Width + gap + b.Width, c.Width) : (std::max)(a.Width, b.Width);
+            const float scale = (std::min)(56.f / (std::max)(a.Height, b.Height), 300.f / width);
+            const auto ink = [&](GraphicsPath& label, RectF bounds, float left, float center, Color color)
+            {
+                Matrix position(scale, 0, 0, scale, left - bounds.X * scale,
+                    center - (bounds.Y + bounds.Height / 2) * scale);
                 label.Transform(&position);
                 SolidBrush brush(color);
-                graphics.FillPath(&brush, &label);
+                return graphics.FillPath(&brush, &label) == Ok;
             };
-            line(brand, a, .2675f, Color(255, 0, 204, 255));
-            line(client, b, .7325f, Color(255, 255, 255, 255));
+            const Color white(255, 255, 255, 255);
+            const float top = status ? 103.f : 95.f;
+            return ink(brand, a, 800, top, Color(0xff000000u | mainColor)) &&
+                ink(client, b, status ? 800 + (a.Width + gap) * scale : 800, status ? top : 169.f, white) &&
+                (!status || ink(closing, c, 800, 161, white));
         }
 
         void DrawPage(Gdiplus::Graphics& graphics, const Layout& layout, const View& view, float radius) const
@@ -433,7 +422,7 @@ namespace clientmenu
                 SolidBrush brush(fill);
                 graphics.FillPath(&brush, &path);
             };
-            const Color cyan(alpha(255),0,204,255), white(alpha(255),255,255,255);
+            const Color accent((UINT(alpha(255)) << 24) | view.mainColor), white(alpha(255),255,255,255);
             const auto* headingFont = titleFamily_ ? titleFamily_.get() : family_.get();
             auto text = [&](const std::wstring& value, RectF rect, float size, StringAlignment align, Color color)
             {
@@ -512,7 +501,7 @@ namespace clientmenu
                     const float fit = (std::min)({scale, rect.Height * .9f / (std::max)(1.f, block),
                         rect.Width / (std::max)({1.f, ink.Width * .62f, detailInk.Width})});
                     const float top = rect.Y + (rect.Height - block * fit) / 2;
-                    SolidBrush brush(view.enabled[item.control] ? cyan : white);
+                    SolidBrush brush(view.enabled[item.control] ? accent : white);
                     auto line = [&](GraphicsPath& path, RectF bounds, float y)
                     {
                         const float widthScale = (std::min)(fit, rect.Width / (std::max)(1.f, bounds.Width));
@@ -529,14 +518,15 @@ namespace clientmenu
                 {
                     box(rect, rect.Height * .28f, controlFill);
                     const RowParts parts(rect, item.control, view.values[item.control].size());
-                    DrawSettingLabel(graphics, item.control, parts.label, layout.fontSize, cyan, white);
+                    DrawSettingLabel(graphics, item.control, parts.label, layout.fontSize, accent, white);
                     if (!parts.toggle.IsEmptyArea())
                     {
                         const auto& toggle = parts.toggle;
                         const auto key = RowSwitch(item.control);
                         const float t = view.switchPosition[key].value_or(view.enabled[key] ? 1.f : 0.f);
-                        box(toggle, toggle.Height / 2, Color(alpha(51 + 204*t), BYTE(255 - 255*t),
-                            BYTE(255 - 51*t), 255));
+                        const auto mix = [t](BYTE channel) { return BYTE(255 - (255 - channel) * t); };
+                        box(toggle, toggle.Height / 2, Color(alpha(51 + 204*t), mix(accent.GetR()),
+                            mix(accent.GetG()), mix(accent.GetB())));
                         const float pad = toggle.Height * .12f;
                         const float d = toggle.Height - 2 * pad;
                         SolidBrush indicator(Color(alpha(153 + 102*t),255,255,255));
@@ -549,7 +539,7 @@ namespace clientmenu
                         const float x = parts.ThumbCenter(view.progress[item.control]);
                         box(track, track.Height / 2, Color(alpha(255),161,161,161));
                         if (x > track.X)
-                            box({track.X, track.Y, x - track.X, track.Height}, track.Height / 2, cyan);
+                            box({track.X, track.Y, x - track.X, track.Height}, track.Height / 2, accent);
                         const float d = parts.thumb;
                         SolidBrush indicator(white);
                         graphics.FillEllipse(&indicator, x - d / 2, rect.Y + (rect.Height - d) / 2, d, d);
@@ -559,6 +549,14 @@ namespace clientmenu
                         auto value = parts.value;
                         box(value, value.Height * .27f, Color(alpha(51),255,255,255));
                         value.Inflate(-value.Height * .10f, -value.Height * .05f);
+                        if (item.control == MainColor)
+                        {
+                            const float side = value.Height * .72f;
+                            const RectF swatch(value.X + side * .25f, value.Y + (value.Height - side) / 2, side, side);
+                            box(swatch, side * .18f, accent);
+                            value.X += side * 1.4f;
+                            value.Width -= side * 1.4f;
+                        }
                         text(view.values[item.control], value, layout.fontSize,
                             StringAlignmentCenter, white);
                     }
@@ -573,7 +571,7 @@ namespace clientmenu
         }
 
         void DrawSettingLabel(Gdiplus::Graphics& graphics, Control control, const Gdiplus::RectF& area,
-            float size, Gdiplus::Color cyan, Gdiplus::Color white) const
+            float size, Gdiplus::Color accent, Gdiplus::Color white) const
         {
             using namespace Gdiplus;
             const bool suffix = control == MenuTransition || control == MenuZoomOutDuration ||
@@ -601,8 +599,8 @@ namespace clientmenu
                 SolidBrush brush(color);
                 graphics.FillPath(&brush, &path);
             };
-            draw(first, -a.X, suffix ? white : cyan);
-            draw(second, a.Width + gap - b.X, suffix ? cyan : white);
+            draw(first, -a.X, suffix ? white : accent);
+            draw(second, a.Width + gap - b.X, suffix ? accent : white);
         }
 
         // Signed distance to a rounded rectangle, given offsets from its straight edges.

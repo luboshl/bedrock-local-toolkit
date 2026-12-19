@@ -8,6 +8,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../GameMod/menu-avatar.bmp" LogicalName="NoticeAvatar.bmp" />
     <Compile Include="../../Launcher/IniDocument.cs" Link="IniDocument.cs" />
     <Compile Include="../../Launcher/NoticeArtwork.cs" Link="NoticeArtwork.cs" Condition="'$(OS)' == 'Windows_NT'" />
     <Compile Include="../../Launcher/NoticeLayout.cs" Link="NoticeLayout.cs" />

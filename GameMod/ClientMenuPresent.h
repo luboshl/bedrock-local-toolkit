@@ -189,7 +189,19 @@ namespace clientmenu
             Queue queue;
             uint64_t generation = 0;
         };
-        inline std::array<Submission, 64> pendingQueues{};
+        // Process termination may stop the graphics threads before the
+        // loader runs DLL static destructors. Never call COM or GDI+ under
+        // that lock. Normal detach explicitly drains and resets each owner
+        // on the worker, before FreeLibraryAndExitThread.
+        template<typename T>
+        union GraphicsStorage
+        {
+            T value;
+            GraphicsStorage() : value{} {}
+            ~GraphicsStorage() {}
+        };
+        inline GraphicsStorage<std::array<Submission, 64>> submissions;
+        inline auto& pendingQueues = submissions.value;
         inline std::mutex submissionMutex;
         inline uint64_t nextGeneration = 0;
         inline thread_local Submission* frame = nullptr;
@@ -236,7 +248,8 @@ namespace clientmenu
 
         inline std::shared_ptr<const MenuPixels> pixels;
         inline std::shared_ptr<const NoticePixels> noticePixels;
-        inline DxgiPainter painter;
+        inline GraphicsStorage<DxgiPainter> compositor;
+        inline auto& painter = compositor.value;
         inline std::atomic<uint64_t> menuSerial{0};
 
         struct MenuFrame
@@ -254,6 +267,7 @@ namespace clientmenu
             {
                 std::lock_guard lock(mutex_);
                 pending_ = {};
+                opening_ = {};
                 if (lastShown)
                 {
                     *lastShown = shown_;
@@ -346,10 +360,18 @@ namespace clientmenu
                 return firstShown_;
             }
 
+            void Opening(Motion motion)
+            {
+                std::lock_guard lock(mutex_);
+                opening_ = motion;
+            }
+
             MenuFrame Begin(double now = ClockMs())
             {
                 std::lock_guard lock(mutex_);
                 MenuFrame sample{drawing.load() ? std::atomic_load(&pixels) : nullptr, menuOpacity.load(), ++menuSerial};
+                if (sample.bitmap && firstShown_ && opening_.duration > 0)
+                    sample.opacity = opening_.At(now, true);
                 if (sample.bitmap && !sample.bitmap->background.empty())
                 {
                     const auto& slide = sample.bitmap->slide;
@@ -365,6 +387,7 @@ namespace clientmenu
             MenuFrame Freeze(uint64_t& session)
             {
                 std::lock_guard lock(mutex_);
+                opening_ = {};
                 // Discard pending input and any completion already in flight.
                 visible_ = {};
                 firstShown_.reset();
@@ -471,8 +494,12 @@ namespace clientmenu
             std::mutex mutex_;
             static double ClockMs()
             {
-                return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                LARGE_INTEGER now{}, frequency{};
+                QueryPerformanceCounter(&now);
+                QueryPerformanceFrequency(&frequency);
+                return double(now.QuadPart) * 1000 / double(frequency.QuadPart);
             }
+            Motion opening_{};
             double slideId_ = -1, slideStarted_ = 0;
             std::atomic<bool> passive_{false};
             MenuInput visible_;

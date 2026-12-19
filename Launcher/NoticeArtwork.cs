@@ -10,43 +10,62 @@ namespace MinecraftClient.Launcher;
 // backdrop on the layered HWND also paints its padding during the fade.
 internal sealed class NoticeArtwork : Canvas
 {
-    // Cache the scaled artwork so the glow and lettering do not have to
-    // be rasterized again for every opacity or translation change.
-    private readonly Viewbox artwork = new() { CacheMode = new BitmapCache() };
+    private readonly Viewbox artwork = new();
     private readonly TranslateTransform slide = new();
+    private readonly Rectangle panel = new()
+    {
+        Height = 200, RadiusX = 100, RadiusY = 100,
+        Fill = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255)),
+        Effect = new DropShadowEffect { BlurRadius = 60, Opacity = .8, ShadowDepth = 0 }
+    };
+    private readonly Rectangle inset = new()
+    {
+        Height = 160, RadiusX = 80, RadiusY = 80, Fill = new SolidColorBrush(Color.FromArgb(184, 0, 0, 0))
+    };
+    private readonly Ellipse avatar = new() { Height = 160, Width = 160 };
+    private readonly Canvas text = new() { Width = 300, Height = 160, CacheMode = new BitmapCache() };
+    private readonly RectangleGeometry reveal = new();
 
-    internal NoticeArtwork(Typeface font, double pixelsPerDip)
+    internal static Color Accent(string? raw) =>
+        raw is { Length: 7 } && raw[0] == '#' && raw.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0
+            ? (Color)ColorConverter.ConvertFromString(raw) : Color.FromRgb(0, 204, 255);
+
+    internal NoticeArtwork(Typeface font, double pixelsPerDip, Color accent, bool oldVersion)
     {
         ClipToBounds = true;
         artwork.RenderTransform = slide;
         Children.Add(artwork);
-
-        const double h = 200, padding = .16 * h;
-        // Include the displaced silhouette in the layout bounds. Only
-        // the outer viewport clips the artwork as it crosses the client edge.
-        var panel = new Grid { Width = 4 * h + 2 * padding, Height = h + 2 * padding };
-        var shape = new RectangleGeometry(new Rect(padding, padding, 4 * h, h), .2 * h, .2 * h);
-        var shadow = new RectangleGeometry(new Rect(padding, padding + .106 * h, 4 * h, h), .2 * h, .2 * h);
-        panel.Children.Add(new Path
+        var canvas = new Canvas { Width = 612, Height = 264 };
+        artwork.Child = canvas;
+        foreach (var element in new FrameworkElement[] { panel, inset, avatar, text })
         {
-            Data = new CombinedGeometry(GeometryCombineMode.Exclude, shadow, shape),
-            Fill = new SolidColorBrush(Color.FromArgb(173, 0, 0, 0))
-        });
-        panel.Children.Add(new Path
+            canvas.Children.Add(element);
+            SetTop(element, element == panel ? 32 : 52);
+        }
+        // The failure path must still work when the loose asset is missing.
+        using var stream = typeof(NoticeArtwork).Assembly.GetManifestResourceStream("NoticeAvatar.bmp")!;
+        var image = System.Windows.Media.Imaging.BitmapFrame.Create(stream,
+            System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+        avatar.Fill = new ImageBrush(image);
+        text.Clip = reveal;
+        Geometry Shape(string label) => new FormattedText(label, System.Globalization.CultureInfo.InvariantCulture,
+            FlowDirection.LeftToRight, font, 120, Brushes.White, pixelsPerDip).BuildGeometry(new Point());
+        var brand = Shape("SkyDon");
+        var client = Shape("Client");
+        var status = Shape(oldVersion ? "OLD Version" : "ERROR");
+        var scale = Math.Min(56 / Math.Max(brand.Bounds.Height, client.Bounds.Height),
+            300 / Math.Max(brand.Bounds.Width + 42 + client.Bounds.Width, status.Bounds.Width));
+        void Add(Geometry glyph, Brush fill, double left, double center)
         {
-            Data = shape, Fill = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255)),
-            Effect = new DropShadowEffect { BlurRadius = h * .14, Opacity = .85, ShadowDepth = 0 }
-        });
-        var text = new FormattedText("ERROR", System.Globalization.CultureInfo.InvariantCulture,
-            FlowDirection.LeftToRight, font, 120, Brushes.White, pixelsPerDip);
-        panel.Children.Add(new Path
-        {
-            Data = text.BuildGeometry(new Point()), Fill = Brushes.White, Stretch = Stretch.Uniform,
-            Height = h * .46, HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Effect = new DropShadowEffect { BlurRadius = h * .08, Opacity = .65, ShadowDepth = 0 }
-        });
-        artwork.Child = panel;
+            var bounds = glyph.Bounds;
+            glyph.Transform = new MatrixTransform(scale, 0, 0, scale, left - bounds.X * scale,
+                center - (bounds.Y + bounds.Height / 2) * scale);
+            text.Children.Add(new Path { Data = glyph, Fill = fill });
+        }
+        var clientLeft = (brand.Bounds.Width + 42) * scale;
+        Add(brand, new SolidColorBrush(accent), 0, 51);
+        Add(client, Brushes.White, clientLeft, 51);
+        Add(status, Brushes.Red, 0, 109);
     }
 
     internal void Position(NoticeLayout layout, double progress)
@@ -54,6 +73,17 @@ internal sealed class NoticeArtwork : Canvas
         artwork.Width = layout.Width;
         artwork.Height = layout.Height;
         slide.Y = layout.ArtworkTop;
-        artwork.Opacity = progress;
+        artwork.Opacity = NoticeLayout.Arrival(progress);
+        var expansion = NoticeLayout.Expansion(progress);
+        var extra = 348 * expansion;
+        panel.Width = 200 + extra;
+        inset.Width = 160 + extra;
+        var left = (612 - panel.Width) / 2;
+        SetLeft(panel, left);
+        SetLeft(inset, left + 20);
+        SetLeft(avatar, left + 20);
+        SetLeft(text, left + 188);
+        reveal.Rect = new Rect(0, 0, Math.Clamp(extra - 48, 0, 300), 160);
+        text.Opacity = expansion;
     }
 }

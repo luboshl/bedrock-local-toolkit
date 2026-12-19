@@ -55,9 +55,20 @@ void TestMotion()
     banner.Update(false, false, 1);
     Check(banner.kind == Notice::None && !banner.announced, "preparing and failed startup never celebrate success");
     banner.Update(true, false, 100);
-    Check(banner.kind == Notice::Started && banner.Progress(100) == 0 && banner.Progress(210) == .875f &&
-        banner.Progress(320) == 1 && banner.Progress(5320) == 1 && banner.Progress(5430) == .875f &&
-        banner.Progress(5540) == 0, "arrival and departure surround a five-second hold");
+    Check(banner.kind == Notice::Started && banner.Progress(100) == 0 &&
+        Notification::Arrival(banner.Progress(210)) == .875f && Notification::Expansion(banner.Progress(320)) == 0 &&
+        Notification::Expansion(banner.Progress(430)) == .5f && banner.Progress(540) == 1 &&
+        banner.Progress(5540) == 1 && banner.Progress(5650) == .75f &&
+        banner.Progress(5980) == 0, "arrival and expansion surround a five-second hold");
+    for (int i = 0; i <= 20; ++i)
+    {
+        const auto progress = float(i) / 20;
+        auto panel = NoticeSample::Panel(D2D1::RectF(0, 0, 1280, 720), progress);
+        const float h = panel.bottom - panel.top;
+        Check(std::abs(panel.left + panel.right - 1280) < .001f &&
+            std::abs((panel.right - panel.left) / h - (1 + 1.74f * Notification::Expansion(progress))) < .001f,
+            "a circular avatar arrives before the capsule expands symmetrically");
+    }
     banner.Update(true, false, 8000);
     Check(banner.Progress(8000) == 0 && banner.start == 100, "normal gameplay cannot replay the notice");
     banner = {};
@@ -65,10 +76,10 @@ void TestMotion()
     banner.announced = true;
     banner.Update(true, true, 600);
     banner.Update(true, true, 800);
-    Check(banner.kind == Notice::Closing && banner.start == 820 && banner.Progress(600) == 1 &&
-        banner.Progress(710) == .875f && banner.Progress(820) == 0 && banner.Progress(930) == .875f &&
-        banner.Progress(1040) == 1 && banner.Progress(1640) == 1 && banner.Progress(1860) == 0,
-        "F10 eases the existing notice out and Closing in with a bounded 600 ms hold");
+    Check(banner.kind == Notice::Closing && banner.start == 1040 && banner.Progress(600) == 1 &&
+        banner.Progress(820) == .5f && banner.Progress(1040) == 0 && banner.Progress(1150) == .25f &&
+        banner.Progress(1480) == 1 && banner.Progress(6480) == 1 && banner.Progress(6920) == 0,
+        "F10 dismisses the existing notice and holds Closing for five seconds");
     banner = {};
     banner.Update(true, false, 0);
     banner.announced = true;
@@ -78,7 +89,7 @@ void TestMotion()
         "interrupting a partial slide starts the outgoing motion at its visible position");
     banner = {};
     banner.Update(true, false, 2000);
-    Check(banner.kind == Notice::Started && banner.Progress(2300) == 1, "a new session announces separately");
+    Check(banner.kind == Notice::Started && banner.Progress(2500) == 1, "a new session announces separately");
 }
 
 void TestLayout()
@@ -201,7 +212,7 @@ void TestLayout()
     nav.Move(0, 1);
     Check(nav.Selected() == BlurStrength, "keyboard navigation skips the fixed closing label");
     const Layout general(640, 360, nav);
-    const auto row = general.items.back().rect;
+    const auto row = general.Find(BlurStrength)->rect;
     const RowParts parts(row, BlurStrength);
     Check(parts.OnSlider(parts.track.X, parts.track.Y) && !parts.OnSlider(parts.value.X, parts.value.Y) &&
         parts.label.GetRight() < parts.track.X && parts.track.GetRight() < parts.value.X,
@@ -226,8 +237,8 @@ void TestLayout()
         "scroll reveals the last setting when rows overflow");
     const Layout entry(320, 200, nav, 0, 1);
     Check(entry.opacity == 0 && first.opacity == 1 &&
-        std::abs(entry.viewport.X - first.viewport.X - first.panel.Width * .10f) < .001f,
-        "Settings travel the last tenth from the right and fade in from zero");
+        std::abs(entry.viewport.X - first.viewport.X - first.panel.Width * .05f) < .001f,
+        "Settings travel the last five percent from the right and fade in from zero");
     const Layout middle(320, 200, nav, first.maxScroll / 2.f);
     Check(std::abs(first.scrollThumb.Y - first.viewport.Y) < .01f &&
         std::abs(last.scrollThumb.GetBottom() - last.viewport.GetBottom()) < .01f &&
@@ -622,31 +633,26 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 incoming.opacity == returning.opacity &&
                 incoming.Find(Avatar)->rect.Width == page.Find(Avatar)->rect.Width &&
                 std::abs(incoming.Find(Avatar)->rect.X - page.Find(Avatar)->rect.X -
-                    offset * page.panel.Width * .1f) < .001f &&
+                    offset * page.panel.Width * .05f) < .001f &&
                 std::abs(returning.Find(Avatar)->rect.X + returning.Find(Avatar)->rect.Width / 2 -
-                    (640 - offset * page.panel.Width * .2f)) < .001f, "60 Hz Settings entrance shortens only the incoming travel");
+                    (640 - offset * page.panel.Width * .05f)) < .001f, "60 Hz Settings and Home entrances mirror each other");
         }
     }
     for (const auto kind : {Notice::Started, Notice::Closing})
     {
-        Gdiplus::Bitmap banner(864, 264, PixelFormat32bppPARGB);
-        Check(painter.DrawNotice(banner, kind), "rasterize a status notification");
-        int left = 864, right = 0, top = 264, bottom = 0, cyan = 0, white = 0;
-        for (int y = 0; y < 264; ++y)
-            for (int x = 0; x < 864; ++x)
+        Gdiplus::Bitmap banner(NoticePixels::width, NoticePixels::height, PixelFormat32bppPARGB);
+        Check(painter.DrawNotice(banner, kind, 0xff8800), "rasterize a status notification");
+        int orange = 0, white = 0;
+        for (int y = 52; y < 212; ++y)
+            for (int x = 800; x < 1100; ++x)
             {
                 Gdiplus::Color pixel;
                 banner.GetPixel(x, y, &pixel);
-                if (pixel.GetA() < 250) continue;
-                if (pixel.GetValue() == 0xff00ccff) ++cyan;
+                if (pixel.GetValue() == 0xffff8800) ++orange;
                 if (pixel.GetValue() == 0xffffffff) ++white;
-                left = (std::min)(left, x);
-                right = (std::max)(right, x);
-                top = (std::min)(top, y);
-                bottom = (std::max)(bottom, y);
+                Check(pixel.GetValue() != 0xff00ccff, "the notice uses the active accent");
             }
-        Check(white && (cyan > 0) == (kind == Notice::Started) && (kind == Notice::Started ? left >= 177 && right < 690 : std::abs(left + right - 863) < 4) &&
-            std::abs(top + bottom - 263) < 4, "startup ink fits the inset and only the startup brand uses cyan");
+        Check(orange && white, "both branding colors fit the text region");
     }
     for (const auto [width, height] : {std::pair{320, 200}, {480, 320}, {320, 720}, {1280, 320}})
     {
@@ -816,7 +822,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
             }
             view.navigation.Move(1, 0);
             if (page == Page::General)
-                Check(view.navigation.Selected() == OpenKey && layout.items.back().control == BlurStrength,
+                Check(view.navigation.Selected() == OpenKey && layout.items.back().control == MainColor,
                     "the selection comparison exercises the visible menu shortcut");
             Check(painter.Draw(bitmap, layout, view) && pixels == baseline,
                 "changing selection adds no outlines or other marks");

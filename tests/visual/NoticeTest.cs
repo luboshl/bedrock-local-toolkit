@@ -75,11 +75,11 @@ internal static class NoticeTest
             if (!SetWindowPos(handle, 0, x, y, width, height, noZOrderOrActivation))
                 throw new InvalidOperationException("Failed to move the synthetic host.");
             var first = running is null;
-            running ??= (Task)method.Invoke(null, [handle])!;
+            running ??= (Task)method.Invoke(null, method.GetParameters().Length == 1 ? [handle] : [handle, false])!;
             await Task.Delay(first ? 750 : 425);
             if (running.IsFaulted) await running;
             var notice = Application.Current.Windows.OfType<Window>().Single(window => window != host);
-            CheckPlacement(handle, notice);
+            CheckPlacement(handle, notice, method.GetParameters().Length == 2);
             if (first)
             {
                 var dpi = VisualTreeHelper.GetDpi(notice);
@@ -97,7 +97,7 @@ internal static class NoticeTest
         host.Close();
     }
 
-    private static void CheckPlacement(nint host, Window notice)
+    private static void CheckPlacement(nint host, Window notice, bool capsule)
     {
         var handle = new WindowInteropHelper(notice).Handle;
         const int noActivateAndTransparent = 0x08000020;
@@ -108,10 +108,10 @@ internal static class NoticeTest
 
         var w = area.Right - area.Left;
         var h = area.Bottom - area.Top;
-        var size = Math.Min(Math.Max(36, h * .068), Math.Min(h * .14, w * .18));
+        var size = capsule ? Math.Min(h * .135, w * .92 / 3.06) : Math.Min(Math.Max(36, h * .068), Math.Min(h * .14, w * .18));
         var dx = (panel.Left + panel.Right - area.Left - area.Right) / 2.0;
-        var dy = panel.Top - area.Top - .24 * size;
-        var dw = panel.Right - panel.Left - 4.32 * size;
+        var dy = panel.Top - area.Top - (capsule ? .08 : .24) * size;
+        var dw = panel.Right - panel.Left - (capsule ? 3.06 : 4.32) * size;
         var dh = panel.Bottom - panel.Top - 1.32 * size;
         Console.WriteLine($"{w}x{h} pixel errors: center={dx:F2}, top={dy:F2}, width={dw:F2}, height={dh:F2}");
         if (new[] { dx, dy, dw, dh }.Any(delta => Math.Abs(delta) > 2))

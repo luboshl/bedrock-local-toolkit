@@ -213,7 +213,7 @@ namespace
     {
         if (!zoom.easeOut) return {t, 1};
         return zoom.wheelTransition ?
-            zoom::motion::WheelCurve(t, zoom.easeOutStrength, zoom.initialSlope) :
+            zoom::motion::WheelCurve(t, zoom.initialSlope) :
             zoom::motion::KeyCurve(t, zoom.easeOutStrength);
     }
 
@@ -230,8 +230,9 @@ namespace
         }
         const bool restoring = transition == ZoomTransition::Restore;
         if (!wheel && !restoring) zoom.presetValue = target;
-        zoom.easeOut = g_zoomConfig.easeOut;
-        zoom.easeOutStrength = g_zoomConfig.easeOutStrength;
+        const bool keyEdge = restoring || transition == ZoomTransition::Preset;
+        zoom.easeOut = !keyEdge || g_zoomConfig.easeOut;
+        zoom.easeOutStrength = keyEdge ? g_zoomConfig.easeOutStrength : 5;
         // Native settings can extend beyond the responsive camera range.
         // Keep displayedValue as the exact CAS expectation until the first write.
         zoom.transitionStartValue = (std::min)(zoom.displayedValue, kZoomMaximumFov);
@@ -245,11 +246,10 @@ namespace
         const double inMs = static_cast<double>(g_zoomConfig.transitionDurationMs);
         const double outMs = static_cast<double>(g_zoomConfig.zoomOutDurationMs);
         zoom.transitionDurationMs = !enabled || zoom.transitionTargetValue == zoom.transitionStartValue ? 0. :
-            restoring ? zoom::motion::ReleaseDuration(zoom.transitionTargetValue, zoom.transitionStartValue,
-                zoom.presetValue, kZoomMinimumFov, inMs, outMs, zoom.wheelTransition) : outward ? outMs : inMs;
+            outward ? outMs : inMs;
         const double range = zoom.transitionTargetProjection - zoom.transitionStartProjection;
         zoom.initialSlope = !wheel || range == 0 ? 0 :
-            std::clamp(velocity * zoom.transitionDurationMs / range, 0., zoom::motion::WheelExponent(zoom.easeOutStrength) + 1);
+            std::clamp(velocity * zoom.transitionDurationMs / range, 0., 4.);
         zoom.wheelTransition = wheel;
         zoom.firstWritePending = true;
         zoom.transitionStartedAt = startedAt;
@@ -359,8 +359,10 @@ namespace
     std::atomic<bool> g_zoomEnabled{true};
     using namespace clientmenu;
     Navigation g_menuNavigation;
-    Painter g_menuPainter;
-    MenuOverlay g_menuOverlay;
+    menupresent::GraphicsStorage<Painter> g_menuPainterStorage;
+    menupresent::GraphicsStorage<MenuOverlay> g_menuOverlayStorage;
+    auto& g_menuPainter = g_menuPainterStorage.value;
+    auto& g_menuOverlay = g_menuOverlayStorage.value;
     Motion g_menuVisibility;
     bool g_menuOpeningPending = false;
     SwitchMotion g_switchMotion;
@@ -855,12 +857,34 @@ namespace
         }
     }
 
+    struct GameWindowLifetime
+    {
+        HWND last = nullptr;
+        ULONGLONG missingSince = 0;
+
+        bool Ended(HWND current, ULONGLONG now)
+        {
+            if (current) last = current;
+            DWORD process = 0;
+            if (!last || (GetWindowThreadProcessId(last, &process) && process == GetCurrentProcessId()))
+            {
+                missingSince = 0;
+                return false;
+            }
+            // Minimized and temporarily hidden windows are still valid.
+            // Allow the game to replace a destroyed HWND during a mode change.
+            if (!missingSince) missingSince = now;
+            return now - missingSince >= 750;
+        }
+    };
+
     BOOL CALLBACK FindGameWindow(HWND window, LPARAM result)
     {
         DWORD processId = 0;
         GetWindowThreadProcessId(window, &processId);
         if (processId == GetCurrentProcessId() && window != g_fpsCounter.Window() && window != g_fpsCounter.FovWindow() &&
-            window != g_menuOverlay.Window() && IsWindowVisible(window))
+            window != g_menuOverlay.Window() && IsWindowVisible(window) &&
+            !GetWindow(window, GW_OWNER) && !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
         {
             *reinterpret_cast<HWND*>(result) = window;
             return FALSE;
@@ -3965,6 +3989,7 @@ namespace
     bool g_menuHasSelection = false;
     std::wstring g_menuFontPath;
 
+    unsigned g_mainColor = kDefaultMainColor;
     int g_menuBlur = kDefaultBlur;
     struct SliderDrag
     {
@@ -3994,12 +4019,24 @@ namespace
             static_cast<int>(number) : kDefaultBlur;
     }
 
+    unsigned LoadMainColor(const std::wstring& path)
+    {
+        std::wstring decoded, value;
+        if (!ReadUtf8BomConfig(path, decoded)) return kDefaultMainColor;
+        if (decoded.empty()) ReadToolkitConfigValue(L"ClientMenu", L"MainColor", value, path);
+        else ReadDecodedConfigValue(decoded, L"ClientMenu", L"MainColor", value);
+        unsigned result = kDefaultMainColor;
+        ParseMainColor(TrimWhitespace(value), result);
+        return result;
+    }
+
     struct LiveSettings
     {
         std::optional<ZoomConfig> zoom;
         fpscounter::Settings fps;
         int blur;
         unsigned int revision;
+        unsigned mainColor = kDefaultMainColor;
     };
 
     std::mutex g_liveSettingsMutex;
@@ -4026,7 +4063,7 @@ namespace
         const auto revision = g_settingsRevision.load();
         if (initialized && revision == previousRevision && sameStamp(current, previous)) return;
         ZoomConfig config;
-        LiveSettings settings{std::nullopt, fpscounter::LoadSettings(path), LoadMenuBlur(path), revision};
+        LiveSettings settings{std::nullopt, fpscounter::LoadSettings(path), LoadMenuBlur(path), revision, LoadMainColor(path)};
         if (ReadZoomConfig(path, config)) settings.zoom = config;
         WIN32_FILE_ATTRIBUTE_DATA latest{};
         if (!readStamp(latest) || !sameStamp(current, latest) || revision != g_settingsRevision.load()) return;
@@ -4102,6 +4139,7 @@ namespace
         g_menuFpsSize = settings->fps.fontSize;
         g_menuFpsPosition = settings->fps.position;
         g_menuBlur = settings->blur;
+        g_mainColor = settings->mainColor;
         g_menuOverlay.Invalidate();
         g_menuDirty = true;
     }
@@ -4211,6 +4249,27 @@ namespace
 
     void EditMenuValue(Control row, int key)
     {
+        if (row == MainColor)
+        {
+            if (key == VK_BACK && g_menuEditValue.size() > 1) g_menuEditValue.pop_back();
+            if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) key = '0' + key - VK_NUMPAD0;
+            if (g_menuEditValue.size() < 7 && ((key >= '0' && key <= '9') || (key >= 'A' && key <= 'F')))
+                g_menuEditValue += wchar_t(key);
+            g_menuFeedback.clear();
+            if (key != VK_RETURN) return;
+            unsigned rgb = 0;
+            if (!ParseMainColor(g_menuEditValue, rgb)) g_menuFeedback = L"Enter six HEX digits.";
+            else if (!toolkitini::SaveValue(g_toolkitConfigPath, L"ClientMenu", L"MainColor", g_menuEditValue.c_str()))
+                g_menuFeedback = L"Could not save bedrock-toolkit.ini";
+            else
+            {
+                ++g_settingsRevision;
+                g_mainColor = rgb;
+                g_menuEditing = false;
+                g_menuOverlay.Invalidate();
+            }
+            return;
+        }
         if (row == ActivationKey || row == OpenKey)
         {
             auto nextConfig = g_zoomConfig;
@@ -4318,10 +4377,10 @@ namespace
         case MenuInEnabled: case MenuOutEnabled: case MenuNametagHud: case MenuSmoothing:
             SaveMenuNumber(control, !setting.value); break;
         default:
-            if (setting.key || control == ActivationKey || control == OpenKey)
+            if (setting.key || control == ActivationKey || control == OpenKey || control == MainColor)
             {
                 g_menuEditing = true;
-                g_menuEditValue.clear();
+                g_menuEditValue = control == MainColor ? L"#" : L"";
                 g_menuFeedback.clear();
             }
         }
@@ -4926,6 +4985,8 @@ namespace
             }
         }
         view.values[ActivationKey] = KeyName(g_zoomConfig.zoomKey);
+        view.mainColor = g_mainColor;
+        view.values[MainColor] = ColorLabel(g_mainColor);
         view.values[OpenKey] = KeyName(g_zoomConfig.menuKey);
         view.values[CloseKeys] = L"Esc / " + view.values[OpenKey];
         if (g_menuEditing) view.values[view.navigation.Selected()] = g_menuEditValue + L"_";
@@ -5275,6 +5336,9 @@ namespace
         const double now = ZoomTimeMs();
         const float opacity = SampleMenuVisibility(now);
         menuOpacity.store(opacity);
+        // The worker prepares sharp artwork independently. Once committed,
+        // sample the opening pose at Present cadence instead of the worker poll.
+        menupresent::presentedMenu.Opening(!g_menuOpeningPending && opacity < 1 ? g_menuVisibility : Motion{});
         const bool animate = now - g_menuFrameTime >= 8 && g_switchesMoving;
         g_menuDirty |= animate;
         g_menuDirty |= AdvanceMenuScroll(now);
@@ -5437,14 +5501,24 @@ namespace
         {
             withdrawn = 0;
             const auto previous = std::atomic_load(&menupresent::noticePixels);
-            BeginAnimation(*notice, closing, previous, double(now));
+            if (!closing && previous && previous->animation.kind == Notice::Started)
+            {
+                // A live accent change replaces only the atlas. Preserve the
+                // original first-frame and hold clocks, including mid-entry.
+                notice->animation = previous->animation;
+                notice->presentationTimed = true;
+                notice->firstPresented.store(previous->firstPresented.load());
+                notice->firstFull.store(previous->firstFull.load());
+                notice->shownProgress = previous->Displayed();
+            }
+            else BeginAnimation(*notice, closing, previous, double(now));
             std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>(std::move(notice)));
         }
 
         bool QueueClosing(std::shared_ptr<NoticePixels> notice, ULONGLONG now)
         {
-            // Cover ERROR's 5440 ms lifetime while leaving time for Closing
-            // and the final clear frame within the launcher's ten seconds.
+            // Cover ERROR's 5880 ms lifetime while leaving time for Closing
+            // and the final clear frame within the launcher's fifteen seconds.
             if (closingDeadline || !notice) return false;
             closingDeadline = now + 6000;
             pendingClosing = std::move(notice);
@@ -5456,12 +5530,13 @@ namespace
         {
             if (!g_menuPainter.Ready() || (!closing && Acquire() != Claim::Owned)) return false;
             // Generate the normalized mask on the worker, outside Present.
-            if (!closing) NoticePixels::StartupMask();
+            NoticePixels::StartupMask();
             auto notice = std::make_shared<NoticePixels>();
+            notice->mainColor = g_mainColor;
             Gdiplus::Bitmap canvas(notice->width, notice->height, notice->width * 4,
                 PixelFormat32bppPARGB, notice->bgra);
             if (canvas.GetLastStatus() != Gdiplus::Ok ||
-                !g_menuPainter.DrawNotice(canvas, closing ? Notice::Closing : Notice::Started)) return false;
+                !g_menuPainter.DrawNotice(canvas, closing ? Notice::Closing : Notice::Started, notice->mainColor)) return false;
             // Keep the backing store alive until canvas is destroyed even
             // if the renderer has gone stale and the request is discarded.
             if (closing) return QueueClosing(notice, GetTickCount64());
@@ -5503,6 +5578,7 @@ namespace
                 if (full && elapsed >= animation.Duration() &&
                     double(now - full) >= animation.Duration() - Notification::kSlideMs)
                     Withdraw(now);
+                else if (current && current->mainColor != g_mainColor && ready) TryPublish(false);
                 else if (!full && (!ready || (current && current->failed.load() && elapsed >= 250)))
                 {
                     resumeEntrance = animation.announced;
@@ -5554,7 +5630,6 @@ namespace
         // Never begin a session or authorize unload on an uncertain wait.
         if (!StartupComplete(startup, INFINITE)) return 1;
         CloseHandle(startup);
-        SetEvent(g_workerActive);
         // Diagnostics are optional; failed startup drops logs without falling
         // back to synchronous writes on the keyboard-hook owner.
         g_diagnosticWriter.Start();
@@ -5563,6 +5638,7 @@ namespace
         g_fpsCounter.Publish(GetGameWindow(), false, fpsFrameSourceReady);
         toolkitfont::LoadGameFont(g_menuFontPath);
         const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);
+        g_mainColor = LoadMainColor(g_toolkitConfigPath);
         g_menuPainter.Start(configFolder + L"menu-avatar.bmp", g_menuFontPath,
             toolkitfont::GameAssetPath(L"data\\resource_packs\\vanilla\\font\\minecraft-ten.ttf"));
         const bool nametagReady = nametag::Initialize(g_gameModuleBase, g_supportedBuild, g_zoomConfig.showNametagWhenHudHidden);
@@ -5639,6 +5715,9 @@ namespace
         if (g_supportedBuild) InstallKeyboardHook();
         ULONGLONG nextKeyboardRetryAt = g_zoomKeyboardHook ? 0 : GetTickCount64() + 2'000;
         bool keyboardRepairPending = false;
+        GameWindowLifetime lifetime{g_trackedGameWindow.load()};
+        const ULONGLONG startupDeadline = GetTickCount64() + 10'000;
+        bool confirmed = false;
 
         while (InterlockedCompareExchange(&g_stopRequested, 0, 0) == 0)
         {
@@ -5665,6 +5744,14 @@ namespace
             g_trackedGameWindow = gameWindow;
             menupresent::window.store(gameWindow);
             const ULONGLONG loopTime = GetTickCount64();
+            if (!stopWhenRestored && lifetime.Ended(gameWindow, loopTime))
+            {
+                // WM_QUIT normally belongs to the game thread, not this worker.
+                // Reuse the checked restoration path without retaining a banner.
+                LogZoomStatus("game-window-destroyed");
+                MarkWorkerClosing();
+                stopWhenRestored = true;
+            }
             if (menuRollbackPending && loopTime >= nextMenuRollbackAt)
             {
                 menuRollbackPending = !(removeMenuHooks() && menupresent::Stop(g_module, moduleSize));
@@ -5998,7 +6085,7 @@ namespace
                 lastRawApiHookScanAt = loopTime;
             }
             if (g_supportedBuild && !stopWhenRestored && !g_zoom.transitionActive &&
-                loopTime - lastGameInputHookScanAt >= 2'000)
+                loopTime - lastGameInputHookScanAt >= (confirmed ? 2'000 : 250))
             {
                 if (InstallGameInputApiHooks())
                 {
@@ -6015,6 +6102,19 @@ namespace
                 g_nativeMouseHookStates[1].replacementVerified && g_keysV2.Ready() &&
                 g_zoomKeyboardHook != nullptr && !g_gameInputHooks.empty() &&
                 g_gameInputHooks.front().threadId == GetWindowThreadProcessId(gameWindow, nullptr));
+            if (!confirmed && !stopWhenRestored && g_workerState == WorkerActive)
+            {
+                // A worker handle alone cannot establish that the launcher
+                // can reuse this session. Wait for the essential menu paths.
+                if (g_versionMismatchBypassed || (g_menuInputReady.load() && g_menuPainter.Ready()))
+                    confirmed = SetEvent(g_workerActive) != FALSE;
+                if (!confirmed && (!menuReady || !g_menuPainter.Ready() || loopTime >= startupDeadline))
+                {
+                    LogZoomStatus("client-menu-initialization-failed", true);
+                    MarkWorkerClosing();
+                    stopWhenRestored = true;
+                }
+            }
             if (!stopWhenRestored)
             {
                 const bool ready = foreground && MenuHostReady() && cameraRotationReady && fpsFrameSourceReady &&

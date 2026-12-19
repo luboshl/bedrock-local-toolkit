@@ -110,7 +110,7 @@ internal static class GameModuleLauncher
         if (!allowUnsupportedGameVersion &&
             !string.Equals(target.PackageFullName, ExpectedPackageFullName, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException(
+            throw new UnsupportedBuildException(
                 $"Unsupported game package. Found '{target.PackageFullName}' (family '{target.PackageFamilyName}'); " +
                 $"expected '{ExpectedPackageFullName}' (family '{PackageFamily}'). The module was not loaded. Use a toolkit release that supports your installed game version.");
         }
@@ -184,7 +184,7 @@ internal static class GameModuleLauncher
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "An expected startup export is missing.");
 
             if (!ModuleStartup.NeedsStart(() => currentModule() is not null,
-                () => ModuleStartup.Active(targetProcess.Id), cancellationToken, TimeSpan.FromSeconds(10)))
+                () => ModuleStartup.Active(targetProcess.Id), cancellationToken, TimeSpan.FromSeconds(15)))
             {
                 log("The module is already running. Existing settings and state are preserved.");
                 return;
@@ -303,7 +303,7 @@ internal static class GameModuleLauncher
                 () => RelocateAddress(targetProcess, localStart),
                 entry => RunRemoteThread(game, entry, IntPtr.Zero, "StartGameMod"),
                 ReleaseUnused, log);
-            ModuleStartup.ConfirmStart(result, () => ModuleStartup.Active(targetProcess.Id, 5000));
+            ModuleStartup.ConfirmStart(result, () => ModuleStartup.Active(targetProcess.Id, 15000));
             log("The worker started. Check Client Menu or the feature logs for readiness.");
         }
         finally

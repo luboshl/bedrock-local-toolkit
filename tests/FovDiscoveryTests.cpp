@@ -1755,6 +1755,141 @@ namespace
         lastFrame.store(previousFrame);
     }
 
+    void TestMenuResize(HWND game)
+    {
+        if (!g_menuPainter.Ready()) return;
+        using namespace menupresent;
+        using screens::State;
+        const auto previousWindow = menupresent::window.exchange(game);
+        const auto previousObserving = observing.exchange(true);
+        const auto previousFrame = lastFrame.load();
+        const int oldBlur = std::exchange(g_menuBlur, 3);
+        const auto focused = [] { return true; };
+        const auto resize = [&](int width, int height)
+        {
+            Check(SetWindowPos(game, nullptr, 20, 40, width, height, SWP_NOZORDER | SWP_NOACTIVATE),
+                "resize the foreground client");
+        };
+        auto startup = std::make_shared<NoticePixels>();
+        startup->animation.kind = Notice::Started;
+        startup->firstPresented.store(10);
+        const auto previousNotice = std::atomic_exchange(&noticePixels, std::shared_ptr<const NoticePixels>(startup));
+        enum Path { Idle, Queued, BeforeCommit, AfterCommit, Late, Blocked, Background, Repeated };
+        for (const auto path : {Idle, Queued, BeforeCommit, AfterCommit, Late, Blocked, Background, Repeated})
+        {
+            ClearMenuFrame();
+            resize(640, 360);
+            g_menuSize = {640, 360};
+            g_menuOpen.store(true);
+            g_menuNavigation.Show(Page::Home);
+            const auto first = PrepareOverlayFrame(true);
+            Check(presentedMenu.Submit({first, .4f, ++menuSerial}, S_OK, S_OK, true), "submit the original pose");
+            UpdateMenuOverlay(game, focused, GameplayHost);
+            const auto popup = g_menuOverlay.Window();
+            const auto old = presentedMenu.Read();
+            QueueMenuMouse({MenuMouseEvent::Left, 320, 80, 0, old});
+            g_menuKeysPending = {VK_ESCAPE, VK_RETURN};
+            if (path != Idle && path != Late)
+                Check(presentedMenu.Submit({first, .7f, ++menuSerial}, S_OK, S_OK, true), "queue an old-size pose");
+            const NoticeSample sample{startup, .8f, {640, 360}, true};
+            const bool banner = path != Idle && path != Queued;
+            if (banner) presentedMenu.ConfirmNotice(++menuSerial, sample, true);
+            lastFrame.store(GetTickCount64());
+            const bool race = path == BeforeCommit || path == AfterCommit;
+            if (!race && path != Late) resize(800, 450);
+            int probes = 0;
+            UpdateMenuOverlay(game, focused, [&]
+            {
+                ++probes;
+                if (race && probes == (path == BeforeCommit ? 3 : 4)) resize(800, 450);
+                return path == Blocked && probes >= 4 ? State::MinecraftScreen : State::Gameplay;
+            });
+            if (path == Late) resize(800, 450);
+            const auto screen = path == Blocked ? State::MinecraftScreen : State::Gameplay;
+            Check(!MenuHostAvailable(true, screen, true, 100, focused) && g_menuOpen && g_menuSuspended &&
+                !drawing && !presentedMenu.Read().geometry && !g_menuMouseCount && g_menuKeysPending.empty() &&
+                !presentedMenu.Submit({first, .9f, ++menuSerial}, S_OK, S_OK, true),
+                "resize retires stale input and rejects outstanding old-size submissions");
+            if (path == Late) UpdateMenuOverlay(game, focused, GameplayHost);
+            UpdateStandaloneNotice(game, false, focused);
+            if (path == Blocked)
+            {
+                Check(!g_menuOverlay.VisibleMenu() && !presentedMenu.HasPassive() && g_menuOverlay.HasNotice() &&
+                    !resumeFrame.Pending(), "a native screen during resize keeps only the verified notice");
+                presentedMenu.ConfirmNotice(++menuSerial, {}, false);
+                CloseMenu();
+                continue;
+            }
+
+            const auto aligned = [&]
+            {
+                RECT target{}, actual{};
+                return g_menuOverlay.Window() == popup && g_menuOverlay.VisibleMenu() &&
+                    GetWindowRect(game, &target) && GetWindowRect(popup, &actual) && EqualRect(&target, &actual);
+            };
+            const float opacity = path == AfterCommit ? .7f : .4f;
+            const auto scene = presentedMenu.BackgroundFrame();
+            Check(aligned() && g_menuOverlay.Artwork()->width == 800 && g_menuOverlay.Artwork()->height == 450 &&
+                g_menuOverlay.Opacity() == opacity && scene.opacity == opacity && scene.bitmap == g_menuOverlay.Artwork() &&
+                scene.bitmap->blur == 3 && g_menuOverlay.HasNotice() == banner &&
+                (!banner || presentedMenu.ForegroundNotice(startup) == sample),
+                "a valid resize immediately retains the right pose, blur and notice without another presentation");
+            if (path == Background)
+            {
+                resize(960, 540);
+                UpdateMenuOverlay(game, [] { return false; }, GameplayHost);
+                Check(!MenuHostAvailable(false, State::Gameplay, true, 120) && aligned() &&
+                    !g_menuOverlay.HasNotice() && presentedMenu.HasPassive() && !resumeFrame.Pending(),
+                    "background resize strips the notice and cancels recovery without hiding the menu");
+                Check(!MenuHostAvailable(true, State::Gameplay, true, 130), "arm another foreground request");
+            }
+            presentedMenu.ConfirmNotice(++menuSerial, {}, false);
+            resumeFrame.Complete(resumeFrame.Pending(), true, S_OK, true);
+            Check(MenuHostAvailable(true, State::Gameplay, true, 140), "allow a fresh foreground render");
+            BeginMenuDrawing(nullptr);
+            Check(PublishClientMenu(game) && !presentedMenu.Read().geometry && aligned(),
+                "preparing resized artwork does not restore interaction");
+            const auto next = presentedMenu.Begin();
+            Check(presentedMenu.Submit(next, S_OK, S_OK, true), "submit the resumed artwork");
+            if (path == Repeated) resize(900, 600);
+            UpdateMenuOverlay(game, focused, GameplayHost);
+            if (path == Repeated)
+            {
+                Check(aligned() && !presentedMenu.Read().geometry &&
+                    !MenuHostAvailable(true, State::Gameplay, true, 1599) && g_menuOpen &&
+                    !MenuHostAvailable(true, State::Gameplay, true, 1600) && !g_menuOpen && !g_menuOverlay.Window(),
+                    "another resize before the matching commit cannot reset the recovery timeout");
+                continue;
+            }
+            Check(aligned() && presentedMenu.Read().geometry == next.bitmap->geometry &&
+                presentedMenu.Read().geometry != old.geometry && presentedMenu.Read().opacity == opacity,
+                "a matching visible commit restores only the new geometry at the retained pose");
+            DismissMenu(true);
+            resize(720, 480);
+            Check(!g_menuOpen && drawing && presentedMenu.Submit({next.bitmap, .2f, ++menuSerial}, S_OK, S_OK, true),
+                "queue a closing frame across a resize");
+            UpdateMenuOverlay(game, focused, GameplayHost);
+            Check(aligned() && !presentedMenu.Read().geometry && g_menuOverlay.Opacity() == .2f,
+                "closing scales the frozen page without restoring input");
+            if (path == Queued)
+            {
+                ReverseMenuClose(ZoomTimeMs());
+                Check(PublishClientMenu(game) && menuOpacity.load() == .2f && !presentedMenu.Read().geometry,
+                    "reversal preserves visible opacity while rebuilding at the current size");
+                CloseMenu();
+            }
+            else AdvanceMenuClose(ZoomTimeMs() + 200);
+            Check(!g_menuOverlay.Window() && !drawing, "resizing cannot extend the close");
+        }
+        resize(640, 360);
+        g_menuBlur = oldBlur;
+        std::atomic_store(&noticePixels, previousNotice);
+        menupresent::window.store(previousWindow);
+        observing.store(previousObserving);
+        lastFrame.store(previousFrame);
+        std::puts("Foreground and background resize, commit races and recovery checks passed.");
+    }
+
     void TestIdleMenuOverlay()
     {
         using namespace menupresent;
@@ -1860,6 +1995,7 @@ namespace
         TestPendingMenuState(game);
         if (g_menuPainter.Ready()) std::puts("Suspended drag, edit, keyboard scroll and toggle bitmap checks passed.");
         TestNativeScreenNotice(game);
+        TestMenuResize(game);
         DestroyWindow(game);
         g_menuSize = previousSize;
         lastDraw.store(oldLastDraw);

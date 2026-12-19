@@ -4383,11 +4383,12 @@ namespace
                 menupresent::presentedMenu.ConfirmNotice(++menupresent::menuSerial, {}, false);
             return;
         }
-        g_menuResumeDeadline = 0;
         g_menuSuspended = true;
         menupresent::drawing.store(false);
         menupresent::MenuFrame shown;
         g_menuSession = menupresent::presentedMenu.Reset(&shown, false, keepNotice);
+        // Repeated resizes before the first matching commit are one recovery.
+        if (shown.bitmap || !keepNotice) g_menuResumeDeadline = 0;
         const float opacity = shown.bitmap ? shown.opacity : g_menuVisibility.from;
         if (shown.bitmap && shown.bitmap->state)
         {
@@ -4479,6 +4480,7 @@ namespace
 
     void ResetMenuFrame()
     {
+        g_menuResumeDeadline = 0;
         menupresent::drawing.store(false);
         g_menuSession = menupresent::presentedMenu.Reset();
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
@@ -4609,6 +4611,17 @@ namespace
             {
                 g_menuResumeDeadline = 0;
                 return false;
+            }
+        }
+        else if (gameplay && g_menuOpen.load() && !g_menuSuspended)
+        {
+            // The client can change again before queued keys are drained.
+            const auto input = menupresent::presentedMenu.Read();
+            RECT client{};
+            if (input.geometry && (!GetClientRect(game, &client) || !input.MatchesClient(client.right, client.bottom)))
+            {
+                FinishSliderDrag();
+                SuspendMenu(true);
             }
         }
         if (g_menuSuspended)
@@ -4956,7 +4969,7 @@ namespace
             if (host == State::Gameplay) host = readHost();
             return host == State::Gameplay;
         };
-        const auto interrupt = [&]
+        const auto blocked = [&]
         {
             if (focused()) ParkForBlockedScreen(game, focused);
             else
@@ -4969,7 +4982,7 @@ namespace
         SIZE size{};
         if (!hostValid() || !MenuOverlay::Bounds(game, origin, size))
         {
-            interrupt();
+            blocked();
             return;
         }
         const bool active = focused();
@@ -4977,13 +4990,13 @@ namespace
         {
             if (!g_menuOpen.load())
             {
-                interrupt();
+                blocked();
                 return;
             }
             SuspendMenu();
         }
         const auto notice = active ? presentedMenu.ForegroundNotice(std::atomic_load(&noticePixels)) : NoticeSample{};
-        if (g_menuSuspended)
+        const auto refresh = [&]
         {
             // Do not manufacture a visible opening if no foreground image
             // was ever confirmed. Keep the old image on a transient failure.
@@ -4999,22 +5012,45 @@ namespace
                 g_menuOverlay.Refresh(game, g_menuPainter, [] { return MenuView(); }, g_menuScroll,
                     g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur, notice, g_menuSize))
                 presentedMenu.SetPassive(g_menuOverlay.Artwork(), g_menuOverlay.Opacity());
-            if (interrupted || (active && !eligible())) interrupt();
+            if (interrupted || (active && !eligible())) blocked();
+        };
+        if (g_menuSuspended)
+        {
+            refresh();
             return;
         }
+
         const auto eligible = [&] { return focused() && hostValid(); };
         const auto sample = presentedMenu.Take();
-        if (!sample.bitmap)
-        {
-            const auto result = g_menuOverlay.SyncVisible(game, notice, eligible);
-            if (result == S_FALSE || !eligible()) interrupt();
-            return;
-        }
+        const auto input = presentedMenu.Read();
         const auto current = [&]
         {
-            return eligible() && MenuOverlay::Bounds(game, origin, size) &&
-                sample.bitmap->geometry->width == size.cx && sample.bitmap->geometry->height == size.cy;
+            if (!eligible() || !MenuOverlay::Bounds(game, origin, size)) return false;
+            // A frozen closing image has no hit targets and can scale with
+            // the client. Never publish or reuse mismatched interactive art.
+            return !g_menuOpen.load() || ((!input.geometry || input.MatchesClient(size.cx, size.cy)) &&
+                (!sample.bitmap || (sample.bitmap->geometry->width == size.cx &&
+                    sample.bitmap->geometry->height == size.cy)));
         };
+        const auto interrupt = [&]
+        {
+            // DirectComposition can also reject a resize between painting
+            // and committing. Recheck the host before retaining any artwork.
+            if (!eligible() || !MenuOverlay::Bounds(game, origin, size)) blocked();
+            else if (g_menuOpen.load())
+            {
+                FinishSliderDrag();
+                SuspendMenu(true);
+                refresh();
+            }
+            else if (g_menuOverlay.SyncVisible(game, notice, eligible) == S_FALSE && !eligible()) blocked();
+        };
+        if (!sample.bitmap)
+        {
+            const auto result = g_menuOverlay.SyncVisible(game, notice, current);
+            if (result == S_FALSE || !current()) interrupt();
+            return;
+        }
         PresentMenuSurface(game, sample, notice, current, interrupt);
     }
 

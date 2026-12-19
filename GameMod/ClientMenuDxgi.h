@@ -110,8 +110,7 @@ namespace clientmenu
     public:
         HRESULT Draw(IDXGISwapChain3* chain, ID3D12CommandQueue* queue,
             const std::shared_ptr<const MenuPixels>& menu, const std::shared_ptr<const NoticePixels>& notice,
-            float* drawnProgress = nullptr, float opacity = menuOpacity.load(), float offset = 0,
-            float backgroundBlur = 0)
+            float* drawnProgress = nullptr, float opacity = menuOpacity.load(), float offset = 0)
         {
             if (queue_.Get() != queue && !Initialize(queue)) return E_NOINTERFACE;
             Ptr<ID3D12Resource> buffer;
@@ -137,8 +136,7 @@ namespace clientmenu
             result = canvas_->CreateBitmapFromDxgiSurface(surface.Get(), &targetProperties, &target);
             if (FAILED(result)) return result;
             if (!menu) opacity = 0;
-            FrameBlur blur(menu.get(), opacity, notice != nullptr);
-            if (!menu && !notice) blur.scene = backgroundBlur;
+            const FrameBlur blur(menu.get(), opacity, notice != nullptr);
             const double now = double(GetTickCount64());
             const auto bitmap = notice && notice->outgoing && now < notice->animation.start ? notice->outgoing : notice;
             result = PrepareBitmaps(size, pixelFormat, menu, blur, bitmap);

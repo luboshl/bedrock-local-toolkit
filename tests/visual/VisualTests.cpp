@@ -355,11 +355,11 @@ namespace
 #ifdef VISUAL_BACKGROUND_MENU
         if (scene == L"background" && t >= .25f && t <= .75f)
         {
-            // Simulate the layered window over the real background-only blur.
-            // A colored test window covers the right half at the midpoint.
-            auto sceneOnly = surface.Render({}, {}, 0, float(blur));
+            // Keep the game-side menu. Composite the same pixels a second
+            // time only where an opaque test window covers the game.
             Require(MenuOverlay::Paint(menu->bgra.data(), width, height, painter, view, scroll, true),
                 "Cannot paint the background menu");
+            auto sceneOnly = surface.Render(menu);
             for (int y = 0; y < height; ++y)
                 for (int x = 0; x < width; ++x)
                 {
@@ -371,6 +371,7 @@ namespace
                         sceneOnly[i + 1] = shade / 2;
                         sceneOnly[i + 2] = 128;
                     }
+                    else continue;
                     const auto remaining = 255 - menu->bgra[i + 3];
                     for (int c = 0; c < 3; ++c)
                         sceneOnly[i + c] = BYTE(menu->bgra[i + c] + (remaining * sceneOnly[i + c] + 127) / 255);

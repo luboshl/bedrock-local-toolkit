@@ -1032,22 +1032,42 @@ namespace
             MenuFrame confirmed{current, .6f, ++menuSerial, direction * .125f};
             suspended.Complete(confirmed, S_OK, S_OK, true);
             Check(suspended.BackgroundFrame().bitmap == current, "focus loss can precede worker suspension");
-            Check(!suspended.PopupReplaced(), "a queued first presentation does not retire the popup");
-            confirmed.serial = ++menuSerial;
-            suspended.Complete(confirmed, S_OK, E_FAIL, true);
-            Check(!suspended.PopupReplaced(), "failed presentation cannot complete popup replacement");
-            suspended.Complete(confirmed, S_OK, S_OK, true);
-            Check(suspended.PopupReplaced(), "a second confirmed game presentation replaces the popup");
             MenuFrame last;
             suspended.Reset(&last);
-            Check(!suspended.PopupReplaced(), "replacement applies only to the same foreground session");
             const auto passive = suspended.BackgroundFrame();
             Check(passive.bitmap == current && passive.offset == confirmed.offset && passive.opacity == confirmed.opacity &&
                 !suspended.Read().geometry && !suspended.FirstShown() &&
                 !suspended.Complete(passive, S_OK, S_OK, false),
                 "the popup handoff retains the displayed image without stale input or recovery");
-            suspended.EndHandoff();
-            Check(!suspended.BackgroundFrame().bitmap, "the passive popup replaces the previous artwork");
+            auto passivePixels = std::make_shared<MenuPixels>();
+            suspended.SetPassive(passivePixels);
+            Check(suspended.BackgroundFrame().bitmap == passivePixels && !suspended.Read().geometry,
+                "passive art has no interactive geometry");
+            int attempts = 0;
+            const auto retry = [&](const MenuFrame& image) -> HRESULT
+            {
+                Check(image.bitmap == passivePixels, "retry uses the original stationary image even at zero blur");
+                return ++attempts == 1 ? E_FAIL : S_OK;
+            };
+            const auto previousResult = drawResult.load();
+            Check(suspended.DrawPassive(retry) == E_FAIL && drawResult == previousResult &&
+                suspended.HasPassive() && suspended.DrawPassive(retry) == S_OK && attempts == 2 &&
+                !suspended.Read().geometry && !suspended.FirstShown(),
+                "passive draw failure preserves foreground readiness, popup and retry");
+            const auto resumed = suspended.Reset(nullptr, true);
+            Check(suspended.BackgroundFrame().bitmap == passivePixels && !suspended.Read().geometry &&
+                !suspended.Complete(confirmed, S_OK, S_OK, true),
+                "the passive image spans resume without accepting stale completions");
+            auto fresh = std::make_shared<MenuPixels>(*current);
+            fresh->geometry = std::make_shared<MenuGeometry>(resumed, 1280, 720, view, layout,
+                HomeMotion{}, direction, true, nullptr);
+            MenuFrame first{fresh, confirmed.opacity, ++menuSerial, confirmed.offset};
+            Check(!suspended.Complete(first, S_OK, E_FAIL, true) && suspended.HasPassive() &&
+                !suspended.Read().geometry, "a failed return cannot grant input");
+            first.serial = ++menuSerial;
+            Check(suspended.Complete(first, S_OK, S_OK, true) && !suspended.HasPassive() &&
+                suspended.Read().geometry == fresh->geometry && suspended.Read().Offset() == *first.offset,
+                "only the first successful slide is visible and interactive even with the next frame delayed");
 
             const auto frozen = presentation.Freeze(session);
             Check(frozen.offset == direction * .125f && presentation.Begin(900).offset == frozen.offset,

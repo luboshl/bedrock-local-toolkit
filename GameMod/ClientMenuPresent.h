@@ -157,9 +157,6 @@ namespace clientmenu
         inline std::atomic<HWND> window{};
         inline std::atomic<bool> observing{false};
         inline std::atomic<bool> drawing{false};
-        // A visible popup with zero blur still replaces the native crosshair.
-        constexpr int kOverlayHidden = -1;
-        inline std::atomic<int> backgroundBlur{kOverlayHidden};
         inline std::atomic<ULONGLONG> lastFrame{0};
         inline std::atomic<ULONGLONG> lastClearFrame{0};
         inline std::atomic<ULONGLONG> lastDraw{0};
@@ -237,11 +234,12 @@ namespace clientmenu
         class PresentedMenu
         {
         public:
-            uint64_t Reset(MenuFrame* lastShown = nullptr)
+            uint64_t Reset(MenuFrame* lastShown = nullptr, bool resuming = false)
             {
                 std::lock_guard lock(mutex_);
-                handoff_ = lastShown ? shown_ : MenuFrame{};
-                if (lastShown) *lastShown = handoff_;
+                if (lastShown) *lastShown = shown_;
+                if (lastShown && shown_.bitmap) handoff_ = shown_;
+                else if (!resuming && !lastShown) handoff_ = {};
                 visible_ = {};
                 shown_ = {};
                 firstShown_.reset();
@@ -257,18 +255,25 @@ namespace clientmenu
                 return shown_.bitmap && shown_.bitmap->geometry->session == session_ ? shown_ : handoff_;
             }
 
-            void EndHandoff()
+            // Passive rendering is best effort. A transient device error
+            // must not poison interactive readiness or consume the retry.
+            template<typename Draw>
+            HRESULT DrawPassive(Draw draw)
             {
-                std::lock_guard lock(mutex_);
-                handoff_ = {};
+                const auto passive = BackgroundFrame();
+                return passive.bitmap ? draw(passive) : S_FALSE;
             }
 
-            bool PopupReplaced()
+            void SetPassive(const std::shared_ptr<const MenuPixels>& image)
             {
                 std::lock_guard lock(mutex_);
-                // Present can return while its first frame is still queued.
-                // Keep the passive window for one more successful presentation.
-                return firstShown_ && shown_.serial > firstSerial_;
+                handoff_ = {image, 1};
+            }
+
+            bool HasPassive()
+            {
+                std::lock_guard lock(mutex_);
+                return handoff_.bitmap != nullptr;
             }
 
             std::optional<LARGE_INTEGER> FirstShown()
@@ -343,11 +348,8 @@ namespace clientmenu
                     // opacity but cannot restore its expired input session.
                     if (current && shown_.bitmap)
                     {
-                        if (!firstShown_)
-                        {
-                            firstSerial_ = rendered.serial;
-                            QueryPerformanceCounter(&firstShown_.emplace());
-                        }
+                        handoff_ = {};
+                        if (!firstShown_) QueryPerformanceCounter(&firstShown_.emplace());
                         if (rendered.offset && slideId_ != rendered.bitmap->slide.start)
                         {
                             slideId_ = rendered.bitmap->slide.start;
@@ -372,7 +374,7 @@ namespace clientmenu
             MenuInput visible_;
             MenuFrame shown_, handoff_;
             std::optional<LARGE_INTEGER> firstShown_;
-            uint64_t session_ = 0, last_ = 0, firstSerial_ = 0;
+            uint64_t session_ = 0, last_ = 0;
         };
         inline PresentedMenu presentedMenu;
 
@@ -477,21 +479,19 @@ namespace clientmenu
                                 if (menuFrame.bitmap) drawResult.store(drawn);
                             }
                         }
-                        else
+                        // Until the first interactive bitmap is ready, keep
+                        // drawing the passive image even on a fresh resume
+                        // frame. It has no input geometry or foreground result.
+                        if (!menuFrame.bitmap && !notice && (!foregroundFrame || presentedMenu.HasPassive()))
                         {
-                            const auto bridge = presentedMenu.BackgroundFrame();
-                            const auto blur = backgroundBlur.load();
-                            if ((bridge.bitmap || blur > 0) && gameWindow == window.load() &&
-                                GetForegroundWindow() != gameWindow && !IsIconic(gameWindow) &&
-                                IsWindowVisible(gameWindow) && screens::AllowsShortcuts())
+                            presentedMenu.DrawPassive([&](const MenuFrame& passive) -> HRESULT
                             {
+                                if (gameWindow != window.load() || IsIconic(gameWindow) ||
+                                    !IsWindowVisible(gameWindow) || !screens::AllowsShortcuts()) return S_FALSE;
                                 std::lock_guard lock(graphicsMutex);
-                                // The popup takes over the artwork. Only the
-                                // verified Minecraft buffer receives the blur.
-                                const auto artwork = blur == kOverlayHidden ? bridge.bitmap : nullptr;
-                                drawResult.store(painter.Draw(chain3.Get(), candidate.Get(), artwork, {}, nullptr,
-                                    bridge.opacity, bridge.offset.value_or(0), float(blur)));
-                            }
+                                return painter.Draw(chain3.Get(), candidate.Get(), passive.bitmap, {}, nullptr,
+                                    passive.opacity, passive.offset.value_or(0));
+                            });
                         }
                     }
                 }
@@ -555,7 +555,6 @@ namespace clientmenu
         inline bool Stop(HMODULE module, SIZE_T size)
         {
             drawing.store(false);
-            backgroundBlur.store(kOverlayHidden);
             observing.store(false);
             if (!presentHook.Disable() || !executeHook.Disable() ||
                 InterlockedCompareExchange(&callbacks, 0, 0) != 0) return false;

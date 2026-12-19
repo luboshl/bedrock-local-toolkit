@@ -451,11 +451,11 @@ void TestMenuOverlay(const Painter& painter)
     View view;
     view.navigation.Show(Page::Zoom);
     view.values[MenuSensitivity30] = L"-1._";
-    int snapshots = 0;
+    int snapshots = 0, blur = 3;
     bool valid = true;
     const auto show = [&]
     {
-        return overlay.Show(game, painter, [&] { ++snapshots; return view; }, 250, false, [&] { return valid; });
+        return overlay.Show(game, painter, [&] { ++snapshots; return view; }, 250, false, [&] { return valid; }, blur);
     };
     Check(show() && IsWindowVisible(overlay.Window()) && snapshots == 1, "present background menu");
     const auto popup = overlay.Window();
@@ -476,8 +476,42 @@ void TestMenuOverlay(const Painter& painter)
         show() && matches() && snapshots == 2, "repaint a resized client at the new dimensions");
     Check(SetWindowPos(popup, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) &&
         show() && (GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_TOPMOST), "recover a demoted passive menu");
+    view.navigation.Show(Page::General);
+    view.values[BlurStrength] = L"3";
+    view.progress[BlurStrength] = 3.f / 8;
     overlay.Invalidate();
-    Check(show() && snapshots == 3, "rapid refocus repaints a reused popup");
+    Check(show() && snapshots == 3, "accepted settings invalidate a reused popup");
+    const auto previous = overlay.Artwork();
+    blur = 8;
+    view.values[BlurStrength] = L"8";
+    view.progress[BlurStrength] = 1;
+    Check(show() && overlay.Artwork()->blur == 8 && overlay.Artwork()->bgra != previous->bgra &&
+        show() && snapshots == 4, "a stationary General page refreshes its blur value and slider exactly once");
+    const auto region = CreateRectRgn(0, 0, 0, 0);
+    Check(region && GetWindowRgn(popup, region) == NULLREGION, "uncovered game pixels are never drawn twice");
+    const auto part = CreateRectRgn(0, 0, 0, 0);
+    const auto cover = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", nullptr, WS_POPUP,
+        20, 40, 300, 240, nullptr, nullptr, nullptr, nullptr);
+    const RECT client{60, 10, 500, 300};
+    const auto add = [&] { return MenuOverlay::AddCoverage(cover, client, region, part); };
+    Check(cover && part && add() && !PtInRegion(region, 125, 125), "hidden windows do not obscure a client");
+    ShowWindow(cover, SW_SHOWNOACTIVATE);
+    Check(SetWindowRgn(cover, CreateRectRgn(0, 0, 180, 160), FALSE) && add() &&
+        PtInRegion(region, 125, 125) && !PtInRegion(region, 50, 125) && !PtInRegion(region, 240, 125),
+        "only the intersection with a shaped inactive window needs popup pixels");
+    SetRectRgn(region, 0, 0, 0, 0);
+    SetWindowLongPtrW(cover, GWL_EXSTYLE, GetWindowLongPtrW(cover, GWL_EXSTYLE) | WS_EX_LAYERED);
+    Check(SetLayeredWindowAttributes(cover, 0, 0, LWA_ALPHA) && add() && !PtInRegion(region, 125, 125),
+        "transparent windows do not cause duplicate drawing");
+    DestroyWindow(cover);
+    DeleteObject(part);
+    DeleteObject(region);
+    const auto cached = overlay.Artwork();
+    overlay.Park();
+    Check(!IsWindowVisible(popup) && overlay.Show(game, painter, [&] { ++snapshots; return view; },
+        250, false, [&] { return valid; }, blur, true, cached) && !IsWindowVisible(popup) &&
+        show() && overlay.Artwork() == cached && snapshots == 4,
+        "reuse the hidden preloaded image across a focus switch without publishing early");
     overlay.Hide();
     Check(!overlay.Window() && !IsWindow(popup), "close releases the passive window");
     valid = false;

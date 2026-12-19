@@ -218,7 +218,7 @@ namespace
         g_menuOpen.store(true);
         Check(!menupresent::drawing && MenuSuppressesNativeWheel() && !MenuCapturesInput(),
             "suspension blocks delayed gameplay wheel consumption without capturing background input");
-        menupresent::backgroundBlur.store(0);
+        menupresent::presentedMenu.SetPassive(std::make_shared<MenuPixels>());
         Check(MenuHidesCrosshair() && !MenuCapturesInput() && !ModuleShortcutsAllowed(nullptr),
             "a passive menu with no blur hides the crosshair without enabling input");
         KBDLLHOOKSTRUCT foreignKey{};
@@ -229,7 +229,7 @@ namespace
         fixture.SetStack(fixture.global, shared.data(), 4, 4);
         Check(!MenuHidesCrosshair(), "a native Minecraft screen takes precedence over a stale overlay");
         HideMenuOverlay();
-        Check(menupresent::backgroundBlur == menupresent::kOverlayHidden, "retiring the popup clears passive drawing");
+        Check(!menupresent::presentedMenu.HasPassive(), "retiring the popup clears passive drawing");
         Check(!MenuSuppressesNativeWheel(), "a suspended menu cannot suppress wheel input over a game screen");
         fixture.SetStack(fixture.global, shared.data(), 3, 4);
         g_menuOpen.store(false);

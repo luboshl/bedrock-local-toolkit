@@ -160,6 +160,17 @@ namespace clientmenu
             releaseAt = now + 85.0 / 1.5;
         }
 
+        bool Suspend(const HomeMotion* displayed)
+        {
+            // The last committed tile may still be scaled even when the
+            // worker has already prepared a neutral replacement.
+            bool redraw = pressed >= 0;
+            for (int i = MenuZoom; i <= MenuBright; ++i)
+                redraw |= scale[i] != 0 || (displayed && displayed->scale[i] != 0);
+            *this = {};
+            return redraw;
+        }
+
         bool Advance(int hovered, double now)
         {
             if (now - lastFrame < 12) return false;

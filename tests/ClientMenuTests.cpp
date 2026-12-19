@@ -523,6 +523,41 @@ void TestMenuOverlay(const Painter& painter)
     overlay.Park();
     Check(!IsWindowVisible(popup) && show() && overlay.Artwork() == cached && snapshots == 4,
         "reuse the same artwork after a native Minecraft screen");
+    View home;
+    home.navigation.Show(Page::Home);
+    home.enabled[MenuZoom] = true;
+    const auto raster = [&](const View& page)
+    {
+        auto result = std::make_shared<MenuPixels>();
+        result->width = 480;
+        result->height = 720;
+        result->blur = float(blur);
+        result->bgra.resize(480 * 720 * 4);
+        Check(MenuOverlay::Paint(result->bgra.data(), 480, 720, painter, page, 0, false), "paint a Home tile");
+        return result;
+    };
+    const auto neutral = raster(home);
+    for (const bool press : {false, true})
+    {
+        HomeMotion displayed;
+        if (press) displayed.Press(MenuZoom, 1);
+        displayed.Advance(MenuZoom, 24);
+        auto active = home;
+        active.scale[MenuZoom] = displayed.scale[MenuZoom];
+        const auto scaled = raster(active);
+        Check(scaled->bgra != neutral->bgra &&
+            overlay.Present(game, scaled, .42f, 0, [&] { return true; }) == S_OK, "show a scaled Home tile");
+        HomeMotion prepared;
+        Check(prepared.Suspend(&displayed), "a pending neutral page cannot conceal the displayed tile motion");
+        overlay.Invalidate();
+        int reads = 0;
+        const auto refresh = [&]
+        {
+            return overlay.Refresh(game, painter, [&] { ++reads; return home; }, 0, false, [&] { return true; }, blur);
+        };
+        Check(refresh() && overlay.Artwork()->bgra == neutral->bgra && overlay.Opacity() == .42f &&
+            refresh() && reads == 1, "one passive redraw restores exactly the neutral tile and label at held opacity");
+    }
     overlay.Hide();
     Check(!overlay.Window() && !IsWindow(popup), "close releases the composition target and window");
     Check(AreDpiAwarenessContextsEqual(dpi, GetThreadDpiAwarenessContext()) && GetForegroundWindow() == foreground,

@@ -4298,6 +4298,13 @@ namespace
         // Keep the original in-game clip until this menu is dismissed. Focus
         // loss can release the OS clip before Minecraft has reestablished it.
         DropPendingMenuInput();
+        // Clear only the pointer feedback. A passive Home redraw uses the
+        // overlay's committed panel opacity, including a partial opening.
+        const auto& artwork = g_menuOverlay.Artwork();
+        const auto* home = artwork && artwork->geometry && artwork->geometry->page == Page::Home
+            ? &artwork->geometry->home : nullptr;
+        if (g_homeMotion.Suspend(home) && (home || g_menuNavigation.page == Page::Home))
+            g_menuOverlay.Invalidate();
         // A slide can be interrupted on its first, entirely transparent
         // content sample. Settle the destination while retaining the last
         // confirmed opening scale, opacity and scroll through activation.

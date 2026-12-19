@@ -1383,6 +1383,60 @@ namespace
         g_menuNavigation = oldNavigation;
     }
 
+    void TestSuspendedHomeFeedback(HWND game)
+    {
+        using namespace menupresent;
+        const auto valid = [] { return true; };
+        const auto previous = g_homeMotion;
+        for (const bool pressed : {false, true})
+        {
+            HomeMotion feedback;
+            if (pressed) feedback.Press(MenuZoom, 1);
+            feedback.Advance(MenuZoom, 20);
+            Check(pressed ? feedback.scale[MenuZoom] < 0 : feedback.scale[MenuZoom] > 0,
+                "prepare a visible press or hover");
+            for (const bool neutralPending : {false, true})
+            {
+                ClearMenuFrame();
+                g_menuOpen.store(true);
+                g_menuNavigation.Show(Page::Home);
+                const auto submit = [&](HomeMotion motion, float opacity)
+                {
+                    g_homeMotion = motion;
+                    CommitMenuPage({MenuView(), 0, 0});
+                    auto image = std::make_shared<MenuPixels>(*PrepareFixtureBitmap());
+                    image->width = 640;
+                    image->height = 360;
+                    image->blur = float(g_menuBlur);
+                    image->bgra.resize(640 * 360 * 4, BYTE{127});
+                    Check(presentedMenu.Submit({image, opacity, ++menuSerial}, S_OK, S_OK, true),
+                        "submit Home feedback");
+                };
+                submit(neutralPending ? feedback : HomeMotion{}, .42f);
+                UpdateMenuOverlay(game, valid, valid);
+                const auto committed = g_menuOverlay.Artwork();
+                submit(neutralPending ? HomeMotion{} : feedback, .81f);
+                SuspendMenu();
+                Check(g_menuSuspended && !drawing && !presentedMenu.Read().geometry &&
+                    !presentedMenu.Take().bitmap && presentedMenu.BackgroundFrame().bitmap == committed &&
+                    g_menuVisibility.from == .42f && g_menuOverlay.Opacity() == .42f &&
+                    g_homeMotion.pressed < 0 && !g_homeMotion.releaseAt && !g_homeMotion.lastFrame &&
+                    !MenuView().scale[MenuZoom], "suspension retires the press and holds the committed panel transform");
+                // An unavailable painter exposes whether the cached surface
+                // was really invalidated, even if the latest frame was neutral.
+                int requests = 0;
+                Painter unavailable;
+                const auto snapshot = [&] { ++requests; return MenuView(); };
+                for (int attempt = 1; attempt <= 2; ++attempt)
+                    Check(!g_menuOverlay.Refresh(game, unavailable, snapshot, 0, false, valid, g_menuBlur) &&
+                        requests == attempt && g_menuOverlay.Artwork() == committed &&
+                        !presentedMenu.Read().geometry, "retry a failed neutral redraw without restoring input");
+                CloseMenu();
+            }
+        }
+        g_homeMotion = previous;
+    }
+
     void TestIdleMenuOverlay()
     {
         using namespace menupresent;
@@ -1479,6 +1533,7 @@ namespace
                     "completion and interrupted close both release the surface");
             }
         }
+        TestSuspendedHomeFeedback(game);
         DestroyWindow(game);
         g_menuSize = previousSize;
         lastDraw.store(oldLastDraw);

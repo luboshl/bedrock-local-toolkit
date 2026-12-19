@@ -25,6 +25,7 @@ namespace clientmenu
         MenuArtwork artwork_;
         std::shared_ptr<const MenuPixels> shown_;
         float opacity_ = 0, offset_ = 0;
+        NoticeSample notice_;
         SIZE painted_{};
         bool dirty_ = false;
 
@@ -52,9 +53,10 @@ namespace clientmenu
         }
 
         HRESULT PaintSurface(IDCompositionSurface* surface, SIZE size,
-            const std::shared_ptr<const MenuPixels>& image, float opacity, float offset)
+            const std::shared_ptr<const MenuPixels>& image, float opacity, float offset,
+            const NoticeSample& notice)
         {
-            HRESULT hr = artwork_.Prepare(canvas_.Get(), image);
+            HRESULT hr = artwork_.Prepare(canvas_.Get(), image, notice);
             if (FAILED(hr)) return hr;
             Ptr<IDXGISurface> buffer;
             POINT origin{};
@@ -103,6 +105,7 @@ namespace clientmenu
         void Hide()
         {
             shown_.reset();
+            notice_ = {};
             painted_ = {};
             dirty_ = false;
             surface_.Reset();
@@ -141,7 +144,7 @@ namespace clientmenu
 
         template<typename Eligible>
         HRESULT Present(HWND game, const std::shared_ptr<const MenuPixels>& image,
-            float opacity, float offset, Eligible eligible)
+            float opacity, float offset, Eligible eligible, const NoticeSample& notice = {})
         {
             DpiScope dpi(game);
             POINT origin{};
@@ -153,7 +156,7 @@ namespace clientmenu
                 return E_NOINTERFACE;
             }
             const bool resize = !surface_ || size.cx != painted_.cx || size.cy != painted_.cy;
-            if (resize || image != shown_ || opacity != opacity_ || offset != offset_)
+            if (resize || image != shown_ || opacity != opacity_ || offset != offset_ || notice != notice_)
             {
                 auto next = surface_;
                 if (resize)
@@ -162,7 +165,7 @@ namespace clientmenu
                         DXGI_ALPHA_MODE_PREMULTIPLIED, next.ReleaseAndGetAddressOf());
                     if (FAILED(hr)) return hr;
                 }
-                HRESULT hr = PaintSurface(next.Get(), size, image, opacity, offset);
+                HRESULT hr = PaintSurface(next.Get(), size, image, opacity, offset, notice);
                 if (FAILED(hr)) return hr;
                 POINT current{};
                 SIZE actual{};
@@ -176,6 +179,7 @@ namespace clientmenu
                 shown_ = image;
                 opacity_ = opacity;
                 offset_ = offset;
+                notice_ = notice;
                 dirty_ = false;
             }
             RECT old{};
@@ -187,18 +191,25 @@ namespace clientmenu
             return S_OK;
         }
 
+        template<typename Eligible>
+        void UpdateNotice(HWND game, const NoticeSample& notice, Eligible eligible)
+        {
+            if (shown_ && notice != notice_ && IsWindowVisible(window_))
+                Present(game, shown_, opacity_, offset_, eligible, notice);
+        }
+
         // A covered game can stop presenting. Refresh settings and client
         // geometry without granting input or advancing the foreground clocks.
         template<typename Snapshot, typename Eligible>
         bool Refresh(HWND game, const Painter& painter, Snapshot snapshot, float scroll,
-            bool revealSelection, Eligible eligible, int blur)
+            bool revealSelection, Eligible eligible, int blur, const NoticeSample& notice = {})
         {
             DpiScope dpi(game);
             POINT origin{};
             SIZE size{};
             if (!dpi.previous || !shown_ || !Bounds(game, origin, size) || !eligible()) return false;
             if (!dirty_ && size.cx == painted_.cx && size.cy == painted_.cy && shown_->blur == blur)
-                return Present(game, shown_, opacity_, offset_, eligible) == S_OK;
+                return Present(game, shown_, opacity_, offset_, eligible, notice) == S_OK;
             try
             {
                 auto raster = std::make_shared<MenuPixels>();
@@ -208,7 +219,7 @@ namespace clientmenu
                 raster->bgra.resize(size_t(size.cx) * size.cy * 4);
                 if (!Paint(raster->bgra.data(), size.cx, size.cy, painter, snapshot(), scroll, revealSelection))
                     return false;
-                return Present(game, raster, opacity_, 0, eligible) == S_OK;
+                return Present(game, raster, opacity_, 0, eligible, notice) == S_OK;
             }
             catch (const std::bad_alloc&) { return false; }
         }

@@ -467,6 +467,17 @@ void TestMenuOverlay(const Painter& painter)
     const auto hr = overlay.Present(game, image, .47f, 0, [&] { return valid; });
     if (hr != S_OK) std::printf("Retained menu error 0x%08lx, win32 %lu\n", hr, GetLastError());
     Check(hr == S_OK && IsWindowVisible(overlay.Window()) && overlay.Opacity() == .47f, "present retained menu");
+    auto startup = std::make_shared<NoticePixels>();
+    {
+        Gdiplus::Bitmap banner(startup->width, startup->height, startup->width * 4, PixelFormat32bppPARGB, startup->bgra);
+        Check(painter.DrawNotice(banner, Notice::Started), "paint the overlapping startup banner");
+    }
+    startup->animation.kind = Notice::Started;
+    const auto correction = NoticeSample{startup, .83f, {640, 360}};
+    Check(overlay.Present(game, image, .47f, 0, [&] { return valid; }, correction) == S_OK &&
+        overlay.Artwork() == image && overlay.Opacity() == .47f,
+        "an updated banner can cover the retained page without changing menu geometry");
+    overlay.UpdateNotice(game, {}, [&] { return valid; });
     ++snapshots;
     const auto popup = overlay.Window();
     constexpr LONG_PTR styles = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;

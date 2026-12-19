@@ -93,6 +93,43 @@ namespace clientmenu
         return (std::min)({(std::max)(36.f, height * .068f), height * .14f, width * .18f});
     }
 
+    struct NoticeSample
+    {
+        std::shared_ptr<const NoticePixels> pixels;
+        float progress = 0;
+        D2D1_SIZE_U size{};
+        bool retained = false;
+
+        bool operator==(const NoticeSample& other) const
+        {
+            return pixels == other.pixels && progress == other.progress && retained == other.retained &&
+                size.width == other.size.width && size.height == other.size.height;
+        }
+        bool operator!=(const NoticeSample& other) const { return !(*this == other); }
+
+        static D2D1_RECT_F Panel(D2D1_RECT_F screen, float progress, Notice kind)
+        {
+            const bool started = kind == Notice::Started;
+            const float h = started ? StartupHeight(screen.right, screen.bottom) :
+                NoticeHeight(screen.right, screen.bottom);
+            const float w = h * (started ? 2.74f : 4.f);
+            const float x = (screen.right - w) / 2;
+            const float y = h * (-1.16f + (started ? 1.40f : 1.56f) * progress);
+            return D2D1::RectF(x, y, x + w, y + h);
+        }
+
+        static void Draw(ID2D1DeviceContext* canvas, ID2D1Bitmap1* bitmap, D2D1_RECT_F screen,
+            float progress, Notice kind)
+        {
+            const auto panel = Panel(screen, progress, kind);
+            const float pad = .16f * (panel.bottom - panel.top);
+            const auto bounds = D2D1::RectF(panel.left - pad, panel.top - pad, panel.right + pad, panel.bottom + pad);
+            const auto source = D2D1::RectF(126, 0, 738, 264);
+            canvas->DrawBitmap(bitmap, &bounds, progress, D2D1_INTERPOLATION_MODE_LINEAR,
+                kind == Notice::Started ? &source : nullptr);
+        }
+    };
+
     struct FrameBlur
     {
         float scene;
@@ -110,9 +147,52 @@ namespace clientmenu
         Ptr<ID2D1Bitmap1> interface_, background_;
         Ptr<ID2D1RoundedRectangleGeometry> pageMask_;
         std::shared_ptr<const MenuPixels> uploaded_;
+        Ptr<ID2D1Bitmap1> banner_;
+        std::shared_ptr<const NoticePixels> bannerPixels_;
+        Ptr<ID2D1CommandList> correction_;
+        NoticeSample recorded_;
+
+        HRESULT PrepareNotice(ID2D1DeviceContext* canvas, const NoticeSample& sample)
+        {
+            if (sample == recorded_) return S_OK;
+            correction_.Reset();
+            recorded_ = {};
+            if (!sample.pixels)
+            {
+                banner_.Reset();
+                bannerPixels_.reset();
+                return S_OK;
+            }
+            const auto& pixels = sample.pixels;
+            if (pixels != bannerPixels_)
+            {
+                const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                bannerPixels_.reset();
+                const auto hr = canvas->CreateBitmap(D2D1::SizeU(pixels->width, pixels->height),
+                    pixels->bgra, pixels->width * 4, &properties, banner_.ReleaseAndGetAddressOf());
+                if (FAILED(hr)) return hr;
+                bannerPixels_ = pixels;
+            }
+            Ptr<ID2D1CommandList> commands;
+            HRESULT hr = canvas->CreateCommandList(&commands);
+            if (FAILED(hr)) return hr;
+            canvas->SetTarget(commands.Get());
+            canvas->BeginDraw();
+            canvas->SetTransform(D2D1::Matrix3x2F::Identity());
+            NoticeSample::Draw(canvas, banner_.Get(), D2D1::RectF(0, 0,
+                float(sample.size.width), float(sample.size.height)), sample.progress, pixels->animation.kind);
+            hr = canvas->EndDraw();
+            canvas->SetTarget(nullptr);
+            if (FAILED(hr) || FAILED(hr = commands->Close())) return hr;
+            correction_ = std::move(commands);
+            recorded_ = sample;
+            return S_OK;
+        }
 
     public:
-        HRESULT Prepare(ID2D1DeviceContext* canvas, const std::shared_ptr<const MenuPixels>& menu)
+        HRESULT Prepare(ID2D1DeviceContext* canvas, const std::shared_ptr<const MenuPixels>& menu,
+            const NoticeSample& notice = {})
         {
             const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -136,7 +216,7 @@ namespace clientmenu
                 }
                 uploaded_ = menu;
             }
-            return S_OK;
+            return PrepareNotice(canvas, notice);
         }
 
         void Draw(ID2D1DeviceContext* canvas, D2D1_SIZE_U size, const MenuPixels* menu,
@@ -165,6 +245,19 @@ namespace clientmenu
                     D2D1_INTERPOLATION_MODE_LINEAR);
                 canvas->PopLayer();
             }
+            if (correction_)
+            {
+                // Source-atop keeps menu alpha M.a. Its premultiplied color
+                // becomes N*M.a + M*(1-N.a). Over the game-rendered notice N
+                // this gives exactly N over M over the blurred game scene.
+                D2D1_MATRIX_3X2_F saved{};
+                canvas->GetTransform(&saved);
+                canvas->SetTransform(D2D1::Matrix3x2F::Scale(float(size.width) / recorded_.size.width,
+                    float(size.height) / recorded_.size.height) * saved);
+                canvas->DrawImage(correction_.Get(), nullptr, nullptr, D2D1_INTERPOLATION_MODE_LINEAR,
+                    recorded_.retained ? D2D1_COMPOSITE_MODE_SOURCE_OVER : D2D1_COMPOSITE_MODE_SOURCE_ATOP);
+                canvas->SetTransform(saved);
+            }
         }
     };
 
@@ -177,7 +270,8 @@ namespace clientmenu
         HRESULT Draw(IDXGISwapChain3* chain, ID3D12CommandQueue* queue,
             const std::shared_ptr<const MenuPixels>& menu, const std::shared_ptr<const NoticePixels>& notice,
             float* drawnProgress = nullptr, float opacity = menuOpacity.load(), float offset = 0,
-            bool includeArtwork = true)
+            bool includeArtwork = true, NoticeSample* sampledNotice = nullptr, bool retainNotice = false,
+            double now = double(GetTickCount64()))
         {
             if (queue_.Get() != queue && !Initialize(queue)) return E_NOINTERFACE;
             Ptr<ID3D12Resource> buffer;
@@ -204,7 +298,6 @@ namespace clientmenu
             if (FAILED(result)) return result;
             if (!menu) opacity = 0;
             const FrameBlur blur(menu.get(), opacity, notice != nullptr);
-            const double now = double(GetTickCount64());
             const auto bitmap = notice && notice->outgoing && now < notice->animation.start ? notice->outgoing : notice;
             result = PrepareBitmaps(size, pixelFormat, includeArtwork ? menu : nullptr, blur, bitmap);
             if (FAILED(result)) return result;
@@ -229,7 +322,12 @@ namespace clientmenu
                 canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 if (menu && includeArtwork)
                     artwork_.Draw(canvas_.Get(), size, menu.get(), opacity, offset);
-                if (progress > 0) DrawNotice(destination, progress, bitmap->animation.kind);
+                if (progress > 0)
+                {
+                    if (!retainNotice)
+                        NoticeSample::Draw(canvas_.Get(), noticeBitmap_.Get(), destination, progress, bitmap->animation.kind);
+                    if (sampledNotice) *sampledNotice = {bitmap, progress, size, retainNotice};
+                }
                 result = canvas_->EndDraw();
                 canvas_->SetTarget(nullptr);
             }
@@ -259,20 +357,9 @@ namespace clientmenu
         }
 
     private:
-        static D2D1_RECT_F NoticePanel(D2D1_RECT_F screen, float progress, Notice kind)
-        {
-            const bool started = kind == Notice::Started;
-            const float h = started ? StartupHeight(screen.right, screen.bottom) :
-                NoticeHeight(screen.right, screen.bottom);
-            const float w = h * (started ? 2.74f : 4.f);
-            const float x = (screen.right - w) / 2;
-            const float y = h * (-1.16f + (started ? 1.40f : 1.56f) * progress);
-            return D2D1::RectF(x, y, x + w, y + h);
-        }
-
         void BlurNotice(D2D1_RECT_F screen, float progress, Notice kind)
         {
-            const auto panel = NoticePanel(screen, progress, kind);
+            const auto panel = NoticeSample::Panel(screen, progress, kind);
             const float h = panel.bottom - panel.top;
             const auto transform = D2D1::Matrix3x2F::Scale(h, h) *
                 D2D1::Matrix3x2F::Translation(panel.left, panel.top);
@@ -283,16 +370,6 @@ namespace clientmenu
             canvas_->PushLayer(layer, nullptr);
             canvas_->DrawImage(noticeBlur_.Get(), nullptr, &screen);
             canvas_->PopLayer();
-        }
-
-        void DrawNotice(D2D1_RECT_F screen, float progress, Notice kind)
-        {
-            const auto panel = NoticePanel(screen, progress, kind);
-            const float pad = .16f * (panel.bottom - panel.top);
-            const auto bounds = D2D1::RectF(panel.left - pad, panel.top - pad, panel.right + pad, panel.bottom + pad);
-            const auto source = D2D1::RectF(126, 0, 738, 264);
-            canvas_->DrawBitmap(noticeBitmap_.Get(), &bounds, progress, D2D1_INTERPOLATION_MODE_LINEAR,
-                kind == Notice::Started ? &source : nullptr);
         }
 
         bool Initialize(ID3D12CommandQueue* queue)

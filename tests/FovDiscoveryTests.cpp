@@ -1060,7 +1060,22 @@ namespace
             Check(suspended.DrawScene({}, true, true, retry) == S_OK && attempts == 3 &&
                 !suspended.Read().geometry && suspended.HasPassive(),
                 "a startup notice still includes the held menu blur during activation");
+            auto startup = std::make_shared<NoticePixels>();
+            startup->animation.kind = Notice::Started;
+            Check(!suspended.RetainNotice(startup), "the first arrival still requires a visible game presentation");
+            startup->firstPresented.store(10);
+            Check(suspended.RetainNotice(startup), "draw the returning banner over the already retained menu");
+            const NoticeSample banner{startup, .84f, {640, 360}, true};
+            const auto bannerSerial = ++menuSerial;
+            suspended.ConfirmNotice(bannerSerial, banner, true);
+            suspended.ConfirmNotice(bannerSerial - 1, {}, false);
+            Check(suspended.ForegroundNotice(startup) == banner && !suspended.Read().geometry &&
+                !suspended.ForegroundNotice({}).pixels, "use the verified notice before the first interactive return");
+            suspended.ConfirmNotice(++menuSerial, banner, false);
+            Check(!suspended.ForegroundNotice(startup).pixels, "failed or occluded presentation clears the correction");
+            suspended.ConfirmNotice(++menuSerial, banner, true);
             const auto resumed = suspended.Reset(nullptr, true);
+            Check(suspended.ForegroundNotice(startup) == banner, "resuming preserves confirmed banner progress");
             Check(suspended.BackgroundFrame().bitmap == passivePixels && !suspended.Read().geometry &&
                 !suspended.Complete(confirmed, S_OK, S_OK, true),
                 "the passive image spans resume without accepting stale completions");
@@ -1078,13 +1093,15 @@ namespace
                 !suspended.Read().geometry && suspended.HasPassive(), "a queued frame cannot grant input");
             const auto target = suspended.Take();
             Check(suspended.Complete(target, S_OK, S_OK, true) && !suspended.HasPassive() &&
+                suspended.RetainNotice(startup) &&
                 suspended.Read().geometry == fresh->geometry && suspended.Read().Offset() == *first.offset,
                 "only the first successful slide is visible and interactive even with the next frame delayed");
 
             first.serial = ++menuSerial;
             Check(suspended.Submit(first, S_OK, S_OK, true), "accept a fresh foreground frame");
             suspended.Reset(&last);
-            Check(!suspended.Take().bitmap && !suspended.Submit(first, S_OK, S_OK, true) &&
+            Check(!suspended.ForegroundNotice(startup).pixels && !suspended.Take().bitmap &&
+                !suspended.Submit(first, S_OK, S_OK, true) &&
                 !suspended.Read().geometry && suspended.Opacity() == first.opacity,
                 "suspension retires the queued game frame while retaining the last committed opacity");
 

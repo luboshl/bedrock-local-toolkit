@@ -12,6 +12,9 @@ if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
     $options += '/DVISUAL_BACKGROUND_MENU'
     if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'class\s+MenuArtwork' -Quiet) {
         $options += '/DVISUAL_RETAINED_MENU'
+        if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticeSample' -Quiet) {
+            $options += '/DVISUAL_NOTICE_SAMPLE'
+        }
     }
 }
 # Older checkouts expose the three-argument compositor without notification support.

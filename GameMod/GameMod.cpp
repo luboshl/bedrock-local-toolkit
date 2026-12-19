@@ -2392,7 +2392,9 @@ namespace
 
     bool MenuHidesCrosshair()
     {
-        if (menupresent::presentedMenu.HasPassive())
+        // The last interactive image is still on the retained surface in
+        // the interval between focus loss and the worker suspending input.
+        if (menupresent::presentedMenu.HasArtwork())
             return g_menuOpen.load() && screens::AllowsShortcuts();
         return menupresent::drawing.load() && MenuCapturesInput();
     }
@@ -4675,7 +4677,7 @@ namespace
     {
         using namespace menupresent;
         if (!g_menuOpen.load() && !drawing.load()) return;
-        const auto eligible = [&]
+        const auto hostValid = [&]
         {
             DWORD process = 0;
             return game && game == menupresent::window.load() && GetWindowThreadProcessId(game, &process) &&
@@ -4684,30 +4686,37 @@ namespace
         };
         POINT origin{};
         SIZE size{};
-        if (!eligible() || !MenuOverlay::Bounds(game, origin, size))
+        if (!hostValid() || !MenuOverlay::Bounds(game, origin, size))
         {
             HideMenuOverlay();
             return;
         }
+        const bool focused = MenuFocused(game);
+        const auto notice = focused ? presentedMenu.ForegroundNotice(std::atomic_load(&noticePixels)) : NoticeSample{};
+        const auto eligible = [&] { return hostValid() && (!notice.pixels || MenuFocused(game)); };
         if (g_menuSuspended)
         {
             // Do not manufacture a visible opening if no foreground image
             // was ever confirmed. Keep the old image on a transient failure.
             if (g_menuOverlay.Artwork() &&
                 g_menuOverlay.Refresh(game, g_menuPainter, [] { return MenuView(); }, g_menuScroll,
-                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur))
+                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur, notice))
                 presentedMenu.SetPassive(g_menuOverlay.Artwork(), g_menuOverlay.Opacity());
             return;
         }
         const auto sample = presentedMenu.Take();
-        if (!sample.bitmap || !MenuFocused(game)) return;
+        if (!sample.bitmap || !focused)
+        {
+            g_menuOverlay.UpdateNotice(game, notice, eligible);
+            return;
+        }
         const auto current = [&]
         {
             return MenuFocused(game) && eligible() && MenuOverlay::Bounds(game, origin, size) &&
                 sample.bitmap->geometry->width == size.cx && sample.bitmap->geometry->height == size.cy;
         };
         const auto rendered = g_menuOverlay.Present(game, sample.bitmap, sample.opacity,
-            sample.offset.value_or(0), current);
+            sample.offset.value_or(0), current, notice);
         if (rendered == S_FALSE || !current()) return;
         drawResult.store(rendered);
         if (presentedMenu.Complete(sample, rendered, S_OK, true)) PostMessageW(game, WM_NULL, 0, 0);
@@ -5036,6 +5045,7 @@ namespace
             if (!withdrawn)
             {
                 std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>{});
+                menupresent::presentedMenu.ConfirmNotice(++menupresent::menuSerial, {}, false);
                 animation.kind = Notice::None;
                 withdrawn = now;
             }

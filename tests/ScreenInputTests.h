@@ -116,6 +116,8 @@ namespace
             const auto bitmap = PrepareFixtureBitmap();
             Check(BeginForegroundFrame().bitmap == bitmap, "verified gameplay presents the menu");
             PresentFixtureBitmap();
+            Check(bitmap->blur == 0 && !presentedMenu.HasPassive() && !MenuCapturesInput() &&
+                MenuHidesCrosshair(), "focus loss before worker suspension cannot uncover the crosshair");
             const auto session = g_menuSession;
             KBDLLHOOKSTRUCT held{};
             held.vkCode = g_zoomConfig.menuKey;
@@ -125,7 +127,7 @@ namespace
 
             fixture.SetName(name);
             fixture.view[screens::kViewTransitionOffset] = 1;
-            Check(!BeginForegroundFrame().bitmap && !MenuSuppressesNativeWheel() &&
+            Check(!BeginForegroundFrame().bitmap && !MenuSuppressesNativeWheel() && !MenuHidesCrosshair() &&
                 !CaptureMenuKey(held, true, false, true) && !g_menuKeysCaptured[held.vkCode] &&
                 !CaptureMenuKey(held, false, true, true), "transition passes input and skips drawing before suspension");
             Check(!available(100) && g_menuOpen && g_menuSuspended && !drawing &&
@@ -179,7 +181,8 @@ namespace
             ApplyMenuKey(VK_ESCAPE, true);
             Check(!g_menuEditing && g_menuOpen, "Escape cancels the edit first");
             ApplyMenuKey(std::string_view(name) == "pause_screen" ? VK_ESCAPE : g_zoomConfig.menuKey, true);
-            Check(!g_menuOpen && !g_menuSuspended, "explicit close after resumption ends the session");
+            Check(!g_menuOpen && !g_menuSuspended && !MenuHidesCrosshair(),
+                "explicit close after resumption releases the crosshair");
         }
         g_menuOpen.store(true);
         g_menuEditing = true;

@@ -114,6 +114,51 @@ public:
         upload_->Unmap(0, nullptr);
     }
 
+#ifdef VISUAL_NOTICE_SAMPLE
+    // Exercise the real retained artwork on a transparent D2D target, then
+    // apply the same premultiplied source-over operation as desktop composition.
+    static void Composite(std::vector<BYTE>& scene, const std::shared_ptr<const clientmenu::MenuPixels>& menu,
+        const clientmenu::NoticeSample& sample)
+    {
+        Ptr<ID3D11Device> graphics;
+        Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            nullptr, 0, D3D11_SDK_VERSION, &graphics, nullptr, nullptr), "Overlay WARP");
+        Ptr<IDXGIDevice> dxgi;
+        Ptr<ID2D1DeviceContext> canvas;
+        Check(graphics.As(&dxgi), "Overlay device");
+        Ptr<ID2D1Device> drawing;
+        Check(D2D1CreateDevice(dxgi.Get(), nullptr, &drawing), "Overlay drawing");
+        Check(drawing->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas), "Overlay context");
+        const auto size = D2D1::SizeU(menu->width, menu->height);
+        const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+        Ptr<ID2D1Bitmap1> target, cpu;
+        Check(canvas->CreateBitmap(size, nullptr, 0, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+            format), &target), "Overlay target");
+        Check(canvas->CreateBitmap(size, nullptr, 0, D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format), &cpu), "Overlay readback");
+        clientmenu::MenuArtwork art;
+        Check(art.Prepare(canvas.Get(), menu, sample), "Prepare retained overlay");
+        canvas->SetTarget(target.Get());
+        canvas->BeginDraw();
+        canvas->Clear(D2D1::ColorF(0, 0.f));
+        art.Draw(canvas.Get(), size, menu.get(), clientmenu::menuOpacity.load(), 0);
+        Check(canvas->EndDraw(), "Draw retained overlay");
+        canvas->SetTarget(nullptr);
+        Check(cpu->CopyFromBitmap(nullptr, target.Get(), nullptr), "Copy retained overlay");
+        D2D1_MAPPED_RECT map{};
+        Check(cpu->Map(D2D1_MAP_OPTIONS_READ, &map), "Map retained overlay");
+        for (UINT y = 0; y < size.height; ++y)
+            for (UINT x = 0; x < size.width; ++x)
+            {
+                const auto* src = map.bits + y * map.pitch + x * 4;
+                auto* dst = scene.data() + (y * size.width + x) * 4;
+                for (int c = 0; c < 3; ++c)
+                    dst[c] = BYTE((std::min)(255, src[c] + ((255 - src[3]) * dst[c] + 127) / 255));
+            }
+        Check(cpu->Unmap(), "Unmap retained overlay");
+    }
+#endif
+
     std::vector<BYTE> Render(const std::shared_ptr<const clientmenu::MenuPixels>& menu
 #ifdef VISUAL_NOTICES
         , const std::shared_ptr<const clientmenu::NoticePixels>& notice = {}
@@ -121,6 +166,9 @@ public:
         , float offset = 0
 #ifdef VISUAL_RETAINED_MENU
         , bool includeArtwork = true
+#ifdef VISUAL_NOTICE_SAMPLE
+        , clientmenu::NoticeSample* sample = nullptr, double now = double(GetTickCount64()), bool retainNotice = false
+#endif
 #endif
 #endif
 #endif
@@ -132,6 +180,9 @@ public:
         Check(painter_.Draw(chain_.Get(), queue_.Get(), menu, notice, nullptr, clientmenu::menuOpacity.load(), offset
 #ifdef VISUAL_RETAINED_MENU
             , includeArtwork
+#ifdef VISUAL_NOTICE_SAMPLE
+            , sample, retainNotice, now
+#endif
 #endif
             ),
             "Draw menu layers and notice");

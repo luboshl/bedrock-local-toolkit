@@ -238,7 +238,12 @@ namespace clientmenu
             {
                 std::lock_guard lock(mutex_);
                 pending_ = {};
-                if (lastShown) *lastShown = shown_;
+                if (lastShown)
+                {
+                    *lastShown = shown_;
+                    notice_ = {};
+                    noticeSerial_ = menuSerial.load();
+                }
                 if (lastShown && shown_.bitmap) handoff_ = shown_;
                 else if (!resuming && !lastShown) handoff_ = {};
                 visible_ = {};
@@ -253,6 +258,40 @@ namespace clientmenu
             {
                 std::lock_guard lock(mutex_);
                 return shown_.bitmap && shown_.bitmap->geometry->session == session_ ? shown_ : handoff_;
+            }
+
+            bool HasArtwork()
+            {
+                std::lock_guard lock(mutex_);
+                return shown_.bitmap || handoff_.bitmap;
+            }
+
+            // After reactivation the banner is absent from the game scene.
+            // Commit it directly above the held menu, so the first frame can
+            // never expose a banner behind the avatar while the worker wakes.
+            // Maintain that order until this notice or menu ends.
+            bool RetainNotice(const std::shared_ptr<const NoticePixels>& active)
+            {
+                if (!active || active->animation.kind != Notice::Started || !active->firstPresented.load())
+                    return false;
+                std::lock_guard lock(mutex_);
+                return handoff_.bitmap || (shown_.bitmap && notice_.pixels == active && notice_.retained);
+            }
+
+            // Notice-only frames can precede the first interactive frame on
+            // activation. Track the actual game sample separately from input.
+            void ConfirmNotice(uint64_t serial, const NoticeSample& sample, bool visible)
+            {
+                std::lock_guard lock(mutex_);
+                if (serial <= noticeSerial_) return;
+                noticeSerial_ = serial;
+                notice_ = visible ? sample : NoticeSample{};
+            }
+
+            NoticeSample ForegroundNotice(const std::shared_ptr<const NoticePixels>& active)
+            {
+                std::lock_guard lock(mutex_);
+                return active && active == notice_.pixels ? notice_ : NoticeSample{};
             }
 
             // Select the blur source independently of the notice. Failed
@@ -396,6 +435,8 @@ namespace clientmenu
             double slideId_ = -1, slideStarted_ = 0;
             MenuInput visible_;
             MenuFrame shown_, handoff_, pending_;
+            NoticeSample notice_;
+            uint64_t noticeSerial_ = 0;
             std::optional<LARGE_INTEGER> firstShown_;
             uint64_t session_ = 0, last_ = 0;
         };
@@ -474,6 +515,7 @@ namespace clientmenu
             std::shared_ptr<const NoticePixels> notice;
             HRESULT drawn = S_OK;
             float progress = 0;
+            NoticeSample sampledNotice;
             if (observing.load() && caller == gameBase + profile::kPresent && !(flags & DXGI_PRESENT_TEST))
             {
                 const auto candidate = TakeSubmission();
@@ -504,9 +546,10 @@ namespace clientmenu
                             drawn = presentedMenu.DrawScene(menuFrame, allowHeld, notice != nullptr,
                                 [&](const MenuFrame& scene)
                                 {
+                                    const bool retain = scene.bitmap && presentedMenu.RetainNotice(notice);
                                     std::lock_guard lock(graphicsMutex);
                                     return painter.Draw(chain3.Get(), candidate.Get(), scene.bitmap, notice,
-                                        &progress, scene.opacity, 0, false);
+                                        &progress, scene.opacity, 0, false, &sampledNotice, retain);
                                 });
                             if (menuFrame.bitmap) drawResult.store(drawn);
                         }
@@ -517,8 +560,12 @@ namespace clientmenu
             const HRESULT result = originalPresent(chain, interval, flags);
             const bool foreground = foregroundFrame && gameWindow == window.load() && GetForegroundWindow() == gameWindow;
             const auto now = GetTickCount64();
+            if (notice)
+            {
+                notice->Presented(progress, drawn, result, foreground, now, menuFrame.serial);
+                presentedMenu.ConfirmNotice(menuFrame.serial, sampledNotice, foreground && drawn == S_OK && result == S_OK);
+            }
             presentedMenu.Submit(menuFrame, drawn, result, foreground);
-            if (notice) notice->Presented(progress, drawn, result, foreground, now, menuFrame.serial);
             if (foreground && result == S_OK)
             {
                 lastFrame.store(now);
@@ -593,6 +640,7 @@ namespace clientmenu
             lastClearFrame.store(0);
             lastDraw.store(0);
             presentedMenu.Reset();
+            presentedMenu.ConfirmNotice(++menuSerial, {}, false);
             std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>{});
             std::atomic_store(&noticePixels, std::shared_ptr<const NoticePixels>{});
             return true;

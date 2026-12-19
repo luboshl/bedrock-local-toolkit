@@ -408,6 +408,38 @@ namespace
             menu->blur = 0;
             auto together = surface.Render(menu, notice);
             Require(Differences(together, standalone, 2) == 0, "Zero-blur menu changed the notification");
+#ifdef VISUAL_RETAINED_MENU
+            menu = std::make_shared<MenuPixels>(*menu);
+            Require(MenuOverlay::Paint(menu->bgra.data(), width, height, painter, home, 0, false),
+                "Cannot paint Home behind the startup notice");
+            menu->blur = float(blur);
+#ifdef VISUAL_NOTICE_SAMPLE
+            for (const int elapsed : {130, 300})
+            {
+                const double time = notice->animation.start + elapsed;
+                menuOpacity.store(elapsed == 130 ? .85f : 1.f);
+                const auto reference = surface.Render(menu, notice, 0, true, nullptr, time);
+                NoticeSample sample;
+                together = surface.Render(menu, notice, 0, false, &sample, time);
+                Require(sample.pixels == notice && sample.progress == notice->Progress(time),
+                    "Missing confirmed banner sample");
+                WarpSurface::Composite(together, menu, sample);
+                const auto differences = Differences(together, reference, 2);
+                std::printf("Layered Home and startup at %d ms: %zu differing pixels\n", elapsed, differences);
+                Require(differences == 0, "Retained Home obscured the notification");
+                auto returned = surface.Render(menu, notice, 0, false, &sample, time, true);
+                Require(sample.retained, "The returning banner must share the menu surface");
+                WarpSurface::Composite(returned, menu, sample);
+                // The transparent intermediate rounds both color and alpha
+                // before desktop blending, including two partial opacities.
+                const auto returnedDifferences = Differences(returned, reference, elapsed == 130 ? 3 : 2);
+                std::printf("Returning Home and startup at %d ms: %zu differing pixels\n", elapsed, returnedDifferences);
+                Require(returnedDifferences == 0, "The first return obscured the notification");
+            }
+#else
+            together = surface.Render(menu, notice);
+#endif
+#endif
             return together;
         }
         if (hud || scene == L"open" || scene == L"close")

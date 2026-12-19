@@ -811,8 +811,9 @@ namespace
         uintptr_t* slot = nullptr;
         uintptr_t original = 0;
         void* replacement = nullptr;
-        DWORD protection = 0;
+        DWORD pendingProtection = 0;
         HMODULE owner = nullptr;
+        bool installed = false;
     };
     ImportAddressPatch g_inputImportPatches[256];
     unsigned int g_inputImportPatchCount = 0;
@@ -2364,6 +2365,34 @@ namespace
         return count;
     }
 
+    bool InputImportPage(uintptr_t* slot, HMODULE owner, MEMORY_BASIC_INFORMATION& memory)
+    {
+        return VirtualQuery(slot, &memory, sizeof(memory)) && memory.State == MEM_COMMIT &&
+            memory.Type == MEM_IMAGE && memory.AllocationBase == owner &&
+            (memory.Protect == PAGE_READWRITE || memory.Protect == PAGE_READONLY || memory.Protect == PAGE_WRITECOPY);
+    }
+
+    bool RestoreInputProtection(ImportAddressPatch& patch)
+    {
+        if (!patch.pendingProtection) return true;
+        MEMORY_BASIC_INFORMATION memory{};
+        DWORD ignored = 0;
+        if (!InputImportPage(patch.slot, patch.owner, memory) || memory.Protect != PAGE_READWRITE ||
+            !VirtualProtect(patch.slot, sizeof(*patch.slot), patch.pendingProtection, &ignored)) return false;
+        patch.pendingProtection = 0;
+        return true;
+    }
+
+    bool RecordInputImport(ImportAddressPatch patch)
+    {
+        // A lost pointer comparison does not cancel our temporary change
+        // to the page. Keep the module alive for a protection-only retry.
+        if (!RestoreInputProtection(patch) || patch.installed)
+            g_inputImportPatches[g_inputImportPatchCount++] = patch;
+        else FreeLibrary(patch.owner);
+        return patch.installed;
+    }
+
     bool ReplaceImportAddress(uintptr_t* address, uintptr_t original, void* replacement)
     {
         if (address == nullptr || !original || *address != original ||
@@ -2371,23 +2400,20 @@ namespace
         HMODULE owner = nullptr;
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(address), &owner))
             return false;
+        MEMORY_BASIC_INFORMATION memory{};
         DWORD oldProtection = 0;
-        if (!VirtualProtect(address, sizeof(*address), PAGE_READWRITE, &oldProtection))
+        if (!InputImportPage(address, owner, memory) ||
+            !VirtualProtect(address, sizeof(*address), PAGE_READWRITE, &oldProtection))
         {
             FreeLibrary(owner);
             return false;
         }
-        const auto prior = InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(address),
-            replacement, reinterpret_cast<void*>(original));
-        DWORD ignored = 0;
-        VirtualProtect(address, sizeof(*address), oldProtection, &ignored);
-        if (prior != reinterpret_cast<void*>(original))
-        {
-            FreeLibrary(owner);
-            return false;
-        }
-        g_inputImportPatches[g_inputImportPatchCount++] = { address, original, replacement, oldProtection, owner };
-        return true;
+        const auto prior = oldProtection == memory.Protect ?
+            InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(address),
+                replacement, reinterpret_cast<void*>(original)) : nullptr;
+        return RecordInputImport({ address, original, replacement,
+            oldProtection == PAGE_READWRITE ? 0 : oldProtection, owner,
+            prior == reinterpret_cast<void*>(original) });
     }
 
     bool PatchGameInputReading(IGameInputReading* reading, bool allowV0);
@@ -3130,28 +3156,47 @@ namespace
             g_mouseReadingV2.Remove(g_originalGameInputV2GetMouseState);
     }
 
-    bool RestoreInputImports()
+    bool RestoreInputImport(ImportAddressPatch& patch)
     {
-        // Keep only pending records, in order, with their original page
-        // protection and module references intact for the next attempt.
-        unsigned int pending = 0;
-        for (unsigned int i = 0; i < g_inputImportPatchCount; ++i)
+        MEMORY_BASIC_INFORMATION memory{};
+        uintptr_t entry = 0;
+        if (!InputImportPage(patch.slot, patch.owner, memory)) return false;
+        if (patch.installed && (!nametag::Read(reinterpret_cast<uintptr_t>(patch.slot), &entry, sizeof(entry)) ||
+            (entry != patch.original && entry != reinterpret_cast<uintptr_t>(patch.replacement)))) return false;
+
+        // Only a failed protection restore gives us a reason to change a
+        // later page back. An unrelated writer can share this import page.
+        if (memory.Protect == patch.pendingProtection) patch.pendingProtection = 0;
+        if (patch.pendingProtection && memory.Protect != PAGE_READWRITE) return false;
+        bool restored = !patch.installed || entry == patch.original;
+        if (!restored)
         {
-            const auto patch = std::exchange(g_inputImportPatches[i], {});
-            DWORD ignored = 0;
-            if (VirtualProtect(patch.slot, sizeof(uintptr_t), PAGE_READWRITE, &ignored))
+            DWORD priorProtection = PAGE_READWRITE;
+            if (memory.Protect != PAGE_READWRITE)
+            {
+                if (!VirtualProtect(patch.slot, sizeof(entry), PAGE_READWRITE, &priorProtection)) return false;
+                if (priorProtection != PAGE_READWRITE) patch.pendingProtection = priorProtection;
+            }
+            if (priorProtection == memory.Protect)
             {
                 const auto original = reinterpret_cast<void*>(patch.original);
                 const auto prior = InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(patch.slot),
                     original, patch.replacement);
-                if (VirtualProtect(patch.slot, sizeof(uintptr_t), patch.protection, &ignored) &&
-                    (prior == patch.replacement || prior == original))
-                {
-                    FreeLibrary(patch.owner);
-                    continue;
-                }
+                restored = prior == patch.replacement || prior == original;
             }
-            g_inputImportPatches[pending++] = patch;
+        }
+        return RestoreInputProtection(patch) && restored;
+    }
+
+    bool RestoreInputImports()
+    {
+        // Preserve pending records in order, including their module references.
+        unsigned int pending = 0;
+        for (unsigned int i = 0; i < g_inputImportPatchCount; ++i)
+        {
+            auto patch = std::exchange(g_inputImportPatches[i], {});
+            if (RestoreInputImport(patch)) FreeLibrary(patch.owner);
+            else g_inputImportPatches[pending++] = patch;
         }
         g_inputImportPatchCount = pending;
         return pending == 0;

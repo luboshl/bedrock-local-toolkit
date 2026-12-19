@@ -3570,11 +3570,52 @@ namespace
             if (!attempt) Check(ReplaceImportAddress(slots, 1, &first),
                 "also test the blocked slot before an independent one");
         }
-        replaceSecond(reinterpret_cast<uintptr_t>(&second));
-        Check(restore() && slots[0] == 1 && slots[1] == 2 && g_inputImportPatchCount == 0 && !g_originalGetRawInputData &&
-            !g_keysV2.entry.target && !g_keysV2.runtime && MH_Uninitialize() == MH_OK,
-            "retry restores the owned import and completes input teardown");
+        Check(ReplaceImportAddress(slots, 1, &first), "reinstall the independent slot on the read-only page");
         DWORD prior = 0;
+        Check(VirtualProtect(slots, sizeof(slots), PAGE_READWRITE, &prior) && prior == PAGE_READONLY,
+            "a different owner changes the shared page to writable");
+        slots[1] = 4;
+        MEMORY_BASIC_INFORMATION memory{};
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            Check(!restore() && VirtualQuery(slots, &memory, sizeof(memory)) && memory.Protect == PAGE_READWRITE &&
+                slots[0] == 1 && slots[1] == 4 && g_inputImportPatchCount == 1 &&
+                g_inputImportPatches[0].slot == slots + 1 && !g_inputImportPatches[0].pendingProtection,
+                "restore the independent slot without changing a newer pointer or page protection");
+        }
+        slots[1] = reinterpret_cast<uintptr_t>(&second);
+        Check(restore() && slots[0] == 1 && slots[1] == 2 && g_inputImportPatchCount == 0 && !g_originalGetRawInputData &&
+            !g_keysV2.entry.target && !g_keysV2.runtime && MH_Uninitialize() == MH_OK &&
+            VirtualQuery(slots, &memory, sizeof(memory)) && memory.Protect == PAGE_READWRITE,
+            "recovered ownership permits retry without reverting the other owner's protection");
+
+        Check(ReplaceImportAddress(slots, 1, &first), "record a slot for a pending protection retry");
+        // Simulate a successful pointer restore followed by a failed return
+        // to read-only protection. A later unreadable page must remain intact.
+        slots[0] = 1;
+        g_inputImportPatches[0].pendingProtection = PAGE_READONLY;
+        Check(VirtualProtect(slots, sizeof(slots), PAGE_NOACCESS, &prior) && !RestoreInputImports() &&
+            g_inputImportPatchCount == 1 && g_inputImportPatches[0].pendingProtection == PAGE_READONLY &&
+            VirtualQuery(slots, &memory, sizeof(memory)) && memory.Protect == PAGE_NOACCESS,
+            "keep protection cleanup pending while access is uncertain");
+        Check(VirtualProtect(slots, sizeof(slots), PAGE_READWRITE, &prior) && RestoreInputImports() &&
+            !g_inputImportPatchCount && slots[0] == 1, "retry finishes the toolkit's own protection restore");
+
+        // Simulate losing the install comparison and then losing access to
+        // the page. Even a matching pointer belongs to the other writer.
+        HMODULE owner = nullptr;
+        Check(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(slots), &owner) &&
+            VirtualProtect(slots, sizeof(slots), PAGE_READWRITE, &prior) && prior == PAGE_READONLY,
+            "prepare a protection-only install retry");
+        slots[0] = reinterpret_cast<uintptr_t>(&first);
+        DWORD ignored = 0;
+        Check(VirtualProtect(slots, sizeof(slots), PAGE_NOACCESS, &ignored) &&
+            !RecordInputImport({ slots, 1, &first, prior, owner, false }) && g_inputImportPatchCount == 1 &&
+            !g_inputImportPatches[0].installed && g_inputImportPatches[0].pendingProtection == PAGE_READONLY &&
+            !RestoreInputImports(), "a lost install comparison retains outstanding protection cleanup");
+        Check(VirtualProtect(slots, sizeof(slots), PAGE_READWRITE, &prior) && prior == PAGE_NOACCESS &&
+            RestoreInputImports() && !g_inputImportPatchCount && slots[0] == reinterpret_cast<uintptr_t>(&first),
+            "a protection-only retry leaves the other writer's pointer intact");
         Check(VirtualProtect(slots, sizeof(slots), protection, &prior) && prior == PAGE_READONLY,
             "the last restored import leaves its page read-only");
         g_menuOpen.store(open);

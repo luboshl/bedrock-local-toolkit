@@ -116,6 +116,8 @@ namespace
             const auto bitmap = PrepareFixtureBitmap();
             Check(BeginForegroundFrame().bitmap == bitmap, "verified gameplay presents the menu");
             PresentFixtureBitmap();
+            Check(bitmap->blur == 0 && !presentedMenu.HasPassive() && !MenuCapturesInput() &&
+                MenuHidesCrosshair(), "focus loss before worker suspension cannot uncover the crosshair");
             const auto session = g_menuSession;
             KBDLLHOOKSTRUCT held{};
             held.vkCode = g_zoomConfig.menuKey;
@@ -125,7 +127,7 @@ namespace
 
             fixture.SetName(name);
             fixture.view[screens::kViewTransitionOffset] = 1;
-            Check(!BeginForegroundFrame().bitmap && !MenuSuppressesNativeWheel() &&
+            Check(!BeginForegroundFrame().bitmap && !MenuSuppressesNativeWheel() && !MenuHidesCrosshair() &&
                 !CaptureMenuKey(held, true, false, true) && !g_menuKeysCaptured[held.vkCode] &&
                 !CaptureMenuKey(held, false, true, true), "transition passes input and skips drawing before suspension");
             Check(!available(100) && g_menuOpen && g_menuSuspended && !drawing &&
@@ -168,12 +170,19 @@ namespace
                 g_menuHasSelection && g_menuKeyboardSelection && g_menuScroll == scroll &&
                 g_menuEditing && MenuView().values[MenuSensitivity30] == L"-1._",
                 "resumption preserves the scrolled page, keyboard selection and unfinished value");
+            KBDLLHOOKSTRUCT pendingEdit{};
+            pendingEdit.vkCode = '5';
+            Check(!CaptureMenuKey(pendingEdit, true, false, true) && !CaptureMenuKey(pendingEdit, false, true, true) &&
+                g_menuKeysPending.empty(), "the previous geometry cannot receive editing input before a fresh commit");
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
             ApplyMenuKey('5', true);
             Check(g_menuEditValue == L"-1.5", "typing continues the resumed edit");
             ApplyMenuKey(VK_ESCAPE, true);
             Check(!g_menuEditing && g_menuOpen, "Escape cancels the edit first");
             ApplyMenuKey(std::string_view(name) == "pause_screen" ? VK_ESCAPE : g_zoomConfig.menuKey, true);
-            Check(!g_menuOpen && !g_menuSuspended, "explicit close after resumption ends the session");
+            Check(!g_menuOpen && !g_menuSuspended && !MenuHidesCrosshair(),
+                "explicit close after resumption releases the crosshair");
         }
         g_menuOpen.store(true);
         g_menuEditing = true;
@@ -218,12 +227,63 @@ namespace
         g_menuOpen.store(true);
         Check(!menupresent::drawing && MenuSuppressesNativeWheel() && !MenuCapturesInput(),
             "suspension blocks delayed gameplay wheel consumption without capturing background input");
+        menupresent::presentedMenu.SetPassive(std::make_shared<MenuPixels>(), 1);
+        Check(MenuHidesCrosshair() && !MenuCapturesInput() && !ModuleShortcutsAllowed(nullptr),
+            "a passive menu with no blur hides the crosshair without enabling input");
+        KBDLLHOOKSTRUCT foreignKey{};
+        foreignKey.vkCode = g_zoomConfig.menuKey;
+        Check(!CaptureMenuKey(foreignKey, true, false, false) && !CaptureMenuKey(foreignKey, false, true, false),
+            "the configured shortcut remains available to other applications");
         menu.SetName("pause_screen");
         fixture.SetStack(fixture.global, shared.data(), 4, 4);
+        Check(!MenuHidesCrosshair(), "a native Minecraft screen takes precedence over a stale overlay");
+        HideMenuOverlay();
+        Check(!menupresent::presentedMenu.HasPassive(), "retiring the popup clears passive drawing");
         Check(!MenuSuppressesNativeWheel(), "a suspended menu cannot suppress wheel input over a game screen");
         fixture.SetStack(fixture.global, shared.data(), 3, 4);
         g_menuOpen.store(false);
         Check(!MenuSuppressesNativeWheel(), "closing after focus loss releases the hotbar");
+        const APP_LOCAL_DEVICE_ID a{{1}}, b{{2}}, c{{3}};
+        g_menuWheelReading.Reset();
+        g_menuWheelReading.Observe(b, 77, true);
+        g_menuWheelReading.Observe(a, 101, true);
+        g_menuWheelReading.Observe(b, 77, false);
+        Check(MenuSuppressesNativeWheel(), "a newer reading on another mouse cannot hide a replay");
+        g_menuWheelReading.Observe(c, 101, false);
+        Check(!MenuSuppressesNativeWheel(), "the same timestamp on an unrelated device passes through");
+        g_menuWheelReading.Observe(a, 101, false);
+        Check(MenuSuppressesNativeWheel(), "a replay after recapture cannot scroll the hotbar");
+        fixture.SetStack(fixture.global, shared.data(), 4, 4);
+        Check(!MenuSuppressesNativeWheel(), "a replay never suppresses native screen input");
+        fixture.SetStack(fixture.global, shared.data(), 3, 4);
+        g_menuWheelReading.Observe({}, 101, false);
+        Check(!MenuSuppressesNativeWheel(), "a missing device cannot identify a replay");
+        g_menuWheelReading.Observe(a, 0, false);
+        Check(!MenuSuppressesNativeWheel(), "a missing timestamp cannot identify a replay");
+        g_menuWheelReading.Observe(b, 77, false);
+        std::thread dispatch([&]
+        {
+            Check(!g_menuWheelReading.Repeated(), "the current reading belongs to the calling thread");
+            g_menuWheelReading.Observe(b, 78, false);
+            Check(!g_menuWheelReading.Repeated(), "a new reading on the second mouse passes through");
+        });
+        dispatch.join();
+        Check(!MenuSuppressesNativeWheel(), "retirement invalidates stale samples across dispatch threads");
+        g_menuWheelReading.Observe(a, 101, false);
+        Check(MenuSuppressesNativeWheel(), "retiring a second mouse leaves the first replay protected");
+        g_menuWheelReading.Observe(a, 102, false);
+        Check(!MenuSuppressesNativeWheel() && !g_menuWheelReading.Pending(),
+            "the first new gameplay reading is immediately available");
+        g_menuWheelReading.Observe(b, 80, true);
+        g_menuWheelReading.Reset();
+        g_menuWheelReading.Observe(b, 80, false);
+        Check(!MenuSuppressesNativeWheel(), "no retained device identity survives a reset");
+        for (BYTE id = 1; id <= 40; ++id) g_menuWheelReading.Observe({{id}}, id, true);
+        g_menuWheelReading.Observe(a, 1, false);
+        Check(!MenuSuppressesNativeWheel(), "an evicted mouse passes through");
+        g_menuWheelReading.Observe({{40}}, 40, false);
+        Check(MenuSuppressesNativeWheel(), "a recent mouse stays protected after device churn");
+        g_menuWheelReading.Reset();
 
         g_zoomConfig = {};
         for (const int key : {g_zoomConfig.zoomKey, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10})

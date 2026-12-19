@@ -39,6 +39,7 @@
 #include "FpsCounter.h"
 #include "ClientMenuPainter.h"
 #include "ClientMenuPresent.h"
+#include "ClientMenuOverlay.h"
 #include "ToolkitVersion.h"
 #include "FpsProfile.h"
 #include "CameraRotationProfile.h"
@@ -359,6 +360,7 @@ namespace
     using namespace clientmenu;
     Navigation g_menuNavigation;
     Painter g_menuPainter;
+    MenuOverlay g_menuOverlay;
     Motion g_menuVisibility;
     bool g_menuOpeningPending = false;
     SwitchMotion g_switchMotion;
@@ -723,8 +725,62 @@ namespace
     GameInputV2GetMouseStateFunction g_originalGameInputV2GetMouseState = nullptr;
     GameInputGetKeyStateFunction g_originalGameInputGetKeyState = nullptr;
     GameInputV2GetKeyStateFunction g_originalGameInputV2GetKeyState = nullptr;
-    void* g_gameInputMouseStateTarget = nullptr;
-    void* g_gameInputV2MouseStateTarget = nullptr;
+    // A GameInput call can leave the module for a COM lookup or release.
+    // Keep the method's runtime and trampoline alive through that whole call.
+    struct MouseReadingHook
+    {
+        GraphicsHook entry;
+        HMODULE runtime = nullptr;
+        std::array<BYTE, 5> aboveBefore{}, aboveInstalled{};
+
+        bool Ready() const { return entry.enabled && entry.verified; }
+
+        template<typename Method>
+        bool Remove(Method& original)
+        {
+            if (!entry.Remove()) return false;
+            original = nullptr;
+            if (runtime) FreeLibrary(std::exchange(runtime, nullptr));
+            return true;
+        }
+
+        template<typename Method>
+        bool Install(void* target, void* detour, Method& original)
+        {
+            if (entry.target || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                reinterpret_cast<LPCWSTR>(target), &runtime)) return false;
+            // MinHook may place a five-byte jump above a short entry.
+            const auto above = reinterpret_cast<uintptr_t>(target) - aboveBefore.size();
+            if (nametag::Read(above, aboveBefore.data(), aboveBefore.size()) &&
+                entry.Install(target, runtime, detour, original))
+            {
+                if (entry.installed[0] == 0xeb)
+                    entry.verified = nametag::Read(above, aboveInstalled.data(), aboveInstalled.size());
+                return Ready();
+            }
+            // Never clear a published original on an uncertain enable or a
+            // failed removal. The normal restoration loop owns that retry.
+            if (!entry.enabled) Remove(original);
+            return false;
+        }
+
+        bool Disable()
+        {
+            if (!entry.target) return true;
+            const auto above = reinterpret_cast<uintptr_t>(entry.target) - aboveBefore.size();
+            const bool hotPatch = entry.installed[0] == 0xeb;
+            if (hotPatch && entry.enabled && !nametag::Matches(above, aboveInstalled.data(),
+                aboveInstalled.size())) return false;
+            return entry.Disable() && (!hotPatch || nametag::Matches(above, aboveBefore.data(), aboveBefore.size()));
+        }
+    };
+    MouseReadingHook g_mouseReadingV0, g_mouseReadingV2;
+    volatile LONG g_mouseReadingCallbacks = 0;
+    struct MouseReadingCallback
+    {
+        MouseReadingCallback() { InterlockedIncrement(&g_mouseReadingCallbacks); }
+        ~MouseReadingCallback() { InterlockedDecrement(&g_mouseReadingCallbacks); }
+    };
     void* g_gameInputKeyStateTarget = nullptr;
     void* g_gameInputV2KeyStateTarget = nullptr;
     void* g_rawInputDataTarget = nullptr;
@@ -789,7 +845,8 @@ namespace
     {
         DWORD processId = 0;
         GetWindowThreadProcessId(window, &processId);
-        if (processId == GetCurrentProcessId() && window != g_fpsCounter.Window() && window != g_fpsCounter.FovWindow() && IsWindowVisible(window))
+        if (processId == GetCurrentProcessId() && window != g_fpsCounter.Window() && window != g_fpsCounter.FovWindow() &&
+            window != g_menuOverlay.Window() && IsWindowVisible(window))
         {
             *reinterpret_cast<HWND*>(result) = window;
             return FALSE;
@@ -2305,13 +2362,99 @@ namespace
     constexpr IID kGameInputReadingV2Iid =
         { 0x65f06483, 0xdb76, 0x40b7, { 0xb7, 0x45, 0xf5, 0x91, 0xfa, 0xe5, 0x5f, 0xc9 } };
 
-    void NoteGameInputMouseRead()
+    // Bedrock can dispatch a cumulative wheel delta on recapture. Match
+    // the exact reading on the dispatch thread, independently for each mouse.
+    class MenuWheelReading
+    {
+        struct Reading
+        {
+            APP_LOCAL_DEVICE_ID device;
+            uint64_t timestamp;
+        };
+        static inline thread_local Reading current_{};
+        std::array<Reading, 32> devices_{};
+        std::mutex mutex_;
+        std::atomic<bool> pending_{false};
+
+        static bool Same(const APP_LOCAL_DEVICE_ID& a, const APP_LOCAL_DEVICE_ID& b)
+        {
+            return std::memcmp(a.value, b.value, sizeof(a.value)) == 0;
+        }
+
+    public:
+        bool Pending() const { return pending_.load(); }
+
+        void Reset()
+        {
+            std::lock_guard lock(mutex_);
+            devices_ = {};
+            pending_.store(false);
+            current_ = {};
+        }
+
+        void Observe(const APP_LOCAL_DEVICE_ID& device, uint64_t timestamp, bool open)
+        {
+            current_ = {};
+            if (!timestamp || Same(device, {})) return;
+            std::lock_guard lock(mutex_);
+            auto* oldest = &devices_.front();
+            for (auto& sample : devices_)
+            {
+                if (sample.timestamp < oldest->timestamp) oldest = &sample;
+                if (!Same(device, sample.device)) continue;
+                if (open) sample.timestamp = (std::max)(sample.timestamp, timestamp);
+                else if (timestamp > sample.timestamp)
+                {
+                    sample = {};
+                    pending_.store(std::any_of(devices_.begin(), devices_.end(),
+                        [](const Reading& item) { return item.timestamp != 0; }));
+                }
+                if (timestamp == sample.timestamp) current_ = sample;
+                return;
+            }
+            if (!open) return;
+            // Keep storage bounded even as devices disconnect. Unknown or
+            // evicted samples pass through, never matching by time alone.
+            *oldest = current_ = {device, timestamp};
+            pending_.store(true);
+        }
+
+        bool Repeated()
+        {
+            if (!current_.timestamp || !Pending()) return false;
+            std::lock_guard lock(mutex_);
+            for (const auto& sample : devices_)
+                if (sample.timestamp == current_.timestamp && Same(sample.device, current_.device)) return true;
+            return false;
+        }
+    };
+    MenuWheelReading g_menuWheelReading;
+
+    void NoteGameInputMouseRead(IUnknown* reading)
     {
         static volatile LONG calledLogged = 0;
         if (InterlockedCompareExchange(&calledLogged, 1, 0) == 0)
         {
             LogZoomStatus("gameinput-mouse-state-called");
         }
+
+        const bool open = g_menuOpen.load();
+        if (open || g_menuWheelReading.Pending())
+        {
+            // Use the public SDK interface even for V2 readings. Unsupported
+            // interfaces cannot identify a replay and must pass through.
+            Microsoft::WRL::ComPtr<IGameInputReading> sample;
+            if (reading) reading->QueryInterface(IID_PPV_ARGS(&sample));
+            Microsoft::WRL::ComPtr<IGameInputDevice> device;
+            if (sample) sample->GetDevice(&device);
+            const auto* info = device ? device->GetDeviceInfo() : nullptr;
+            if (info && info->infoSize >= offsetof(GameInputDeviceInfo, deviceId) + sizeof(info->deviceId))
+            {
+                g_menuWheelReading.Observe(info->deviceId, sample->GetTimestamp(), open);
+                return;
+            }
+        }
+        g_menuWheelReading.Observe({}, 0, open);
 
         // Keep each device's cumulative reading intact, including during Zoom.
         // Muting is done after the game computes its delta; this also leaves
@@ -2323,7 +2466,7 @@ namespace
         // Minecraft can consume a derived wheel delta after losing focus.
         // Keep it off the hotbar for the whole menu session. Only the two
         // profiled game consumers use this gate, never Windows messages.
-        return g_menuOpen.load() && screens::AllowsShortcuts();
+        return (g_menuOpen.load() || g_menuWheelReading.Repeated()) && screens::AllowsShortcuts();
     }
 
     void __fastcall FilteredNativeMouseWheel(float delta)
@@ -2352,10 +2495,19 @@ namespace
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
 
+    bool MenuHidesCrosshair()
+    {
+        // The last interactive image is still on the retained surface in
+        // the interval between focus loss and the worker suspending input.
+        if (menupresent::presentedMenu.HasArtwork())
+            return g_menuOpen.load() && screens::AllowsShortcuts();
+        return menupresent::drawing.load() && MenuCapturesInput();
+    }
+
     void __fastcall MenuCrosshairRender(void* renderer, void* context, void* client, void* control)
     {
         InterlockedIncrement(&g_nativeMouseCallbacks);
-        if (!menupresent::drawing.load() || !MenuCapturesInput())
+        if (!MenuHidesCrosshair())
             g_originalCrosshairRender(renderer, context, client, control);
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
@@ -2587,19 +2739,21 @@ namespace
 
     bool STDMETHODCALLTYPE FilteredGameInputGetMouseState(IGameInputReading* reading, GameInputMouseState* state)
     {
+        MouseReadingCallback callback;
         if (g_originalGameInputGetMouseState == nullptr) return false;
         const bool result = g_originalGameInputGetMouseState(reading, state);
-        if (result && state != nullptr) NoteGameInputMouseRead();
+        if (result && state != nullptr) NoteGameInputMouseRead(reading);
         return result;
     }
 
     bool STDMETHODCALLTYPE FilteredGameInputV2GetMouseState(void* reading, GameInputMouseStateV2Compat* state)
     {
+        MouseReadingCallback callback;
         if (g_originalGameInputV2GetMouseState == nullptr) return false;
         const bool result = g_originalGameInputV2GetMouseState(reading, state);
         if (result && state != nullptr)
         {
-            NoteGameInputMouseRead();
+            NoteGameInputMouseRead(static_cast<IUnknown*>(reading));
         }
         return result;
     }
@@ -2780,26 +2934,15 @@ namespace
         {
             void** v2Vtable = *reinterpret_cast<void***>(v2Reading);
             void* v2Target = v2Vtable[kGameInputV2GetMouseStateVtableIndex];
-            if (v2Target != nullptr && g_gameInputV2MouseStateTarget == nullptr)
+            if (v2Target != nullptr && !g_mouseReadingV2.entry.target)
             {
                 const MH_STATUS initialization = MH_Initialize();
                 if (initialization == MH_OK) g_minHookInitializedByUs = true;
                 if (initialization == MH_OK || initialization == MH_ERROR_ALREADY_INITIALIZED)
                 {
-                    const MH_STATUS created = MH_CreateHook(v2Target,
-                        reinterpret_cast<void*>(&FilteredGameInputV2GetMouseState),
-                        reinterpret_cast<void**>(&g_originalGameInputV2GetMouseState));
-                    if (created == MH_OK && MH_EnableHook(v2Target) == MH_OK)
-                    {
-                        g_gameInputV2MouseStateTarget = v2Target;
-                        LogZoomStatus("gameinput-v2-interface-hooked");
-                    }
-                    else
-                    {
-                        if (created == MH_OK) MH_RemoveHook(v2Target);
-                        g_originalGameInputV2GetMouseState = nullptr;
-                        LogZoomStatus("gameinput-v2-inline-hook-failed");
-                    }
+                    const bool ready = g_mouseReadingV2.Install(v2Target,
+                        reinterpret_cast<void*>(&FilteredGameInputV2GetMouseState), g_originalGameInputV2GetMouseState);
+                    LogZoomStatus(ready ? "gameinput-v2-interface-hooked" : "gameinput-v2-inline-hook-failed");
                 }
                 else
                 {
@@ -2835,9 +2978,9 @@ namespace
             }
             static_cast<IUnknown*>(v2Reading)->Release();
             if (!allowV0 ||
-                (g_gameInputV2MouseStateTarget != nullptr && g_gameInputV2KeyStateTarget != nullptr))
+                (g_mouseReadingV2.Ready() && g_gameInputV2KeyStateTarget != nullptr))
             {
-                return g_gameInputV2MouseStateTarget != nullptr || g_gameInputV2KeyStateTarget != nullptr;
+                return g_mouseReadingV2.Ready() || g_gameInputV2KeyStateTarget != nullptr;
             }
         }
         else
@@ -2860,22 +3003,11 @@ namespace
         }
 
         void* mouseTarget = vtable[kGameInputV0GetMouseStateVtableIndex];
-        if (mouseTarget != nullptr && g_gameInputMouseStateTarget == nullptr)
+        if (mouseTarget != nullptr && !g_mouseReadingV0.entry.target)
         {
-            const MH_STATUS created = MH_CreateHook(mouseTarget,
-                reinterpret_cast<void*>(&FilteredGameInputGetMouseState),
-                reinterpret_cast<void**>(&g_originalGameInputGetMouseState));
-            if (created == MH_OK && MH_EnableHook(mouseTarget) == MH_OK)
-            {
-                g_gameInputMouseStateTarget = mouseTarget;
-                LogZoomStatus("gameinput-inline-hooked");
-            }
-            else
-            {
-                if (created == MH_OK) MH_RemoveHook(mouseTarget);
-                g_originalGameInputGetMouseState = nullptr;
-                LogZoomStatus("gameinput-inline-hook-failed");
-            }
+            const bool ready = g_mouseReadingV0.Install(mouseTarget,
+                reinterpret_cast<void*>(&FilteredGameInputGetMouseState), g_originalGameInputGetMouseState);
+            LogZoomStatus(ready ? "gameinput-inline-hooked" : "gameinput-inline-hook-failed");
         }
 
         void* keyTarget = vtable[kGameInputV0GetKeyStateVtableIndex];
@@ -2896,14 +3028,14 @@ namespace
                 LogZoomStatus("gameinput-keyboard-hook-failed");
             }
         }
-        return g_gameInputMouseStateTarget != nullptr || g_gameInputKeyStateTarget != nullptr;
+        return g_mouseReadingV0.Ready() || g_gameInputKeyStateTarget != nullptr;
     }
 
     bool InstallGameInputApiHooks()
     {
         InstallNativeMouseWheelHooks();
         InstallKeyboardStateApiHooks();
-        if ((g_gameInputMouseStateTarget != nullptr || g_gameInputV2MouseStateTarget != nullptr) &&
+        if ((g_mouseReadingV0.Ready() || g_mouseReadingV2.Ready()) &&
             (g_gameInputKeyStateTarget != nullptr || g_gameInputV2KeyStateTarget != nullptr)) return false;
 
         HMODULE modules[] = { GetModuleHandleW(L"GameInput.dll"), GetModuleHandleW(L"GameInputRedist.dll") };
@@ -2936,8 +3068,8 @@ namespace
                     keyboardReading->Release();
                 }
                 gameInput->Release();
-                const bool mouseHooked = g_gameInputMouseStateTarget != nullptr ||
-                    g_gameInputV2MouseStateTarget != nullptr;
+                const bool mouseHooked = g_mouseReadingV0.Ready() ||
+                    g_mouseReadingV2.Ready();
                 const bool keyboardHooked = g_gameInputKeyStateTarget != nullptr ||
                     g_gameInputV2KeyStateTarget != nullptr;
                 if (mouseHooked && keyboardHooked) return true;
@@ -2949,6 +3081,36 @@ namespace
         // before accepting a legacy V0 reading from a compatibility DLL.
         if (tryModules(false)) return true;
         return tryModules(true);
+    }
+
+    bool RestoreMouseReadingHooks(HMODULE module, SIZE_T moduleSize)
+    {
+        const bool disabledV0 = g_mouseReadingV0.Disable();
+        const bool disabledV2 = g_mouseReadingV2.Disable();
+        if (!disabledV0 || !disabledV2 || InterlockedCompareExchange(&g_mouseReadingCallbacks, 0, 0))
+            return false;
+        if (!g_mouseReadingV0.entry.target && !g_mouseReadingV2.entry.target) return true;
+        MEMORY_BASIC_INFORMATION regions[2]{};
+        size_t count = 0;
+        for (const auto* hook : {&g_mouseReadingV0, &g_mouseReadingV2})
+        {
+            if (!hook->entry.target) continue;
+            auto& memory = regions[count++];
+            if (!VirtualQuery(hook->entry.trampoline, &memory, sizeof(memory)) || memory.State != MEM_COMMIT)
+                return false;
+        }
+        {
+            // Cover the relay, entry and epilogue outside the counted scope.
+            // Check both versions before freeing either trampoline.
+            nametag::FrozenThreads frozen;
+            if (!frozen.Freeze() || !frozen.Outside(reinterpret_cast<uintptr_t>(module), moduleSize) ||
+                InterlockedCompareExchange(&g_mouseReadingCallbacks, 0, 0)) return false;
+            for (size_t i = 0; i < count; ++i)
+                if (!frozen.Outside(reinterpret_cast<uintptr_t>(regions[i].BaseAddress), regions[i].RegionSize))
+                    return false;
+        }
+        return g_mouseReadingV0.Remove(g_originalGameInputGetMouseState) &&
+            g_mouseReadingV2.Remove(g_originalGameInputV2GetMouseState);
     }
 
     void RestoreGameInputHooks()
@@ -2976,8 +3138,7 @@ namespace
         }
         g_inputImportPatchCount = 0;
 
-        for (void* target : { g_gameInputMouseStateTarget, g_gameInputV2MouseStateTarget,
-            g_gameInputKeyStateTarget, g_gameInputV2KeyStateTarget,
+        for (void* target : { g_gameInputKeyStateTarget, g_gameInputV2KeyStateTarget,
             g_rawInputDataTarget, g_rawInputBufferTarget, g_getAsyncKeyStateTarget,
             g_getKeyStateTarget, g_getKeyboardStateTarget })
         {
@@ -2987,8 +3148,6 @@ namespace
                 MH_RemoveHook(target);
             }
         }
-        g_gameInputMouseStateTarget = nullptr;
-        g_gameInputV2MouseStateTarget = nullptr;
         g_gameInputKeyStateTarget = nullptr;
         g_gameInputV2KeyStateTarget = nullptr;
         g_rawInputDataTarget = nullptr;
@@ -2996,8 +3155,6 @@ namespace
         g_getAsyncKeyStateTarget = nullptr;
         g_getKeyStateTarget = nullptr;
         g_getKeyboardStateTarget = nullptr;
-        g_originalGameInputGetMouseState = nullptr;
-        g_originalGameInputV2GetMouseState = nullptr;
         g_originalGameInputGetKeyState = nullptr;
         g_originalGameInputV2GetKeyState = nullptr;
         g_originalGetRawInputData = nullptr;
@@ -3376,7 +3533,7 @@ namespace
             vk == VK_LWIN || vk == VK_RWIN || (vk == VK_TAB &&
                 ((GetAsyncKeyState(VK_LMENU) | GetAsyncKeyState(VK_RMENU)) & 0x8000))) return false;
         const bool open = g_menuOpen.load();
-        if (open && !menupresent::drawing.load()) return false;
+        if (open && (!menupresent::drawing.load() || !menupresent::presentedMenu.Read().geometry)) return false;
         if (!open && (!IsMenuShortcut(vk) || !MenuHostReady())) return false;
         if (!focused || !screens::AllowsShortcuts()) return false;
         if (g_menuKeysPending.size() >= 64) return false;
@@ -3923,6 +4080,7 @@ namespace
         g_menuFpsSize = settings->fps.fontSize;
         g_menuFpsPosition = settings->fps.position;
         g_menuBlur = settings->blur;
+        g_menuOverlay.Invalidate();
         g_menuDirty = true;
     }
 
@@ -4193,7 +4351,7 @@ namespace
 
     void BeginMenuDrawing(HWND gameWindow, bool reopening = false)
     {
-        if (!reopening) g_menuSession = menupresent::presentedMenu.Reset();
+        if (!reopening) g_menuSession = menupresent::presentedMenu.Reset(nullptr, g_menuSuspended);
         if (std::exchange(g_menuSuspended, false))
         {
             menupresent::resumeFrame.Cancel();
@@ -4214,21 +4372,27 @@ namespace
         return true;
     }
 
-    void SuspendMenu()
+    void SuspendMenu(bool keepNotice = false)
     {
         menupresent::resumeFrame.Cancel();
-        if (g_menuSuspended) return;
-        g_menuResumeDeadline = 0;
+        if (g_menuSuspended)
+        {
+            // A notice-only foreground frame can arrive before input resumes.
+            // A second interruption invalidates that sample as well.
+            if (!keepNotice && std::atomic_load(&menupresent::noticePixels))
+                menupresent::presentedMenu.ConfirmNotice(++menupresent::menuSerial, {}, false);
+            return;
+        }
         g_menuSuspended = true;
         menupresent::drawing.store(false);
         menupresent::MenuFrame shown;
-        g_menuSession = menupresent::presentedMenu.Reset(&shown);
+        g_menuSession = menupresent::presentedMenu.Reset(&shown, false, keepNotice);
+        // Repeated resizes before the first matching commit are one recovery.
+        if (shown.bitmap || !keepNotice) g_menuResumeDeadline = 0;
         const float opacity = shown.bitmap ? shown.opacity : g_menuVisibility.from;
         if (shown.bitmap && shown.bitmap->state)
         {
             const auto& state = *shown.bitmap->state;
-            if (shown.offset && state.primary.view.navigation.page == g_menuNavigation.page)
-                g_pageSlide = {*shown.offset, 0, ZoomTimeMs(), 150 * std::abs(*shown.offset)};
             if (state.scrollRevision == g_menuScrollRevision &&
                 state.primary.view.navigation.page == g_menuNavigation.page)
             {
@@ -4240,11 +4404,32 @@ namespace
             }
         }
         g_menuScrollResumePending = g_menuScroll != g_menuScrollTarget;
-        std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
+        const auto prepared = std::atomic_exchange(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuPointer.Request(nullptr);
         // Keep the original in-game clip until this menu is dismissed. Focus
         // loss can release the OS clip before Minecraft has reestablished it.
         DropPendingMenuInput();
+        const auto& artwork = g_menuOverlay.Artwork();
+        // Finishing a drag can snap a fractional thumb to its saved step.
+        // Edits, switches and navigation may already be rasterized but still
+        // waiting for presentation. Repaint either state at the held pose.
+        if (g_menuDirty || (prepared && prepared != artwork)) g_menuOverlay.Invalidate();
+        const auto* home = artwork && artwork->geometry && artwork->geometry->page == Page::Home
+            ? &artwork->geometry->home : nullptr;
+        if (g_homeMotion.Suspend(home) && (home || g_menuNavigation.page == Page::Home))
+            g_menuOverlay.Invalidate();
+        // A slide can be interrupted on its first, entirely transparent
+        // content sample. Settle the destination while retaining the last
+        // confirmed opening scale, opacity and scroll through activation.
+        if (g_pageSlide.from || shown.offset || g_switchesMoving ||
+            (g_displayedPage && g_displayedPage->view.navigation.page != g_menuNavigation.page))
+        {
+            g_pageSlide = {};
+            g_outgoingPage.reset();
+            g_switchMotion = {};
+            g_switchesMoving = false;
+            g_menuOverlay.Invalidate();
+        }
         // Forward repeats and releases to Minecraft or the newly focused app.
         // Preserve the down flags so a held key cannot become a fresh press.
         g_menuKeysCaptured.fill(false);
@@ -4252,8 +4437,50 @@ namespace
         LogZoomStatus("client-menu-suspended");
     }
 
-    void ClearMenuFrame()
+    bool FreshPresentation(ULONGLONG now, ULONGLONG last)
     {
+        return last && (last >= now || now - last < 300);
+    }
+
+    // Before the first menu commit and after dismissal the same composition
+    // target carries just the sharp banner. A menu commit adds artwork under
+    // it atomically, even when the worker trails several game presentations.
+    template<typename Focused>
+    void UpdateStandaloneNotice(HWND game, bool parkMenu, Focused focused)
+    {
+        using namespace menupresent;
+        const bool menu = drawing.load() || g_menuOpen.load();
+        if (menu && !parkMenu && g_menuOverlay.VisibleMenu()) return;
+        const auto active = std::atomic_load(&noticePixels);
+        const auto sample = presentedMenu.ForegroundNotice(active);
+        const auto eligible = [&]
+        {
+            DWORD process = 0;
+            return game && game == menupresent::window.load() && observing.load() &&
+                GetWindowThreadProcessId(game, &process) && process == GetCurrentProcessId() &&
+                focused() && FreshPresentation(GetTickCount64(), lastFrame.load()) &&
+                presentedMenu.ForegroundNotice(std::atomic_load(&noticePixels)).pixels == sample.pixels;
+        };
+        if (sample.pixels)
+        {
+            const HRESULT result = eligible() ?
+                g_menuOverlay.Present(game, {}, 0, 0, eligible, sample, menu) : S_FALSE;
+            if (result == S_OK && eligible()) return;
+            if (FAILED(result)) sample.Committed(result, false, GetTickCount64());
+            presentedMenu.ConfirmNotice(++menuSerial, {}, false);
+        }
+        if (menu && g_menuOverlay.Artwork()) g_menuOverlay.Park();
+        else if (g_menuOverlay.Window()) g_menuOverlay.Hide();
+    }
+
+    void UpdateStandaloneNotice(HWND game)
+    {
+        UpdateStandaloneNotice(game, false, [game] { return MenuFocused(game); });
+    }
+
+    void ResetMenuFrame()
+    {
+        g_menuResumeDeadline = 0;
         menupresent::drawing.store(false);
         g_menuSession = menupresent::presentedMenu.Reset();
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
@@ -4264,6 +4491,29 @@ namespace
         g_displayedPage.reset();
         g_outgoingPage.reset();
         g_pendingNavigation.reset();
+    }
+
+    void ClearMenuFrame()
+    {
+        ResetMenuFrame();
+        UpdateStandaloneNotice(menupresent::window.load());
+    }
+
+    // A native screen can pass through an unreadable stack while the game
+    // keeps presenting. Neither state authorizes menu input. The verified
+    // foreground notice remains independently eligible, even if this was
+    // the last game frame or a menu close was in progress.
+    template<typename Focused>
+    void ParkForBlockedScreen(HWND game, Focused focused)
+    {
+        if (g_menuOpen.load()) SuspendMenu(true);
+        else
+        {
+            ResetMenuFrame();
+            DropPendingMenuInput();
+        }
+        menupresent::presentedMenu.SetPassive({});
+        UpdateStandaloneNotice(game, true, focused);
     }
 
     bool RestoreMenuLayers(const MenuState& state)
@@ -4298,6 +4548,12 @@ namespace
         return true;
     }
 
+    void HideMenuOverlay()
+    {
+        menupresent::presentedMenu.SetPassive({});
+        if (g_menuOverlay.VisibleMenu()) g_menuOverlay.Park();
+    }
+
     void DismissMenu(bool animate)
     {
         const bool open = g_menuOpen.exchange(false);
@@ -4316,16 +4572,56 @@ namespace
 
     void CloseMenu() { DismissMenu(false); }
 
-    bool MenuHostAvailable(bool focused, screens::State screen, bool ready, ULONGLONG now)
+    screens::State ReadMenuHost(HWND game)
+    {
+        DWORD process = 0;
+        if (!game || game != menupresent::window.load() || !GetWindowThreadProcessId(game, &process) ||
+            process != GetCurrentProcessId() || !menupresent::observing.load() || !g_menuInputReady.load() ||
+            !g_menuPainter.Ready() || !IsWindowVisible(game) || IsIconic(game)) return screens::State::Uncertain;
+        return screens::ReadState();
+    }
+
+    template<typename ReadFocus>
+    bool MenuHostAvailable(bool focused, screens::State screen, bool ready, ULONGLONG now, ReadFocus readFocus)
     {
         const bool gameplay = screen == screens::State::Gameplay;
-        if (g_menuOpen.load() && (!focused || !gameplay))
+        const auto game = menupresent::window.load();
+        if (!focused)
         {
-            SuspendMenu();
-            if (!focused || screen == screens::State::MinecraftScreen)
+            // A late loss also invalidates a standalone sample. Refocusing
+            // before the end of the tick must not revive it without a frame.
+            if (!g_menuOpen.load() && std::atomic_load(&menupresent::noticePixels))
+                menupresent::presentedMenu.ConfirmNotice(++menupresent::menuSerial, {}, false);
+            if (g_menuOpen.load())
+            {
+                SuspendMenu();
+                if (g_menuOverlay.VisibleMenu() && g_menuOverlay.HasNotice())
+                {
+                    const auto valid = [game] { return ReadMenuHost(game) == screens::State::Gameplay; };
+                    if (g_menuOverlay.SyncVisible(game, {}, valid) != S_OK) HideMenuOverlay();
+                }
+                g_menuResumeDeadline = 0;
+                return false;
+            }
+        }
+        else if (!gameplay && (g_menuOpen.load() || menupresent::drawing.load()))
+        {
+            ParkForBlockedScreen(game, readFocus);
+            if (screen == screens::State::MinecraftScreen)
             {
                 g_menuResumeDeadline = 0;
                 return false;
+            }
+        }
+        else if (gameplay && g_menuOpen.load() && !g_menuSuspended)
+        {
+            // The client can change again before queued keys are drained.
+            const auto input = menupresent::presentedMenu.Read();
+            RECT client{};
+            if (input.geometry && (!GetClientRect(game, &client) || !input.MatchesClient(client.right, client.bottom)))
+            {
+                FinishSliderDrag();
+                SuspendMenu(true);
             }
         }
         if (g_menuSuspended)
@@ -4340,6 +4636,12 @@ namespace
         CloseMenu();
         DropPendingMenuInput();
         return false;
+    }
+
+    bool MenuHostAvailable(bool focused, screens::State screen, bool ready, ULONGLONG now)
+    {
+        return MenuHostAvailable(focused, screen, ready, now,
+            [] { return MenuFocused(menupresent::window.load()); });
     }
 
     void AdvanceMenuClose(double now)
@@ -4608,6 +4910,155 @@ namespace
         return view;
     }
 
+    template<typename HostValid>
+    void InterruptMenuOverlay(HWND game, HostValid hostValid)
+    {
+        if (!g_menuOpen.load())
+        {
+            ClearMenuFrame();
+            DropPendingMenuInput();
+            return;
+        }
+        // Retire input at the first observed loss, even if the foreground
+        // changes again before MenuHostAvailable runs in this worker tick.
+        SuspendMenu();
+        POINT origin{};
+        SIZE size{};
+        if (!hostValid() || !MenuOverlay::Bounds(game, origin, size)) HideMenuOverlay();
+        else if (g_menuOverlay.SyncVisible(game, {}, hostValid) == S_FALSE) HideMenuOverlay();
+    }
+
+    template<typename Current, typename Interrupted>
+    void PresentMenuSurface(HWND game, const menupresent::MenuFrame& sample,
+        const NoticeSample& notice, Current current, Interrupted interrupted)
+    {
+        using namespace menupresent;
+        const auto rendered = g_menuOverlay.Present(game, sample.bitmap, sample.opacity,
+            sample.offset.value_or(0), current, notice);
+        if (rendered == S_FALSE || !current())
+        {
+            // An uncommitted attempt leaves the prior sample authoritative.
+            if (rendered == S_OK && g_menuOpen.load() && !presentedMenu.RetainCommit(sample)) return;
+            interrupted();
+            return;
+        }
+        drawResult.store(rendered);
+        if (presentedMenu.Complete(sample, rendered, S_OK, true)) PostMessageW(game, WM_NULL, 0, 0);
+        if (rendered == S_OK) lastDraw.store(GetTickCount64());
+        else CloseMenu();
+    }
+
+    template<typename Focused, typename ReadHost>
+    void UpdateMenuOverlay(HWND game, Focused readFocus, ReadHost readHost)
+    {
+        using namespace menupresent;
+        using screens::State;
+        if (!g_menuOpen.load() && !drawing.load()) return;
+
+        // Preserve the reason for the first failed revalidation. A later
+        // foreground bounce cannot turn lost focus into a native screen.
+        State host = State::Gameplay;
+        bool lostFocus = false;
+        const auto focused = [&]
+        {
+            if (!lostFocus) lostFocus = !readFocus();
+            return !lostFocus;
+        };
+        const auto hostValid = [&]
+        {
+            if (host == State::Gameplay) host = readHost();
+            return host == State::Gameplay;
+        };
+        const auto blocked = [&]
+        {
+            if (focused()) ParkForBlockedScreen(game, focused);
+            else
+            {
+                if (!g_menuOpen.load()) presentedMenu.ConfirmNotice(++menuSerial, {}, false);
+                InterruptMenuOverlay(game, hostValid);
+            }
+        };
+        POINT origin{};
+        SIZE size{};
+        if (!hostValid() || !MenuOverlay::Bounds(game, origin, size))
+        {
+            blocked();
+            return;
+        }
+        const bool active = focused();
+        if (!active)
+        {
+            if (!g_menuOpen.load())
+            {
+                blocked();
+                return;
+            }
+            SuspendMenu();
+        }
+        const auto notice = active ? presentedMenu.ForegroundNotice(std::atomic_load(&noticePixels)) : NoticeSample{};
+        const auto refresh = [&]
+        {
+            // Do not manufacture a visible opening if no foreground image
+            // was ever confirmed. Keep the old image on a transient failure.
+            bool interrupted = false;
+            const auto eligible = [&]
+            {
+                // A failed check inside Refresh must not be forgotten if
+                // focus returns before the worker consumes the resume request.
+                if (!hostValid() || (active && !focused())) interrupted = true;
+                return !interrupted;
+            };
+            if (g_menuOverlay.Artwork() &&
+                g_menuOverlay.Refresh(game, g_menuPainter, [] { return MenuView(); }, g_menuScroll,
+                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur, notice, g_menuSize))
+                presentedMenu.SetPassive(g_menuOverlay.Artwork(), g_menuOverlay.Opacity());
+            if (interrupted || (active && !eligible())) blocked();
+        };
+        if (g_menuSuspended)
+        {
+            refresh();
+            return;
+        }
+
+        const auto eligible = [&] { return focused() && hostValid(); };
+        const auto sample = presentedMenu.Take();
+        const auto input = presentedMenu.Read();
+        const auto current = [&]
+        {
+            if (!eligible() || !MenuOverlay::Bounds(game, origin, size)) return false;
+            // A frozen closing image has no hit targets and can scale with
+            // the client. Never publish or reuse mismatched interactive art.
+            return !g_menuOpen.load() || ((!input.geometry || input.MatchesClient(size.cx, size.cy)) &&
+                (!sample.bitmap || (sample.bitmap->geometry->width == size.cx &&
+                    sample.bitmap->geometry->height == size.cy)));
+        };
+        const auto interrupt = [&]
+        {
+            // DirectComposition can also reject a resize between painting
+            // and committing. Recheck the host before retaining any artwork.
+            if (!eligible() || !MenuOverlay::Bounds(game, origin, size)) blocked();
+            else if (g_menuOpen.load())
+            {
+                FinishSliderDrag();
+                SuspendMenu(true);
+                refresh();
+            }
+            else if (g_menuOverlay.SyncVisible(game, notice, eligible) == S_FALSE && !eligible()) blocked();
+        };
+        if (!sample.bitmap)
+        {
+            const auto result = g_menuOverlay.SyncVisible(game, notice, current);
+            if (result == S_FALSE || !current()) interrupt();
+            return;
+        }
+        PresentMenuSurface(game, sample, notice, current, interrupt);
+    }
+
+    void UpdateMenuOverlay(HWND game)
+    {
+        UpdateMenuOverlay(game, [game] { return MenuFocused(game); }, [game] { return ReadMenuHost(game); });
+    }
+
     void UseMenuMouseEvent(const MenuMouseEvent& event)
     {
         const auto& input = event.input;
@@ -4769,6 +5220,16 @@ namespace
         for (size_t i = 0; i < count && g_displayedPage; ++i) UseMenuMouseEvent(events[i]);
     }
 
+    bool AdvanceHomeMotion(const MenuInput& input, const POINT* cursor, int width, int height, double now)
+    {
+        // Hit-test at the displayed scale even while the next opacity is
+        // advancing. A short press can start and end during the opening.
+        if (!input.Fits(width, height) || input.geometry->session != g_menuSession ||
+            input.geometry->page != Page::Home) return false;
+        const int hovered = cursor ? input.Hit(cursor->x, cursor->y, width, height) : -1;
+        return g_homeMotion.Advance(hovered, now);
+    }
+
     bool PublishClientMenu(HWND window)
     {
         RECT rect{};
@@ -4779,6 +5240,7 @@ namespace
         {
             FinishSliderDrag();
             g_menuSize = {width, height};
+            g_menuOverlay.Invalidate();
             const Layout layout(width, height, g_menuNavigation, g_menuScroll);
             SetMenuScroll(g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection)
                 ? layout.ScrollToIndex(g_menuNavigation.index) : layout.scroll);
@@ -4811,12 +5273,8 @@ namespace
                 else if (located) MoveSlider(point.x);
             }
             else if (now - g_homeMotion.lastFrame >= 12)
-            {
-                const auto input = menupresent::presentedMenu.Read();
-                const int hovered = located && input.geometry && input.geometry->page == Page::Home
-                    ? input.Hit(point.x, point.y, width, height) : -1;
-                g_menuDirty |= g_homeMotion.Advance(hovered, now);
-            }
+                g_menuDirty |= AdvanceHomeMotion(menupresent::presentedMenu.Read(),
+                    located ? &point : nullptr, width, height, now);
         }
         if (!g_menuDirty) return true;
 
@@ -4879,11 +5337,6 @@ namespace
         return true;
     }
 
-    bool FreshPresentation(ULONGLONG now, ULONGLONG last)
-    {
-        return last && (last >= now || now - last < 300);
-    }
-
     struct NoticeSession
     {
         explicit NoticeSession(const wchar_t* name = L"Local\\BedrockLocalToolkit-Notice") : gateName(name) {}
@@ -4926,6 +5379,7 @@ namespace
             if (!withdrawn)
             {
                 std::atomic_store(&menupresent::noticePixels, std::shared_ptr<const NoticePixels>{});
+                menupresent::presentedMenu.ConfirmNotice(++menupresent::menuSerial, {}, false);
                 animation.kind = Notice::None;
                 withdrawn = now;
             }
@@ -5202,6 +5656,7 @@ namespace
                 keyboardRepairPending = false;
                 nextKeyboardRetryAt = loopTime + 2'000;
             }
+            if (!stopWhenRestored && gameWindow) UpdateMenuOverlay(gameWindow);
             if (stopWhenRestored || !gameWindow)
             {
                 CloseMenu();
@@ -5210,7 +5665,12 @@ namespace
             else
             {
                 const bool ready = MenuHostReady();
-                if (MenuHostAvailable(foreground && MenuFocused(gameWindow), screen, ready, loopTime))
+                // Overlay revalidation can observe a new native screen long
+                // after the initial shortcut snapshot. Use a fresh input gate.
+                const bool focused = foreground && MenuFocused(gameWindow);
+                const auto current = focused && (g_menuOpen.load() || menupresent::drawing.load()) ?
+                    screens::ReadState() : screen;
+                if (MenuHostAvailable(focused, current, ready, loopTime))
                 {
                     if (g_menuSuspended) StartMenuDrawing(gameWindow);
                     else DrainMenuKeys(fpsFrameSourceReady);
@@ -5545,6 +6005,7 @@ namespace
                 notification.Startup(ready);
             }
             else notification.AdvanceClosing(GetTickCount64(), foreground);
+            UpdateStandaloneNotice(gameWindow);
             if (cameraRotationReady)
             {
                 const HWND eligible = active && g_zoom.active && !g_zoomRestorePending ? gameWindow : nullptr;
@@ -5558,8 +6019,8 @@ namespace
             UpdateZoomDiagnostics();
             WaitForWorkerInput(workerTimer, g_fovScan.result == FovScanResult::Running ||
                 (g_zoom.transitionActive && !g_zoomRestorePending) ? 1 :
-                menupresent::drawing.load() && ((g_outgoingPage && !g_menuDrag) || g_switchesMoving ||
-                    menuOpacity.load() != g_menuVisibility.to) ? 4 : 16);
+                g_menuOpen.load() || menupresent::drawing.load() ||
+                notification.animation.kind != Notice::None ? 4 : 16);
         }
 
         g_zoomWorkerThread.store(0);
@@ -5574,6 +6035,7 @@ namespace
         const auto waitForRestoration = [&]
         {
             notification.AdvanceClosing(GetTickCount64(), IsGameActive(menupresent::window.load()));
+            UpdateStandaloneNotice(menupresent::window.load());
             MSG pending{};
             while (PeekMessageW(&pending, nullptr, 0, 0, PM_REMOVE))
             {
@@ -5614,6 +6076,11 @@ namespace
         }
         while (!removeMenuHooks()) waitForRestoration();
         if (hadCameraRelay) LogZoomStatus("camera-rotation-hook-restored");
+        while (!RestoreMouseReadingHooks(g_module, moduleSize))
+        {
+            inputRestore.Report("gameinput-mouse-restore-pending");
+            waitForRestoration();
+        }
         RestoreGameInputHooks();
         InterlockedExchange(&g_zoomKeyDown, 0);
         g_trackedGameWindow = nullptr;
@@ -5622,6 +6089,7 @@ namespace
         // Only the presenter remains while a healthy foreground can still
         // show Closing. Gate contention never postpones the restores above.
         while (notification.pendingClosing || notification.gate) waitForRestoration();
+        g_menuOverlay.Hide();
         while (!menupresent::Stop(g_module, moduleSize))
         {
             menuRestore.Report("client-menu-hook-restore-pending");
@@ -5663,6 +6131,7 @@ static DWORD InitializeGameMod()
 
     InterlockedExchange(&g_stopRequested, 0);
     g_menuOpen.store(false);
+    g_menuWheelReading.Reset();
     g_zoomEnabled.store(true);
     g_menuNavigation.Show(Page::Home);
     g_menuEditing = false;

@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 #include "../GameMod/ClientMenuPainter.h"
+#include "../GameMod/ClientMenuOverlay.h"
 #include "../GameMod/FpsCounter.h"
 
 using namespace clientmenu;
@@ -439,10 +440,164 @@ void TestFpsInk(const wchar_t* fontPath)
     RemoveFontResourceExW(fontPath, FR_PRIVATE, nullptr);
 }
 
+void TestMenuOverlay(const Painter& painter)
+{
+    const HWND game = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", nullptr, WS_POPUP,
+        20, 40, 640, 360, nullptr, nullptr, nullptr, nullptr);
+    Check(game != nullptr, "create a game client for the passive menu");
+    const auto foreground = GetForegroundWindow();
+    const auto dpi = GetThreadDpiAwarenessContext();
+    MenuOverlay overlay;
+    View view;
+    view.navigation.Show(Page::Zoom);
+    view.values[MenuSensitivity30] = L"-1._";
+    ShowWindow(game, SW_SHOWNOACTIVATE);
+    int snapshots = 0, blur = 3;
+    bool valid = true;
+    const auto show = [&]
+    {
+        return overlay.Refresh(game, painter, [&] { ++snapshots; return view; }, 250, false, [&] { return valid; }, blur);
+    };
+    auto image = std::make_shared<MenuPixels>();
+    image->width = 640;
+    image->height = 360;
+    image->blur = float(blur);
+    image->bgra.resize(640 * 360 * 4);
+    Check(MenuOverlay::Paint(image->bgra.data(), 640, 360, painter, view, 250, true), "prepare retained image");
+    const auto hr = overlay.Present(game, image, .47f, 0, [&] { return valid; });
+    if (hr != S_OK) std::printf("Retained menu error 0x%08lx, win32 %lu\n", hr, GetLastError());
+    Check(hr == S_OK && IsWindowVisible(overlay.Window()) && overlay.Opacity() == .47f, "present retained menu");
+    auto startup = std::make_shared<NoticePixels>();
+    {
+        Gdiplus::Bitmap banner(startup->width, startup->height, startup->width * 4, PixelFormat32bppPARGB, startup->bgra);
+        Check(painter.DrawNotice(banner, Notice::Started), "paint the overlapping startup banner");
+    }
+    startup->animation.kind = Notice::Started;
+    const auto notice = NoticeSample{startup, .83f, {640, 360}, true};
+    const auto window = overlay.Window();
+    Check(overlay.Present(game, {}, 0, 0, [&] { return valid; }, notice) == S_OK &&
+        overlay.Window() == window && !overlay.Artwork() && IsWindowVisible(window),
+        "a standalone startup banner stays visible on dismissal");
+    Check(overlay.Present(game, image, .47f, 0, [&] { return valid; }, notice) == S_OK &&
+        overlay.Window() == window &&
+        overlay.Artwork() == image && overlay.Opacity() == .47f,
+        "an updated banner can cover the retained page without changing menu geometry");
+    overlay.Park();
+    Check(overlay.Present(game, {}, 0, 0, [&] { return valid; }, notice, true) == S_OK &&
+        IsWindowVisible(window) && !overlay.VisibleMenu() && overlay.Artwork() == image &&
+        overlay.Opacity() == .47f, "a foreground native screen shows only startup, preserving the parked page");
+    overlay.Park();
+    Check(!IsWindowVisible(window) && overlay.Artwork() == image &&
+        overlay.Present(game, image, .47f, 0, [&] { return valid; }) == S_OK && overlay.VisibleMenu(),
+        "focus loss hides the standalone banner and gameplay restores the parked menu without the banner");
+    overlay.SyncVisible(game, {}, [&] { return valid; });
+    ++snapshots;
+    const auto popup = overlay.Window();
+    constexpr LONG_PTR styles = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    Check((GetWindowLongPtrW(popup, GWL_EXSTYLE) & styles) == styles &&
+        GetForegroundWindow() == foreground && !GetWindow(popup, GW_OWNER) &&
+        WindowFromPoint({320, 180}) != popup,
+        "the passive menu neither activates nor takes mouse input or window ownership");
+    RECT rect{};
+    const auto matches = [&]
+    {
+        RECT expected{};
+        return GetWindowRect(game, &expected) && GetWindowRect(popup, &rect) && EqualRect(&expected, &rect);
+    };
+    Check(matches() && show() && snapshots == 1, "a stationary overlay reuses its raster");
+    view.navigation.index = 1;
+    const auto refreshSelection = [&](int width, int height, bool resized)
+    {
+        std::vector<BYTE> expected(width * height * 4), other(expected);
+        Check(MenuOverlay::Paint(expected.data(), width, height, painter, view, 250, resized) &&
+            MenuOverlay::Paint(other.data(), width, height, painter, view, 250, !resized) &&
+            (resized || expected != other), "keyboard selection can be scrolled offscreen");
+        overlay.Invalidate();
+        Check(overlay.Refresh(game, painter, [&] { return view; }, 250, true,
+            [&] { return valid; }, blur, {}, {640, 360}) && overlay.Artwork()->bgra == expected,
+            "only a client resize reveals a scrolled-away keyboard selection");
+    };
+    refreshSelection(640, 360, false);
+    Check(SetWindowPos(game, nullptr, -480, -80, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+        show() && matches() && snapshots == 1, "follow negative desktop coordinates without repainting");
+    Check(SetWindowPos(game, nullptr, 0, 0, 480, 720, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+        show() && matches() && snapshots == 2, "repaint a resized client at the new dimensions");
+    Check(SetWindowPos(popup, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) &&
+        show() && (GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_TOPMOST), "recover a demoted passive menu");
+    refreshSelection(480, 720, true);
+    refreshSelection(480, 720, true);
+    view.navigation.Show(Page::General);
+    view.values[BlurStrength] = L"3";
+    view.progress[BlurStrength] = 3.f / 8;
+    overlay.Invalidate();
+    Check(show() && snapshots == 3, "accepted settings invalidate a reused popup");
+    const auto previous = overlay.Artwork();
+    blur = 8;
+    view.values[BlurStrength] = L"8";
+    view.progress[BlurStrength] = 1;
+    Check(show() && overlay.Artwork()->blur == 8 && overlay.Artwork()->bgra != previous->bgra &&
+        show() && snapshots == 4, "a stationary General page refreshes its blur value and slider exactly once");
+    Check(overlay.Opacity() == .47f, "passive resize and settings updates preserve the partial opening");
+    const auto cached = overlay.Artwork();
+    int checks = 0;
+    Check(overlay.Present(game, image, 1, 0, [&] { return ++checks == 1; }) == S_FALSE &&
+        overlay.Artwork() == cached && overlay.Opacity() == .47f && IsWindowVisible(popup),
+        "losing focus before the final commit leaves the retained frame intact");
+    valid = false;
+    Check(overlay.Present(game, image, 1, 0, [&] { return valid; }) == S_FALSE &&
+        overlay.Artwork() == cached && overlay.Opacity() == .47f && IsWindowVisible(popup),
+        "failed revalidation retains the previous presentation and opacity");
+    valid = true;
+    overlay.Park();
+    Check(!IsWindowVisible(popup) && show() && overlay.Artwork() == cached && snapshots == 4,
+        "reuse the same artwork after a native Minecraft screen");
+    View home;
+    home.navigation.Show(Page::Home);
+    home.enabled[MenuZoom] = true;
+    const auto raster = [&](const View& page)
+    {
+        auto result = std::make_shared<MenuPixels>();
+        result->width = 480;
+        result->height = 720;
+        result->blur = float(blur);
+        result->bgra.resize(480 * 720 * 4);
+        Check(MenuOverlay::Paint(result->bgra.data(), 480, 720, painter, page, 0, false), "paint a Home tile");
+        return result;
+    };
+    const auto neutral = raster(home);
+    for (const bool press : {false, true})
+    {
+        HomeMotion displayed;
+        if (press) displayed.Press(MenuZoom, 1);
+        displayed.Advance(MenuZoom, 24);
+        auto active = home;
+        active.scale[MenuZoom] = displayed.scale[MenuZoom];
+        const auto scaled = raster(active);
+        Check(scaled->bgra != neutral->bgra &&
+            overlay.Present(game, scaled, .42f, 0, [&] { return true; }) == S_OK, "show a scaled Home tile");
+        HomeMotion prepared;
+        Check(prepared.Suspend(&displayed), "a pending neutral page cannot conceal the displayed tile motion");
+        overlay.Invalidate();
+        int reads = 0;
+        const auto refresh = [&]
+        {
+            return overlay.Refresh(game, painter, [&] { ++reads; return home; }, 0, false, [&] { return true; }, blur);
+        };
+        Check(refresh() && overlay.Artwork()->bgra == neutral->bgra && overlay.Opacity() == .42f &&
+            refresh() && reads == 1, "one passive redraw restores exactly the neutral tile and label at held opacity");
+    }
+    overlay.Hide();
+    Check(!overlay.Window() && !IsWindow(popup), "close releases the composition target and window");
+    Check(AreDpiAwarenessContextsEqual(dpi, GetThreadDpiAwarenessContext()) && GetForegroundWindow() == foreground,
+        "success and failure preserve the worker DPI context and foreground");
+    DestroyWindow(game);
+}
+
 void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar_t* titlePath)
 {
     Painter painter;
     Check(painter.Start(avatarPath, fontPath, titlePath), "load avatar and game font");
+    TestMenuOverlay(painter);
     {
         View home, settings;
         settings.navigation.Show(Page::Zoom);

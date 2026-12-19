@@ -8,6 +8,9 @@
 #include <vector>
 #include "ClientMenuPainter.h"
 #include "WarpSurface.h"
+#ifdef VISUAL_BACKGROUND_MENU
+#include "ClientMenuOverlay.h"
+#endif
 #ifdef VISUAL_FOV
 #include "FpsCounter.h"
 #include "ZoomMotion.h"
@@ -227,6 +230,42 @@ namespace
 
     // Exercise production layout, hit testing, navigation and animation with
     // fixed data. No input is sent and no settings are loaded or saved.
+#ifdef VISUAL_NOTICE_SAMPLE
+    void CheckNoticeResize(Canvas from, Canvas to, Painter& painter, const View& home,
+        const std::shared_ptr<const NoticePixels>& notice)
+    {
+        WarpSurface previous(from.width, from.height, from.Background({}));
+        WarpSurface reference(to.width, to.height, to.Background({}));
+        auto menu = std::make_shared<MenuPixels>();
+        menu->width = to.width;
+        menu->height = to.height;
+        menu->blur = 3;
+        menu->bgra = to.Empty();
+        Require(MenuOverlay::Paint(menu->bgra.data(), to.width, to.height, painter, home, 0, false),
+            "Cannot paint resized Home");
+        for (const int elapsed : {80, 300, 5390})
+        {
+            const double time = notice->animation.start + elapsed;
+            NoticeSample held;
+            previous.Render({}, notice, 0, false, &held, time, true);
+            Require(held.retained && held.progress == notice->Progress(time), "Missing pre-resize sample");
+            // Only the independent reference sees a new game frame. Repaint
+            // the old sharp sample over the same scene at the new client size.
+            for (const bool overlap : {false, true})
+            {
+                const auto page = overlap ? menu : nullptr;
+                auto actual = reference.Render(page, notice, 0, false, nullptr, time, true);
+                const auto expected = reference.Render(page, notice, 0, true, nullptr, time);
+                WarpSurface::Composite(actual, page, held, D2D1::SizeU(to.width, to.height));
+                Require(Differences(actual, expected, 3) == 0,
+                    "Retained startup layout differs from a fresh current-size render");
+            }
+        }
+        std::printf("Standalone and Home startup resize matched from %dx%d to %dx%d during entry, hold and exit\n",
+            from.width, from.height, to.width, to.height);
+    }
+#endif
+
     Pixels DrawFrame(Canvas size, Painter& painter, WarpSurface& surface,
         const std::wstring& scene, float t, int blur)
     {
@@ -243,7 +282,18 @@ namespace
             return index;
         };
         Page page = Page::Home;
-        if (scene == L"hover" || scene == L"press")
+        if (scene == L"open-press")
+        {
+            HomeMotion motion;
+            const int tile = hit(start, MenuZoom);
+            for (int ms = 16; ms <= int(150 * t); ms += 16)
+            {
+                if (ms == 48) motion.Press(MenuZoom, ms);
+                motion.Advance(tile, ms);
+            }
+            std::copy_n(motion.scale, MenuBright + 1, home.scale);
+        }
+        else if (scene == L"hover" || scene == L"press")
         {
             HomeMotion motion;
             const int tile = hit(start, MenuZoom);
@@ -272,7 +322,7 @@ namespace
 
         auto view = page == Page::Home ? home : SampleView(page, blur);
         float scroll = 0;
-        if (scene == L"scroll" || scene == L"zoom-bottom" || scene == L"zoom-switches" || scene == L"suspend")
+        if (scene == L"scroll" || scene == L"zoom-bottom" || scene == L"zoom-switches" || scene == L"suspend" || scene == L"background")
         {
             const Layout zoom(width, height, view.navigation);
             scroll = zoom.ScrollWheel(-10 * WHEEL_DELTA, zoom.viewport.X + 1, zoom.viewport.Y + 1, 0);
@@ -280,7 +330,7 @@ namespace
             if (scene == L"scroll") scroll *= t;
         }
 #ifdef VISUAL_ZOOM_SETTINGS
-        if (scene == L"suspend")
+        if (scene == L"suspend" || scene == L"background")
         {
             const Layout zoom(width, height, view.navigation, scroll);
             view.navigation.index = hit(zoom, MenuSensitivity30);
@@ -349,6 +399,44 @@ namespace
             menuOpacity.store(0);
             return surface.Render({});
         }
+#ifdef VISUAL_BACKGROUND_MENU
+        if (scene == L"background" && t >= .25f && t <= .75f)
+        {
+            // The game receives blur only. Then an opaque or translucent
+            // application covers part of it and the menu is added once.
+            Require(MenuOverlay::Paint(menu->bgra.data(), width, height, painter, view, scroll, true),
+                "Cannot paint the background menu");
+#ifdef VISUAL_RETAINED_MENU
+            auto sceneOnly = surface.Render(menu, {}, 0, false);
+            auto plain = std::make_shared<MenuPixels>(*menu);
+            std::fill(plain->bgra.begin(), plain->bgra.end(), BYTE{});
+            Require(Differences(sceneOnly, surface.Render(plain), 0) == 0,
+                "The game buffer must not contain a second copy of the artwork");
+#else
+            auto sceneOnly = surface.Render(menu);
+#endif
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                {
+                    const auto i = size_t(y * width + x) * 4;
+                    if (t > .375f && t < .625f && x >= width / 2)
+                    {
+                        const BYTE shade = y < height / 10 ? 52 : 103;
+                        const int alpha = std::abs(t - .5f) < .05f ? 255 : 128;
+                        const int app[] = {shade, shade / 2, 128};
+                        for (int c = 0; c < 3; ++c)
+                            sceneOnly[i + c] = BYTE((alpha * app[c] + (255 - alpha) * sceneOnly[i + c] + 127) / 255);
+                    }
+#ifndef VISUAL_RETAINED_MENU
+                    else continue;
+#endif
+                    const auto remaining = 255 - menu->bgra[i + 3];
+                    for (int c = 0; c < 3; ++c)
+                        sceneOnly[i + c] = BYTE(menu->bgra[i + c] + (remaining * sceneOnly[i + c] + 127) / 255);
+                }
+            return sceneOnly;
+        }
+#endif
         if (scene == L"started" || scene == L"closing" || scene == L"notice-menu")
         {
             auto notice = std::make_shared<NoticePixels>();
@@ -367,11 +455,64 @@ namespace
             menu->blur = 0;
             auto together = surface.Render(menu, notice);
             Require(Differences(together, standalone, 2) == 0, "Zero-blur menu changed the notification");
+#ifdef VISUAL_RETAINED_MENU
+            menu = std::make_shared<MenuPixels>(*menu);
+            Require(MenuOverlay::Paint(menu->bgra.data(), width, height, painter, home, 0, false),
+                "Cannot paint Home behind the startup notice");
+            menu->blur = float(blur);
+#ifdef VISUAL_NOTICE_SAMPLE
+            CheckNoticeResize({640, 360}, {480, 720}, painter, home, notice);
+            CheckNoticeResize({640, 360}, {320, 960}, painter, home, notice);
+            CheckNoticeResize({320, 960}, {640, 360}, painter, home, notice);
+            for (const int elapsed : {130, 300})
+            {
+                const double time = notice->animation.start + elapsed;
+                menuOpacity.store(elapsed == 130 ? .85f : 1.f);
+                NoticeSample shown;
+                auto alone = surface.Render({}, notice, 0, false, &shown, time, true);
+                Require(shown.retained && shown.progress == notice->Progress(time),
+                    "Missing standalone banner");
+                WarpSurface::Composite(alone, {}, shown);
+                const auto standaloneReference = surface.Render({}, notice, 0, true, nullptr, time);
+                // The transparent intermediate rounds both color and alpha
+                // before desktop blending, including partial entrance opacity.
+                const int tolerance = elapsed == 130 ? 3 : 2;
+                Require(Differences(alone, standaloneReference, tolerance) == 0,
+                    "The standalone surface lost sharp banner pixels");
+                // Delay the next worker update across five game presentations.
+                // Keep the entire committed banner, even outside the Home panel.
+                const auto reference = surface.Render(menu, notice, 0, true, nullptr, time);
+                for (int frame = 0; frame <= 5; ++frame)
+                {
+                    NoticeSample pending;
+                    together = surface.Render(menu, notice, 0, false, &pending, time + frame, true);
+                    Require(pending.retained && pending.pixels == notice, "The sharp banner changed owner");
+                    WarpSurface::Composite(together, menu, shown);
+                    // During entry the game's moving mask can change even
+                    // while the sharp pixels are held. Compare the aligned
+                    // entrance and every frame during the stationary hold.
+                    if (elapsed == 300 || !frame)
+                        Require(Differences(together, reference, tolerance) == 0,
+                            "Home obscured or duplicated the retained notice");
+                    else
+                    {
+                        auto expected = surface.Render(menu, notice, 0, true, nullptr, time + frame, true);
+                        WarpSurface::Composite(expected, {}, shown);
+                        Require(Differences(together, expected, 3) == 0,
+                            "A delayed entrance lost or duplicated sharp pixels");
+                    }
+                }
+                std::printf("Standalone, Home and five delayed startup frames matched at %d ms\n", elapsed);
+            }
+#else
+            together = surface.Render(menu, notice);
+#endif
+#endif
             return together;
         }
-        if (hud || scene == L"open" || scene == L"close")
+        if (hud || scene == L"open" || scene == L"open-press" || scene == L"close")
         {
-            const bool opening = scene == L"open" || scene == L"hud-open";
+            const bool opening = scene == L"open" || scene == L"open-press" || scene == L"hud-open";
             Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? 150. : 140.};
             menuOpacity.store(scene == L"fov-only" || scene == L"hud-large" || scene == L"hud-dpi" ? 0.f : visibility.At(visibility.duration * t, true));
         }
@@ -473,7 +614,7 @@ int wmain(int argc, wchar_t** argv)
         std::vector<std::wstring> scenes{L"home", L"general", L"zoom", L"zoom-bottom", L"fps",
             L"nametag", L"hover", L"press", L"scroll", L"drag"};
 #ifdef VISUAL_NOTICES
-        for (auto scene : {L"open", L"close", L"slide", L"return", L"switch", L"started", L"closing", L"notice-menu"})
+        for (auto scene : {L"open", L"open-press", L"close", L"slide", L"return", L"switch", L"started", L"closing", L"notice-menu"})
             scenes.emplace_back(scene);
 #endif
 #ifdef VISUAL_FOV
@@ -481,6 +622,9 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_ZOOM_SETTINGS
 #ifdef VISUAL_PAGE_LAYERS
         scenes.emplace_back(L"fps-position");
+#ifdef VISUAL_BACKGROUND_MENU
+        scenes.emplace_back(L"background");
+#endif
 #endif
         for (auto scene : {L"zoom-deep", L"zoom-linear", L"hud-dpi", L"zoom-switches", L"suspend"}) scenes.emplace_back(scene);
 #endif
@@ -498,8 +642,8 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"fps-position" || scene == L"suspend" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
-                scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"close" || scene == L"switch";
+            const bool motion = hud || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+                scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"open-press" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)
             {

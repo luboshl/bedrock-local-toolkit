@@ -114,7 +114,7 @@ if ($Test) {
         & $cl.FullName @testArgs
         if ($LASTEXITCODE -ne 0) { throw "Native test build failed: $LASTEXITCODE" }
         $testInputs = @()
-        if ($testName -eq 'ClientMenuTests' -and (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) {
+        if ($testName -in 'ClientMenuTests', 'FovDiscoveryTests' -and (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) {
             $installedGame = Get-AppxPackage Microsoft.MinecraftUWP | Select-Object -First 1
             if ($installedGame) {
                 $gameFont = Join-Path $installedGame.InstallLocation 'data/fonts/Mojangles.ttf'

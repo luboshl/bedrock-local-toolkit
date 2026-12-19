@@ -96,6 +96,7 @@ namespace clientmenu
         HWND Window() const { return window_; }
         const auto& Artwork() const { return shown_; }
         bool VisibleMenu() const { return shown_ && !standalone_ && IsWindowVisible(window_); }
+        bool HasNotice() const { return notice_.pixels != nullptr; }
         float Opacity() const { return opacity_; }
         void Invalidate() { dirty_ = true; }
 

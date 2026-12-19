@@ -1488,6 +1488,8 @@ namespace
         g_menuNavigation = oldNavigation;
     }
 
+    screens::State GameplayHost() { return screens::State::Gameplay; }
+
     void TestSuspendedHomeFeedback(HWND game)
     {
         using namespace menupresent;
@@ -1518,7 +1520,7 @@ namespace
                         "submit Home feedback");
                 };
                 submit(neutralPending ? feedback : HomeMotion{}, .42f);
-                UpdateMenuOverlay(game, valid, valid);
+                UpdateMenuOverlay(game, valid, GameplayHost);
                 const auto committed = g_menuOverlay.Artwork();
                 submit(neutralPending ? HomeMotion{} : feedback, .81f);
                 SuspendMenu();
@@ -1540,6 +1542,169 @@ namespace
             }
         }
         g_homeMotion = previous;
+    }
+
+    std::shared_ptr<MenuPixels> PrepareOverlayFrame(bool paint = false)
+    {
+        using namespace menupresent;
+        CommitMenuPage({MenuView(), g_menuScroll, 0});
+        auto image = std::make_shared<MenuPixels>(*PrepareFixtureBitmap());
+        image->width = 640;
+        image->height = 360;
+        image->blur = float(g_menuBlur);
+        image->bgra.resize(640 * 360 * 4);
+        if (paint)
+            Check(MenuOverlay::Paint(image->bgra.data(), 640, 360, g_menuPainter, MenuView(), g_menuScroll, false),
+                "paint the foreground fixture at its current scroll position");
+        g_menuDirty = false;
+        std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>(image));
+        return image;
+    }
+
+    void TestPendingMenuState(HWND game)
+    {
+        using namespace menupresent;
+        const auto focused = [] { return true; };
+        const auto oldConfig = g_zoomConfig;
+        const int oldBlur = std::exchange(g_menuBlur, 3);
+        enum Change { Drag, Released, Edit, Scroll, Toggle };
+        for (const auto change : {Drag, Released, Edit, Scroll, Toggle})
+        {
+            ClearMenuFrame();
+            g_menuSize = {640, 360};
+            g_menuOpen.store(true);
+            g_menuNavigation = {change <= Released ? Page::General : Page::Zoom, 2};
+            g_menuEditing = change == Edit;
+            g_menuEditValue = L"2";
+            SetMenuScroll(0);
+            g_menuHasSelection = g_menuKeyboardSelection = true;
+            if (change <= Released) g_menuDrag = SliderDrag{BlurStrength, 0, 100, .375f, .415f};
+            const auto first = PrepareOverlayFrame(g_menuPainter.Ready());
+            Check(presentedMenu.Submit({first, .42f, ++menuSerial}, S_OK, S_OK, true),
+                "submit the visible menu state");
+            UpdateMenuOverlay(game, focused, GameplayHost);
+            if (change == Released) FinishSliderDrag();
+            if (change == Edit) ApplyMenuKey('5', true);
+            if (change == Scroll)
+            {
+                for (int step = 0; step < 12; ++step) ApplyMenuKey(VK_DOWN, true);
+                Check(g_menuScroll > 0, "keyboard navigation moves the viewport");
+            }
+            if (change == Toggle)
+            {
+                g_zoomConfig.zoomInEnabled = !oldConfig.zoomInEnabled;
+                g_menuDirty = true;
+            }
+            if (change != Drag)
+            {
+                Check(g_menuDirty, "processed input needs new artwork");
+                const auto pending = PrepareOverlayFrame();
+                Check(presentedMenu.Submit({pending, .87f, ++menuSerial}, S_OK, S_OK, true),
+                    "queue a corrected foreground bitmap without showing it");
+            }
+            const auto target = g_menuScroll;
+            SuspendMenu();
+            Check(!g_menuDrag && !presentedMenu.Take().bitmap && !presentedMenu.Read().geometry &&
+                g_menuOverlay.Opacity() == .42f && g_menuScroll == target && g_menuVisibility.from == .42f,
+                "suspension keeps the confirmed pose and accepted keyboard scroll");
+            if (change <= Released)
+                Check(MenuView().progress[BlurStrength] == .375f, "a fractional thumb settles on its saved step");
+            if (change == Edit)
+                Check(MenuView().values[MenuFirstFov] == L"25_", "the unfinished editor includes the latest digit");
+            int snapshots = 0;
+            Painter unavailable;
+            Check(!g_menuOverlay.Refresh(game, unavailable, [&] { ++snapshots; return MenuView(); },
+                target, true, focused, g_menuBlur, {}, g_menuSize) && snapshots == 1 &&
+                g_menuOverlay.Artwork() == first, "same-size suspension repaints and preserves the old image on failure");
+            if (g_menuPainter.Ready())
+            {
+                const auto expected = MenuView();
+                std::vector<BYTE> pixelsAtRest(first->bgra.size());
+                Check(MenuOverlay::Paint(pixelsAtRest.data(), 640, 360, g_menuPainter, expected, target, false) &&
+                    pixelsAtRest != first->bgra, "the processed state is visibly different");
+                UpdateMenuOverlay(game, [] { return false; }, GameplayHost);
+                Check(g_menuOverlay.Artwork()->bgra == pixelsAtRest && g_menuOverlay.Opacity() == .42f &&
+                    !presentedMenu.Read().geometry && !drawing && presentedMenu.HasPassive(),
+                    "a retry without another game presentation shows the accepted state and grants no input");
+            }
+            CloseMenu();
+        }
+        g_menuBlur = oldBlur;
+        g_zoomConfig = oldConfig;
+        g_menuHasSelection = g_menuKeyboardSelection = false;
+        g_menuEditValue.clear();
+        SetMenuScroll(0);
+        g_menuNavigation.Show(Page::Home);
+    }
+
+    void TestNativeScreenNotice(HWND game)
+    {
+        using namespace menupresent;
+        using screens::State;
+        const auto previousWindow = menupresent::window.exchange(game);
+        const auto previousObserving = observing.exchange(true);
+        const auto previousFrame = lastFrame.load();
+        const auto focused = [] { return true; };
+        auto startup = std::make_shared<NoticePixels>();
+        startup->animation.kind = Notice::Started;
+        startup->firstPresented.store(10);
+        const auto previousNotice = std::atomic_exchange(&noticePixels, std::shared_ptr<const NoticePixels>(startup));
+        enum Path { Initial, BeforeCommit, AfterCommit, Idle, Refresh };
+        for (const auto path : {Initial, BeforeCommit, AfterCommit, Idle, Refresh})
+        {
+            ClearMenuFrame();
+            g_menuSize = {640, 360};
+            g_menuOpen.store(true);
+            g_menuNavigation.Show(Page::Home);
+            const auto first = PrepareOverlayFrame();
+            Check(presentedMenu.Submit({first, .4f, ++menuSerial}, S_OK, S_OK, true), "present initial Home");
+            UpdateMenuOverlay(game, focused, GameplayHost);
+            const auto popup = g_menuOverlay.Window();
+            if (path == Refresh)
+            {
+                SuspendMenu();
+                Check(!MenuHostAvailable(true, State::Gameplay, true, 100), "queue a resume request");
+                resumeFrame.Complete(resumeFrame.Pending(), true, S_OK, true);
+            }
+            else if (path == BeforeCommit || path == AfterCommit)
+                Check(presentedMenu.Submit({first, .6f, ++menuSerial}, S_OK, S_OK, true),
+                    "queue a foreground pose before the native transition");
+            const NoticeSample sample{startup, .8f, {640, 360}, true};
+            presentedMenu.ConfirmNotice(++menuSerial, sample, true);
+            lastFrame.store(GetTickCount64());
+            int probes = 0;
+            const int transition = path == Initial ? 1 : path == BeforeCommit ? 3 : path == Refresh ? 5 : 4;
+            UpdateMenuOverlay(game, focused, [&]
+            {
+                return ++probes < transition ? State::Gameplay : State::MinecraftScreen;
+            });
+            Check(probes == transition && g_menuSuspended && !drawing && !presentedMenu.Read().geometry &&
+                !presentedMenu.Take().bitmap && !presentedMenu.HasPassive() && !resumeFrame.Ready() &&
+                g_menuOverlay.Artwork() == first && g_menuOverlay.Opacity() == (path == AfterCommit ? .6f : .4f),
+                "native interruption parks the confirmed pose and retires all pending input and resume requests");
+            Check(!MenuHostAvailable(true, State::MinecraftScreen, true, 110),
+                "the second worker check still blocks native-screen input");
+            UpdateStandaloneNotice(game, false, focused);
+            Check(g_menuOverlay.Window() == popup && IsWindowVisible(popup) && !g_menuOverlay.VisibleMenu() &&
+                g_menuOverlay.HasNotice() && presentedMenu.ForegroundNotice(startup) == sample,
+                "the same foreground banner survives the complete worker tick without another game frame");
+            if (path == Initial) lastFrame.store(GetTickCount64() - 301);
+            if (path == BeforeCommit) presentedMenu.ConfirmNotice(++menuSerial, sample, false);
+            if (path == AfterCommit) observing.store(false);
+            if (path == Idle) std::atomic_store(&noticePixels, std::shared_ptr<const NoticePixels>{});
+            UpdateStandaloneNotice(game, false, [&] { return path != Refresh; });
+            Check(!IsWindowVisible(popup) && !g_menuOverlay.VisibleMenu() && !presentedMenu.Read().geometry &&
+                !presentedMenu.ForegroundNotice(std::atomic_load(&noticePixels)).pixels,
+                "expiry, occlusion, renderer loss, withdrawal and lost focus retire the standalone image");
+            observing.store(true);
+            std::atomic_store(&noticePixels, std::shared_ptr<const NoticePixels>(startup));
+            presentedMenu.ConfirmNotice(++menuSerial, {}, false);
+            CloseMenu();
+        }
+        std::atomic_store(&noticePixels, previousNotice);
+        menupresent::window.store(previousWindow);
+        observing.store(previousObserving);
+        lastFrame.store(previousFrame);
     }
 
     void TestIdleMenuOverlay()
@@ -1566,9 +1731,11 @@ namespace
                 bitmap->height = 360;
                 bitmap->blur = float(g_menuBlur);
                 bitmap->bgra.resize(640 * 360 * 4, BYTE{127});
+                g_menuDirty = false;
+                std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>(bitmap));
                 MenuFrame frame{bitmap, .35f, ++menuSerial};
                 Check(presentedMenu.Submit(frame, S_OK, S_OK, true), "submit the initial Home presentation");
-                UpdateMenuOverlay(game, valid, valid);
+                UpdateMenuOverlay(game, valid, GameplayHost);
                 const auto old = presentedMenu.Read();
                 const auto last = lastDraw.load();
                 const auto popup = g_menuOverlay.Window();
@@ -1577,7 +1744,7 @@ namespace
                 {
                     Check(SetWindowPos(game, nullptr, pt.x, pt.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE),
                         "move the foreground client without another submission");
-                    UpdateMenuOverlay(game, valid, valid);
+                    UpdateMenuOverlay(game, valid, GameplayHost);
                     RECT target{}, actual{};
                     Check(GetWindowRect(game, &target) && GetWindowRect(popup, &actual) && EqualRect(&target, &actual) &&
                         g_menuOverlay.Artwork() == bitmap && g_menuOverlay.Opacity() == .35f &&
@@ -1592,7 +1759,7 @@ namespace
                 if (pending) Check(presentedMenu.Submit(frame, S_OK, S_OK, true), "queue a newer image");
                 int checks = 0;
                 const auto focused = [&] { return ++checks != loseAt; };
-                UpdateMenuOverlay(game, focused, valid);
+                UpdateMenuOverlay(game, focused, GameplayHost);
                 Check(checks == loseAt && g_menuSuspended && !drawing && !g_menuMouseCount &&
                     g_menuKeysPending.empty() && !presentedMenu.Read().geometry && !presentedMenu.Take().bitmap &&
                     g_menuOverlay.Opacity() == .35f && IsWindowVisible(popup),
@@ -1607,8 +1774,11 @@ namespace
                 const auto previous = std::atomic_exchange(&noticePixels, std::shared_ptr<const NoticePixels>(startup));
                 presentedMenu.ConfirmNotice(++menuSerial, {startup, .85f, {640, 360}, true}, true);
                 checks = 0;
-                if (pending) UpdateMenuOverlay(game, valid, focused);
-                else UpdateMenuOverlay(game, focused, valid);
+                if (pending) UpdateMenuOverlay(game, valid, [&]
+                {
+                    return focused() ? screens::State::Gameplay : screens::State::Uncertain;
+                });
+                else UpdateMenuOverlay(game, focused, GameplayHost);
                 Check(checks >= loseAt && !MenuHostAvailable(true, screens::State::Gameplay, true, 110) &&
                     !presentedMenu.ForegroundNotice(startup).pixels && !presentedMenu.Read().geometry,
                     "losing focus or host eligibility during a notice refresh invalidates a completed resume request");
@@ -1622,23 +1792,26 @@ namespace
                 std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>(bitmap));
                 frame = {bitmap, .35f, ++menuSerial};
                 Check(presentedMenu.Submit(frame, S_OK, S_OK, true), "submit the resumed frame");
-                UpdateMenuOverlay(game, valid, valid);
+                UpdateMenuOverlay(game, valid, GameplayHost);
                 DismissMenu(true);
                 frame.serial = ++menuSerial;
                 frame.opacity = .15f;
                 Check(!g_menuOpen && drawing && presentedMenu.Submit(frame, S_OK, S_OK, true),
                     "ordinary close can still submit a frozen frame");
-                UpdateMenuOverlay(game, valid, valid);
-                UpdateMenuOverlay(game, valid, valid);
+                UpdateMenuOverlay(game, valid, GameplayHost);
+                UpdateMenuOverlay(game, valid, GameplayHost);
                 Check(!presentedMenu.Read().geometry && drawing && g_menuOverlay.Opacity() == .15f,
                     "a closing menu updates opacity and stays noninteractive across idle ticks");
-                if (pending) UpdateMenuOverlay(game, [] { return false; }, valid);
+                if (pending) UpdateMenuOverlay(game, [] { return false; }, GameplayHost);
                 else AdvanceMenuClose(ZoomTimeMs() + 200);
                 Check(!drawing && !g_menuOverlay.Window() && !g_menuSuspended,
                     "completion and interrupted close both release the surface");
             }
         }
         TestSuspendedHomeFeedback(game);
+        TestPendingMenuState(game);
+        if (g_menuPainter.Ready()) std::puts("Suspended drag, edit, keyboard scroll and toggle bitmap checks passed.");
+        TestNativeScreenNotice(game);
         DestroyWindow(game);
         g_menuSize = previousSize;
         lastDraw.store(oldLastDraw);
@@ -1694,7 +1867,10 @@ namespace
                 if (loss != 2) return g_menuOverlay.Artwork() != second.bitmap;
                 return checks < 2;
             };
-            PresentMenuSurface(game, second, {}, eligible, [&] { return loss != 4; });
+            PresentMenuSurface(game, second, {}, eligible, [&]
+            {
+                InterruptMenuOverlay(game, [&] { return loss != 4; });
+            });
             Check(checks == (committed ? 3 : 2) && g_menuOverlay.Artwork() == expected.bitmap &&
                 g_menuOverlay.Opacity() == expected.opacity && g_menuSuspended && !drawing &&
                 !presentedMenu.Read().geometry && !presentedMenu.FirstShown() &&
@@ -4505,7 +4681,7 @@ namespace
 
 #include "ScreenInputTests.h"
 
-int main()
+int wmain(int argc, wchar_t** argv)
 {
     try
     {
@@ -4533,7 +4709,10 @@ int main()
         TestPresentedMenuInput();
         TestMenuFocusRecovery();
         TestOpeningHomeMotion();
+        if (argc >= 3)
+            Check(g_menuPainter.Start(argv[1], argv[2], argc >= 4 ? argv[3] : L""), "load suspended menu assets");
         TestIdleMenuOverlay();
+        g_menuPainter.Stop();
         TestMenuCommitFocusLoss();
         TestSuspendedMenuScroll();
         TestPresentedMenuOpening();

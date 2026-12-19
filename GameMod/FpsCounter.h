@@ -243,7 +243,7 @@ namespace fpscounter
     }
 
     template<typename Present>
-    inline bool PaintHud(HDC dc, HFONT font, const RECT& client, const Labels& labels, Present present,
+    inline bool PaintHud(HDC dc, HFONT font, HFONT fpsFont, const RECT& client, const Labels& labels, Present present,
         UINT dpi = USER_DEFAULT_SCREEN_DPI, Position position = {})
     {
         if (labels.empty()) return false;
@@ -286,14 +286,27 @@ namespace fpscounter
                 const LONG fpsOffset = both ? rows : 0;
                 if (!PatBlt(dc, 0, 0, width, height, BLACKNESS) ||
                     (!labels.fov.empty() && !TextOutW(dc, padding, vertical, labels.fov.data(), int(labels.fov.size()))) ||
-                    (!labels.fps.empty() && !TextOutW(dc, padding, fpsOffset + vertical, labels.fps.data(), int(labels.fps.size()))) ||
                     !GdiFlush()) return false;
                 RECT fovInk{}, fpsInk{};
                 if (!labels.fov.empty()) fovInk = InkBounds(pixels, width, rows);
+                LONG fpsX = margin, fpsY = vertical;
                 if (!labels.fps.empty())
                 {
+                    // v1.5.12 measured a native pixel font with DrawText,
+                    // added 8/6 units and centered the ink in that extent.
+                    // Keep the FOV raster and independent anchor unchanged.
+                    const auto previous = SelectObject(dc, fpsFont);
+                    RECT extent{};
+                    constexpr UINT flags = DT_NOPREFIX | DT_LEFT;
+                    const bool measured = DrawTextW(dc, labels.fps.c_str(), -1, &extent, flags | DT_CALCRECT) != 0;
+                    OffsetRect(&extent, margin, fpsOffset + vertical);
+                    const bool painted = measured && DrawTextW(dc, labels.fps.c_str(), -1, &extent, flags) != 0;
+                    SelectObject(dc, previous);
+                    if (!painted || !GdiFlush()) return false;
                     fpsInk = InkBounds(pixels + fpsOffset * width, width, rows);
                     OffsetRect(&fpsInk, 0, fpsOffset);
+                    fpsX += (extent.right - extent.left - (fpsInk.right - fpsInk.left)) / 2;
+                    fpsY += (extent.bottom - extent.top - (fpsInk.bottom - fpsInk.top)) / 2;
                 }
                 if ((!labels.fov.empty() && IsRectEmpty(&fovInk)) ||
                     (!labels.fps.empty() && IsRectEmpty(&fpsInk))) return false;
@@ -305,11 +318,23 @@ namespace fpscounter
                     return panel.left >= client.left + margin && panel.right <= client.right - margin &&
                         panel.top >= client.top + margin && panel.bottom <= client.bottom - margin;
                 };
-                const LONG limit = (std::max)(fpsInk.bottom - fpsInk.top, fovInk.bottom - fovInk.top);
+                const LONG limit = (std::max)(fps.cy, fov.cy);
                 for (int samples = kSamples; samples <= limit; ++samples)
                 {
+                    // Only a constrained viewport needs a shared reduction.
+                    // Redraw FPS once at the FOV sampling rate in that case.
+                    if (samples == kSamples + 1 && !labels.fps.empty())
+                    {
+                        if (!PatBlt(dc, 0, fpsOffset, width, rows, BLACKNESS) ||
+                            !TextOutW(dc, margin, fpsOffset + vertical, labels.fps.data(), int(labels.fps.size())) ||
+                            !GdiFlush()) return false;
+                        fpsInk = InkBounds(pixels + fpsOffset * width, width, rows);
+                        if (IsRectEmpty(&fpsInk)) return false;
+                        OffsetRect(&fpsInk, 0, fpsOffset);
+                    }
+                    const int fpsSamples = samples == kSamples ? 1 : samples;
                     auto right = PanelSize(fovInk, samples, padding, vertical);
-                    auto left = PanelSize(fpsInk, samples, padding, vertical);
+                    auto left = PanelSize(fpsInk, fpsSamples, fpsX, fpsY);
                     const auto fovPanel = PanelRect(client, right.cx, right.cy, dpi, {100, 0});
                     const auto fpsPanel = PanelRect(client, left.cx, left.cy, dpi, position, both ? &fovPanel : nullptr);
                     if ((!labels.fov.empty() && !fits(fovPanel)) || (!labels.fps.empty() && !fits(fpsPanel)) ||
@@ -317,7 +342,7 @@ namespace fpscounter
                         continue;
                     return (labels.fov.empty() || (CenterText(pixels, width, rows, right, padding, samples, vertical, fovInk) &&
                         present(fovPanel, right, pixels, width, true))) &&
-                        (labels.fps.empty() || (CenterText(pixels, width, rows, left, padding, samples, vertical, fpsInk) &&
+                        (labels.fps.empty() || (CenterText(pixels, width, rows, left, fpsX, fpsSamples, fpsY, fpsInk) &&
                         present(fpsPanel, left, pixels, width, false)));
                 }
                 return false;
@@ -478,7 +503,7 @@ namespace fpscounter
             fovWindow_.store(fovWindow);
             HDC dc = CreateCompatibleDC(nullptr);
             if (dc == nullptr) ReportStatus("fps-overlay-device-context-failed", true);
-            HFONT font = nullptr;
+            HFONT font = nullptr, fpsFont = nullptr;
             ULONGLONG lastConfigRead = 0;
             ULONGLONG lastFrameSample = 0;
             uint64_t previousFrameCount = 0;
@@ -517,17 +542,19 @@ namespace fpscounter
                     {
                         dpi = windowDpi;
                         if (font != nullptr) DeleteObject(font);
-                        font = nullptr;
+                        if (fpsFont) DeleteObject(fpsFont);
+                        font = fpsFont = nullptr;
                         fontSize = nextFontSize;
                         fontConfigurationRead = true;
                         lastClient = {};
                     }
-                    if (font == nullptr)
+                    if (!font || !fpsFont)
                     {
                         if (fontPath_.empty()) toolkitfont::LoadGameFont(fontPath_);
-                        font = createFont_(dc, RasterHeight(fontSize, dpi));
+                        if (!font) font = createFont_(dc, RasterHeight(fontSize, dpi));
+                        if (!fpsFont) fpsFont = createFont_(dc, Dip(fontSize, dpi));
                     }
-                    const bool fontAvailable = font != nullptr;
+                    const bool fontAvailable = font && fpsFont;
                     if (settings.enabled && (!fontStatusKnown || fontAvailable != fontWasAvailable))
                     {
                         ReportStatus(fontAvailable ? "fps-font-ready" : "fps-font-unavailable", !fontAvailable);
@@ -565,7 +592,7 @@ namespace fpscounter
                 RECT client{};
                 POINT origin{};
                 const auto label = HudLabel(showFps, value, fov_.load());
-                const bool visible = alpha && !label.empty() && font != nullptr &&
+                const bool visible = alpha && !label.empty() && font && (!showFps || fpsFont) &&
                     IsWindowVisible(game) && !IsIconic(game) &&
                     IsGameForegroundWindow(foreground, game) &&
                     GetClientRect(game, &client) &&
@@ -585,7 +612,7 @@ namespace fpscounter
                         position != lastPosition || (!label.fps.empty() && displaced(window, fpsPanel)) ||
                         (!label.fov.empty() && displaced(fovWindow, fovPanel)))
                     {
-                        const bool drawn = PaintHud(dc, font, client, label,
+                        const bool drawn = PaintHud(dc, font, fpsFont, client, label,
                             [&](RECT bounds, SIZE size, const uint32_t*, LONG, bool fov)
                             {
                                 (fov ? fovPanel : fpsPanel) = bounds;
@@ -634,6 +661,7 @@ namespace fpscounter
             fovWindow_.store(nullptr);
             window_.store(nullptr);
             if (font != nullptr) DeleteObject(font);
+            if (fpsFont) DeleteObject(fpsFont);
             if (dc != nullptr) DeleteDC(dc);
             if (!fontPath_.empty()) RemoveFontResourceExW(fontPath_.c_str(), FR_PRIVATE, nullptr);
             fontPath_.clear();

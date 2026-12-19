@@ -36,7 +36,11 @@ namespace zoom::motion
 
     inline Sample KeyCurve(double t, double strength = 5)
     {
-        return EaseCurve(t, 2.5 + .5 * strength);
+        if (strength != 5) return EaseCurve(t, 2.5 + .5 * strength);
+        // Original v1.5.14 key motion, with no general power evaluation.
+        const double remaining = 1 - t;
+        const double fourth = remaining * remaining * remaining * remaining;
+        return {1 - fourth * remaining * (1 + 5 * t), 30 * t * fourth};
     }
 
     inline double WheelExponent(double strength)
@@ -46,11 +50,20 @@ namespace zoom::motion
         return 3 + (strength - 5) * (strength < 5 ? .125 : .25);
     }
 
+    inline Sample WheelCurve(double t, double strength, double slope)
+    {
+        if (strength != 5) return EaseCurve(t, WheelExponent(strength), slope);
+        const double remaining = 1 - t;
+        return {
+            1 - remaining * remaining * remaining * (1 + (3 - slope) * t),
+            remaining * remaining * (slope + (12 - 4 * slope) * t)
+        };
+    }
+
     inline double ReleaseDuration(float original, float current, float preset, float minimum,
         double inMs, double outMs, bool afterWheel = false)
     {
         if (original == current) return 0;
-        if (inMs == outMs) return inMs;
         // A wheel retarget must never replace the perspective preset as the
         // reference for the release. Interpolate in degrees, not projection.
         // With a wider preset the same FOV can occur on entry or after a

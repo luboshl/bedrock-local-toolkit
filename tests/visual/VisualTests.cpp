@@ -167,7 +167,12 @@ namespace
         (void)dpi;
 #endif
         const auto font = dc ? toolkitfont::Create(dc, height) : nullptr;
+#ifdef VISUAL_NATIVE_FPS
+        const auto fpsFont = dc ? toolkitfont::Create(dc, fpscounter::Dip(fontSize, dpi)) : nullptr;
+        const bool drawn = font && fpsFont && fpscounter::PaintHud(dc, font, fpsFont, {0, 0, size.width, size.height},
+#else
         const bool drawn = font && fpscounter::PaintHud(dc, font, {0, 0, size.width, size.height},
+#endif
             fpscounter::HudLabel(showFps, fontSize == 48 ? 1000 : 60, fov), [&](RECT panel, SIZE bounds, const uint32_t* pixels, LONG pitch, auto...)
             {
                 for (int y = 0; y < bounds.cy; ++y)
@@ -188,6 +193,9 @@ namespace
 #endif
 #endif
             );
+#ifdef VISUAL_NATIVE_FPS
+        if (fpsFont) DeleteObject(fpsFont);
+#endif
         if (font) DeleteObject(font);
         if (dc) DeleteDC(dc);
         Require(drawn, "Cannot render the FPS/FOV panel");
@@ -271,7 +279,7 @@ namespace
     {
         const auto [width, height] = size;
         auto home = SampleView(Page::Home, blur);
-        const bool hud = scene == L"hud-open" || scene == L"hud-close" || scene == L"fov-only" || scene == L"hud-large" || scene == L"hud-dpi";
+        const bool hud = scene == L"hud-open" || scene == L"hud-close" || scene == L"fov-only" || scene == L"fps-only" || scene == L"hud-large" || scene == L"hud-dpi";
         const Layout start(width, height, home.navigation);
         auto hit = [](const Layout& layout, Control control) {
             const auto* item = layout.Find(control);
@@ -402,8 +410,8 @@ namespace
 #ifdef VISUAL_BACKGROUND_MENU
         if (scene == L"background" && t >= .25f && t <= .75f)
         {
-            // The game receives blur only. Then an opaque or translucent
-            // application covers part of it and the menu is added once.
+            // An opaque or translucent application covers both the blurred
+            // game and its owned sharp menu surface.
             Require(MenuOverlay::Paint(menu->bgra.data(), width, height, painter, view, scroll, true),
                 "Cannot paint the background menu");
 #ifdef VISUAL_RETAINED_MENU
@@ -419,6 +427,11 @@ namespace
                 for (int x = 0; x < width; ++x)
                 {
                     const auto i = size_t(y * width + x) * 4;
+#ifdef VISUAL_RETAINED_MENU
+                    const auto remaining = 255 - menu->bgra[i + 3];
+                    for (int c = 0; c < 3; ++c)
+                        sceneOnly[i + c] = BYTE(menu->bgra[i + c] + (remaining * sceneOnly[i + c] + 127) / 255);
+#endif
                     if (t > .375f && t < .625f && x >= width / 2)
                     {
                         const BYTE shade = y < height / 10 ? 52 : 103;
@@ -427,12 +440,6 @@ namespace
                         for (int c = 0; c < 3; ++c)
                             sceneOnly[i + c] = BYTE((alpha * app[c] + (255 - alpha) * sceneOnly[i + c] + 127) / 255);
                     }
-#ifndef VISUAL_RETAINED_MENU
-                    else continue;
-#endif
-                    const auto remaining = 255 - menu->bgra[i + 3];
-                    for (int c = 0; c < 3; ++c)
-                        sceneOnly[i + c] = BYTE(menu->bgra[i + c] + (remaining * sceneOnly[i + c] + 127) / 255);
                 }
             return sceneOnly;
         }
@@ -514,7 +521,7 @@ namespace
         {
             const bool opening = scene == L"open" || scene == L"open-press" || scene == L"hud-open";
             Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? 150. : 140.};
-            menuOpacity.store(scene == L"fov-only" || scene == L"hud-large" || scene == L"hud-dpi" ? 0.f : visibility.At(visibility.duration * t, true));
+            menuOpacity.store(scene == L"fov-only" || scene == L"fps-only" || scene == L"hud-large" || scene == L"hud-dpi" ? 0.f : visibility.At(visibility.duration * t, true));
         }
         if (scene == L"switch")
         {
@@ -565,6 +572,7 @@ namespace
 #endif
         if (scene == L"hud-dpi") CompositeHud(image, size, true, 70, 31, 144);
         else if (scene == L"hud-large") CompositeHud(image, size, true, 107.4f, fpscounter::kMaximumFontSize, 144);
+        else if (scene == L"fps-only") CompositeHud(image, size, true, 0, fpscounter::kDefaultFontSize);
         else if (hud) CompositeHud(image, size, scene != L"fov-only", 25.5f, fpscounter::kDefaultFontSize);
 #endif
         return image;
@@ -618,7 +626,7 @@ int wmain(int argc, wchar_t** argv)
             scenes.emplace_back(scene);
 #endif
 #ifdef VISUAL_FOV
-        for (auto scene : {L"hud-open", L"hud-close", L"fov-only", L"hud-large", L"zoom-in", L"zoom-out", L"zoom-partial"}) scenes.emplace_back(scene);
+        for (auto scene : {L"hud-open", L"hud-close", L"fov-only", L"fps-only", L"hud-large", L"zoom-in", L"zoom-out", L"zoom-partial"}) scenes.emplace_back(scene);
 #ifdef VISUAL_ZOOM_SETTINGS
 #ifdef VISUAL_PAGE_LAYERS
         scenes.emplace_back(L"fps-position");
@@ -662,7 +670,7 @@ int wmain(int argc, wchar_t** argv)
                 // every channel back to the background before the final sample.
 #ifdef VISUAL_NOTICES
                 const float opacity = menuOpacity.load();
-                if (!hud && scene != L"fov-only" && scene != L"hud-large" && scene != L"hud-dpi" && opacity == 0) Require(changed == 0, "Closed menu changed the background");
+                if (!hud && scene != L"fov-only" && scene != L"fps-only" && scene != L"hud-large" && scene != L"hud-dpi" && opacity == 0) Require(changed == 0, "Closed menu changed the background");
                 if (opacity >= .02f)
 #endif
                     Require(changed > 0, "Unexpected blank frame");

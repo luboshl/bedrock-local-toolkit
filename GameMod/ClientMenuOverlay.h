@@ -30,12 +30,12 @@ namespace clientmenu
         bool dirty_ = false;
         bool standalone_ = false;
 
-        bool Initialize()
+        bool Initialize(HWND game)
         {
             // Use a system window procedure. No DLL callback may outlive detach.
             window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, L"STATIC", nullptr, WS_POPUP,
-                0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+                WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, L"STATIC", nullptr, WS_POPUP,
+                0, 0, 0, 0, game, nullptr, nullptr, nullptr);
             if (!window_ || !SetLayeredWindowAttributes(window_, 0, 255, LWA_ALPHA)) return false;
             Ptr<ID3D11Device> graphics;
             for (auto driver : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
@@ -154,7 +154,8 @@ namespace clientmenu
             POINT origin{};
             SIZE size{};
             if (!dpi.previous || (!image && !notice.pixels) || !Bounds(game, origin, size) || !eligible()) return S_FALSE;
-            if (!window_ && !Initialize())
+            if (window_ && GetWindow(window_, GW_OWNER) != game) Hide();
+            if (!window_ && !Initialize(game))
             {
                 Hide();
                 return E_NOINTERFACE;
@@ -195,12 +196,21 @@ namespace clientmenu
                 opacity_ = opacity;
                 offset_ = offset;
             }
+            // The owned popup belongs immediately above the game, including
+            // when a covered client moves or repaints. Never raise its owner.
+            const HWND above = GetWindow(game, GW_HWNDPREV);
             RECT old{};
             if (!GetWindowRect(window_, &old) || old.left != origin.x || old.top != origin.y ||
                 old.right - old.left != size.cx || old.bottom - old.top != size.cy ||
-                !IsWindowVisible(window_) || !(GetWindowLongPtrW(window_, GWL_EXSTYLE) & WS_EX_TOPMOST))
-                if (!SetWindowPos(window_, HWND_TOPMOST, origin.x, origin.y, size.cx, size.cy,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW)) return E_FAIL;
+                !IsWindowVisible(window_) || above != window_)
+            {
+                const bool aligned = above == window_;
+                const HWND after = above && !(GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST) ?
+                    above : HWND_TOP;
+                if (!SetWindowPos(window_, after, origin.x, origin.y, size.cx, size.cy,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | (aligned ? SWP_NOZORDER : 0)))
+                    return E_FAIL;
+            }
             notice.Committed(S_OK, game == GetForegroundWindow(), GetTickCount64());
             return S_OK;
         }

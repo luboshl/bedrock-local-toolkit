@@ -123,11 +123,11 @@ namespace clientmenu
             const float gap = h * (home ? .055f : .016f);
             const float inset = h * (home ? .048f : .04f);
             const float diameter = home ? homeDiameter : h * .185f;
-            const float shift = w * pageOffset * kPageTravel;
+            const float shift = w * PageTravel(pageOffset);
             opacity = 1.f - std::clamp(std::abs(pageOffset), 0.f, 1.f);
             const float left = panel.X + inset + shift;
             const float inner = w - inset * 2;
-            const float avatarX = home ? panel.X + (w - diameter) / 2 : panel.GetRight() - inset - diameter;
+            const float avatarX = home ? panel.X + (w - diameter) / 2 : panel.X + inset;
             items.push_back({Avatar, RectF(avatarX + shift, panel.Y + h * .04f, diameter, diameter), 0});
             fontSize = h * .045f;
             const float top = panel.Y + (home ? h * .338f + extra : h * .252f);
@@ -321,7 +321,7 @@ namespace clientmenu
             if (kind == Notice::Started)
             {
                 const RectF panel(158, 32, 548, 200);
-                if (!PaintPanel(target, panel, panel.Height / 2)) return false;
+                if (!PaintPanel(target, panel, panel.Height / 2, false, .395f)) return false;
                 Graphics graphics(&target);
                 graphics.SetSmoothingMode(SmoothingModeAntiAlias);
                 const RectF avatar(178, 52, 160, 160);
@@ -612,13 +612,7 @@ namespace clientmenu
             return std::sqrt(dx * dx + dy * dy) - radius;
         }
 
-        static float Fade(float distance, float width)
-        {
-            const float t = std::clamp(distance / width, 0.f, 1.f);
-            return 1.f - t * t * (3.f - 2.f * t);
-        }
-
-        static bool PaintPanel(Gdiplus::Bitmap& target, const Gdiplus::RectF& panel, float radius, bool closing = false)
+        static bool PaintPanel(Gdiplus::Bitmap& target, const Gdiplus::RectF& panel, float radius, bool closing = false, float peak = .43f)
         {
             using namespace Gdiplus;
             constexpr ARGB panelAlpha = 32; // Pure white at 12.5% opacity.
@@ -645,7 +639,7 @@ namespace clientmenu
                     if (distance <= -.5f)
                         return panelAlpha * 0x01010101; // Premultiplied white.
                     const float glow = closing ? .28f * Fade(distance, glowWidth) :
-                        .20f * Fade(distance, glowWidth * .4f) + .195f * Fade(distance, glowWidth);
+                        peak * GlowProfile(distance, glowWidth);
                     const float shadow = closing ? .68f * std::clamp(.5f - EdgeDistance(dx, shadowY, radius), 0.f, 1.f) : 0.f;
                     const float coverage = std::clamp(.5f - distance, 0.f, 1.f);
                     const auto white = static_cast<ARGB>(panelAlpha * coverage + .5f);

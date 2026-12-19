@@ -19,6 +19,7 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | --- | --- |
 | `Home`, `General`, `Zoom`, `Zoom-Bottom`, `Fps`, `Nametag` | Menu layout, text, controls and scrolling limits. Fps shows the settings page. |
 | `Hover`, `Press` | Zoom tile scale on the Home page |
+| `Open-Press` | Hover over Zoom during opening, then press at 48 ms and release while the panel is still scaling. Use ten frames for the full motion. |
 | `Scroll` | Zoom viewport clipping at evenly spaced positions. The fixture skips production scroll easing. |
 | `Drag` | First FOV slider rendering and track hit testing. The fixture supplies display values directly and skips value application and release handling. |
 | `Open`, `Close`, `Slide`, `Return`, `Switch` | Menu visibility, Home to Zoom and back, and the Nametag HUD switch. With `-Frames 10`, Slide and Return sample the mirrored 150 ms entrances every 1/60 s. |

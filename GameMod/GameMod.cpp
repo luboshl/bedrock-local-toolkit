@@ -4265,7 +4265,14 @@ namespace
     void SuspendMenu()
     {
         menupresent::resumeFrame.Cancel();
-        if (g_menuSuspended) return;
+        if (g_menuSuspended)
+        {
+            // A notice-only foreground frame can arrive before input resumes.
+            // A second interruption invalidates that sample as well.
+            if (std::atomic_load(&menupresent::noticePixels))
+                menupresent::presentedMenu.ConfirmNotice(++menupresent::menuSerial, {}, false);
+            return;
+        }
         g_menuResumeDeadline = 0;
         g_menuSuspended = true;
         menupresent::drawing.store(false);
@@ -4673,6 +4680,24 @@ namespace
         return view;
     }
 
+    template<typename HostValid>
+    void InterruptMenuOverlay(HWND game, HostValid hostValid)
+    {
+        if (!g_menuOpen.load())
+        {
+            ClearMenuFrame();
+            DropPendingMenuInput();
+            return;
+        }
+        // Retire input at the first observed loss, even if the foreground
+        // changes again before MenuHostAvailable runs in this worker tick.
+        SuspendMenu();
+        POINT origin{};
+        SIZE size{};
+        if (!hostValid() || !MenuOverlay::Bounds(game, origin, size)) HideMenuOverlay();
+        else g_menuOverlay.SyncVisible(game, {}, hostValid);
+    }
+
     template<typename Current, typename HostValid>
     void PresentMenuSurface(HWND game, const menupresent::MenuFrame& sample,
         const NoticeSample& notice, Current current, HostValid hostValid)
@@ -4682,17 +4707,9 @@ namespace
             sample.offset.value_or(0), current, notice);
         if (rendered == S_FALSE || !current())
         {
-            if (!g_menuOpen.load()) { ClearMenuFrame(); return; }
             // An uncommitted attempt leaves the prior sample authoritative.
-            if (rendered == S_OK && !presentedMenu.RetainCommit(sample)) return;
-            // Invalidate queued input now, even if focus bounces back before
-            // the next worker poll. Resume from the committed opacity, layers
-            // and scroll after a new foreground frame.
-            SuspendMenu();
-            POINT origin{};
-            SIZE size{};
-            if (!hostValid() || !MenuOverlay::Bounds(game, origin, size)) HideMenuOverlay();
-            else g_menuOverlay.UpdateNotice(game, {}, hostValid);
+            if (rendered == S_OK && g_menuOpen.load() && !presentedMenu.RetainCommit(sample)) return;
+            InterruptMenuOverlay(game, hostValid);
             return;
         }
         drawResult.store(rendered);
@@ -4701,49 +4718,74 @@ namespace
         else CloseMenu();
     }
 
-    void UpdateMenuOverlay(HWND game)
+    template<typename Focused, typename HostValid>
+    void UpdateMenuOverlay(HWND game, Focused focused, HostValid hostValid)
     {
         using namespace menupresent;
         if (!g_menuOpen.load() && !drawing.load()) return;
-        const auto hostValid = [&]
+        POINT origin{};
+        SIZE size{};
+        if (!hostValid() || !MenuOverlay::Bounds(game, origin, size))
+        {
+            InterruptMenuOverlay(game, [] { return false; });
+            return;
+        }
+        const bool active = focused();
+        if (!active)
+        {
+            if (!g_menuOpen.load())
+            {
+                InterruptMenuOverlay(game, hostValid);
+                return;
+            }
+            SuspendMenu();
+        }
+        const auto notice = active ? presentedMenu.ForegroundNotice(std::atomic_load(&noticePixels)) : NoticeSample{};
+        if (g_menuSuspended)
+        {
+            // Do not manufacture a visible opening if no foreground image
+            // was ever confirmed. Keep the old image on a transient failure.
+            bool interrupted = false;
+            const auto eligible = [&]
+            {
+                // A failed check inside Refresh must not be forgotten if
+                // focus returns before the worker consumes the resume request.
+                if (!hostValid() || (active && !focused())) interrupted = true;
+                return !interrupted;
+            };
+            if (g_menuOverlay.Artwork() &&
+                g_menuOverlay.Refresh(game, g_menuPainter, [] { return MenuView(); }, g_menuScroll,
+                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur, notice))
+                presentedMenu.SetPassive(g_menuOverlay.Artwork(), g_menuOverlay.Opacity());
+            if (interrupted || (active && !eligible())) InterruptMenuOverlay(game, hostValid);
+            return;
+        }
+        const auto eligible = [&] { return focused() && hostValid(); };
+        const auto sample = presentedMenu.Take();
+        if (!sample.bitmap)
+        {
+            const auto result = g_menuOverlay.SyncVisible(game, notice, eligible);
+            if (result == S_FALSE || !eligible()) InterruptMenuOverlay(game, hostValid);
+            return;
+        }
+        const auto current = [&]
+        {
+            return eligible() && MenuOverlay::Bounds(game, origin, size) &&
+                sample.bitmap->geometry->width == size.cx && sample.bitmap->geometry->height == size.cy;
+        };
+        PresentMenuSurface(game, sample, notice, current, hostValid);
+    }
+
+    void UpdateMenuOverlay(HWND game)
+    {
+        using namespace menupresent;
+        UpdateMenuOverlay(game, [game] { return MenuFocused(game); }, [game]
         {
             DWORD process = 0;
             return game && game == menupresent::window.load() && GetWindowThreadProcessId(game, &process) &&
                 process == GetCurrentProcessId() && observing.load() && g_menuInputReady.load() &&
                 g_menuPainter.Ready() && IsWindowVisible(game) && !IsIconic(game) && screens::AllowsShortcuts();
-        };
-        POINT origin{};
-        SIZE size{};
-        if (!hostValid() || !MenuOverlay::Bounds(game, origin, size))
-        {
-            HideMenuOverlay();
-            return;
-        }
-        const bool focused = MenuFocused(game);
-        const auto notice = focused ? presentedMenu.ForegroundNotice(std::atomic_load(&noticePixels)) : NoticeSample{};
-        const auto eligible = [&] { return hostValid() && (!notice.pixels || MenuFocused(game)); };
-        if (g_menuSuspended)
-        {
-            // Do not manufacture a visible opening if no foreground image
-            // was ever confirmed. Keep the old image on a transient failure.
-            if (g_menuOverlay.Artwork() &&
-                g_menuOverlay.Refresh(game, g_menuPainter, [] { return MenuView(); }, g_menuScroll,
-                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur, notice))
-                presentedMenu.SetPassive(g_menuOverlay.Artwork(), g_menuOverlay.Opacity());
-            return;
-        }
-        const auto sample = presentedMenu.Take();
-        if (!sample.bitmap || !focused)
-        {
-            g_menuOverlay.UpdateNotice(game, notice, eligible);
-            return;
-        }
-        const auto current = [&]
-        {
-            return MenuFocused(game) && eligible() && MenuOverlay::Bounds(game, origin, size) &&
-                sample.bitmap->geometry->width == size.cx && sample.bitmap->geometry->height == size.cy;
-        };
-        PresentMenuSurface(game, sample, notice, current, hostValid);
+        });
     }
 
     void UseMenuMouseEvent(const MenuMouseEvent& event)
@@ -4907,6 +4949,16 @@ namespace
         for (size_t i = 0; i < count && g_displayedPage; ++i) UseMenuMouseEvent(events[i]);
     }
 
+    bool AdvanceHomeMotion(const MenuInput& input, const POINT* cursor, int width, int height, double now)
+    {
+        // Hit-test at the displayed scale even while the next opacity is
+        // advancing. A short press can start and end during the opening.
+        if (!input.Fits(width, height) || input.geometry->session != g_menuSession ||
+            input.geometry->page != Page::Home) return false;
+        const int hovered = cursor ? input.Hit(cursor->x, cursor->y, width, height) : -1;
+        return g_homeMotion.Advance(hovered, now);
+    }
+
     bool PublishClientMenu(HWND window)
     {
         RECT rect{};
@@ -4949,15 +5001,9 @@ namespace
                 }
                 else if (located) MoveSlider(point.x);
             }
-            // Avoid rerasterizing the full page for a stationary pointer
-            // while the first presentation is still scaling into place.
-            else if (opacity == 1 && now - g_homeMotion.lastFrame >= 12)
-            {
-                const auto input = menupresent::presentedMenu.Read();
-                const int hovered = located && input.geometry && input.geometry->page == Page::Home
-                    ? input.Hit(point.x, point.y, width, height) : -1;
-                g_menuDirty |= g_homeMotion.Advance(hovered, now);
-            }
+            else if (now - g_homeMotion.lastFrame >= 12)
+                g_menuDirty |= AdvanceHomeMotion(menupresent::presentedMenu.Read(),
+                    located ? &point : nullptr, width, height, now);
         }
         if (!g_menuDirty) return true;
 

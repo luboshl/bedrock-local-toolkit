@@ -477,7 +477,7 @@ void TestMenuOverlay(const Painter& painter)
     Check(overlay.Present(game, image, .47f, 0, [&] { return valid; }, correction) == S_OK &&
         overlay.Artwork() == image && overlay.Opacity() == .47f,
         "an updated banner can cover the retained page without changing menu geometry");
-    overlay.UpdateNotice(game, {}, [&] { return valid; });
+    overlay.SyncVisible(game, {}, [&] { return valid; });
     ++snapshots;
     const auto popup = overlay.Window();
     constexpr LONG_PTR styles = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;

@@ -192,16 +192,16 @@ namespace clientmenu
         }
 
         template<typename Eligible>
-        void UpdateNotice(HWND game, const NoticeSample& notice, Eligible eligible)
+        HRESULT SyncVisible(HWND game, const NoticeSample& notice, Eligible eligible)
         {
-            if (shown_ && notice != notice_ && IsWindowVisible(window_))
-            {
-                // A banner-only commit must not cancel the redraw that
-                // settles an interrupted slide or applies a settings change.
-                const bool pending = dirty_;
-                Present(game, shown_, opacity_, offset_, eligible, notice);
-                dirty_ = pending;
-            }
+            if (!shown_ || !IsWindowVisible(window_)) return S_OK;
+            // Keep the popup aligned even when the game stops presenting.
+            // Present skips painting when only the client origin changed.
+            // Updating a banner must not cancel a pending slide or settings redraw.
+            const bool pending = dirty_;
+            const HRESULT result = Present(game, shown_, opacity_, offset_, eligible, notice);
+            dirty_ = pending;
+            return result;
         }
 
         // A covered game can stop presenting. Refresh settings and client

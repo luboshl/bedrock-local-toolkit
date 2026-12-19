@@ -246,7 +246,18 @@ namespace
             return index;
         };
         Page page = Page::Home;
-        if (scene == L"hover" || scene == L"press")
+        if (scene == L"open-press")
+        {
+            HomeMotion motion;
+            const int tile = hit(start, MenuZoom);
+            for (int ms = 16; ms <= int(150 * t); ms += 16)
+            {
+                if (ms == 48) motion.Press(MenuZoom, ms);
+                motion.Advance(tile, ms);
+            }
+            std::copy_n(motion.scale, MenuBright + 1, home.scale);
+        }
+        else if (scene == L"hover" || scene == L"press")
         {
             HomeMotion motion;
             const int tile = hit(start, MenuZoom);
@@ -442,9 +453,9 @@ namespace
 #endif
             return together;
         }
-        if (hud || scene == L"open" || scene == L"close")
+        if (hud || scene == L"open" || scene == L"open-press" || scene == L"close")
         {
-            const bool opening = scene == L"open" || scene == L"hud-open";
+            const bool opening = scene == L"open" || scene == L"open-press" || scene == L"hud-open";
             Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? 150. : 140.};
             menuOpacity.store(scene == L"fov-only" || scene == L"hud-large" || scene == L"hud-dpi" ? 0.f : visibility.At(visibility.duration * t, true));
         }
@@ -546,7 +557,7 @@ int wmain(int argc, wchar_t** argv)
         std::vector<std::wstring> scenes{L"home", L"general", L"zoom", L"zoom-bottom", L"fps",
             L"nametag", L"hover", L"press", L"scroll", L"drag"};
 #ifdef VISUAL_NOTICES
-        for (auto scene : {L"open", L"close", L"slide", L"return", L"switch", L"started", L"closing", L"notice-menu"})
+        for (auto scene : {L"open", L"open-press", L"close", L"slide", L"return", L"switch", L"started", L"closing", L"notice-menu"})
             scenes.emplace_back(scene);
 #endif
 #ifdef VISUAL_FOV
@@ -575,7 +586,7 @@ int wmain(int argc, wchar_t** argv)
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
             const bool motion = hud || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
-                scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"close" || scene == L"switch";
+                scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"open-press" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)
             {

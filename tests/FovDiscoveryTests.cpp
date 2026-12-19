@@ -843,6 +843,39 @@ namespace
         menupresent::lastFrame.store(0);
     }
 
+    void TestResumedEntrance()
+    {
+        using namespace menupresent;
+        NoticeSession session(nullptr);
+        auto partial = std::make_shared<NoticePixels>();
+        Check(session.Acquire() == NoticeSession::Claim::Owned, "claim a private startup gate");
+        session.PublishClaimed(partial, false, 100);
+        partial->Presented(partial->Progress(150), S_OK, S_OK, true, 150);
+        partial->Presented(partial->Progress(240), S_OK, S_OK, true, 240);
+        lastFrame.store(0);
+        session.Startup(false);
+        Check(session.animation.announced && session.resumeEntrance && !session.gate &&
+            !std::atomic_load(&noticePixels), "interrupt a visible entrance and release its gate without replay");
+        if (g_menuPainter.Ready()) session.Startup(true);
+        else
+        {
+            Check(session.Acquire() == NoticeSession::Claim::Owned, "reclaim the startup gate without game fonts");
+            session.PublishClaimed(std::make_shared<NoticePixels>(), false, 260);
+        }
+        const auto resumed = std::atomic_load(&noticePixels);
+        Check(resumed && resumed != partial && session.gate && !session.resumeEntrance &&
+            resumed->firstPresented == 150 && resumed->Progress(260) == .875f &&
+            resumed->Progress(260) > partial->Displayed(), "resume the original entrance on a fresh foreground frame");
+        partial->Presented(1, S_OK, S_OK, true, 370);
+        Check(!resumed->firstFull && resumed->Progress(8000) == 1, "late stale frames cannot spend the hold");
+        resumed->Presented(1, S_OK, S_OK, true, 8000);
+        Check(resumed->Progress(13000) == 1 && resumed->Progress(13220) == 0,
+            "resuming after a long interruption still gives the full message five seconds");
+        session.Withdraw(13220);
+        session.Startup(true);
+        Check(!session.gate && !std::atomic_load(&noticePixels), "completed startup stays consumed");
+    }
+
     void TestClosingGateContention()
     {
         using namespace menupresent;
@@ -3506,15 +3539,22 @@ namespace
             Check(restore() && !g_keysV2.entry.target && !g_originalGameInputV2GetKeyState && !g_keysV2.runtime &&
                 MH_Uninitialize() == MH_OK, "detach drains keyboard code before reinitialization");
         }
+        Check(MH_Initialize() == MH_OK && g_keysV2.Install(reinterpret_cast<void*>(&FixtureKeysV2),
+            reinterpret_cast<void*>(&FilteredGameInputV2GetKeyState), g_originalGameInputV2GetKeyState),
+            "start an independent keyboard hook alongside an import fallback");
+        const auto original = reinterpret_cast<GetRawInputDataFunction>(GetProcAddress(user, "GetRawInputData"));
+        g_originalGetRawInputData = original;
         static uintptr_t slot = 1;
         Check(!ReplaceImportAddress(&slot, 2, &first) && ReplaceImportAddress(&slot, 1, &first) && slot == reinterpret_cast<uintptr_t>(&first),
             "record the owned import before detach");
         slot = 3;
-        Check(!RestoreInputImports() && slot == 3 && g_inputImportPatchCount == 1,
-            "a foreign replacement remains untouched and keeps restoration pending");
+        Check(!restore() && slot == 3 && g_inputImportPatchCount == 1 && !g_keysV2.entry.enabled &&
+            g_keysV2.runtime && original && g_originalGetRawInputData == original,
+            "a blocked import preserves callable state while the independent keyboard hook is disabled");
         slot = reinterpret_cast<uintptr_t>(&first);
-        Check(RestoreInputImports() && slot == 1 && g_inputImportPatchCount == 0,
-            "retry restores the owned import and releases the record");
+        Check(restore() && slot == 1 && g_inputImportPatchCount == 0 && !g_originalGetRawInputData &&
+            !g_keysV2.entry.target && !g_keysV2.runtime && MH_Uninitialize() == MH_OK,
+            "retry restores the owned import and completes input teardown");
         g_menuOpen.store(open);
     }
 
@@ -5006,6 +5046,7 @@ int wmain(int argc, wchar_t** argv)
         TestOpeningHomeMotion();
         if (argc >= 3)
             Check(g_menuPainter.Start(argv[1], argv[2], argc >= 4 ? argv[3] : L""), "load suspended menu assets");
+        TestResumedEntrance();
         TestIdleMenuOverlay();
         g_menuPainter.Stop();
         TestMenuCommitFocusLoss();

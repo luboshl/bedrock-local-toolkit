@@ -3085,8 +3085,11 @@ namespace
         return !GameInputReady(true) && tryModules(true);
     }
 
+    bool RestoreInputImports();
+
     bool RestoreInputHooks(HMODULE module, SIZE_T moduleSize)
     {
+        const bool importsRestored = RestoreInputImports();
         // Disable every entry before draining. An in-flight GameInput or
         // Win32 call may still be returning to us from outside the module.
         InputHook* hooks[]{&g_mouseReadingV0, &g_mouseReadingV2, &g_keysV0, &g_keysV2,
@@ -3094,7 +3097,9 @@ namespace
         bool disabled = true;
         for (auto* hook : hooks)
             if (!hook->Disable()) disabled = false;
-        if (!disabled || InterlockedCompareExchange(&g_inputCallbacks, 0, 0)) return false;
+        // A pending import can still call its original. Disable independent
+        // entries now, but retain callable state until all paths are closed.
+        if (!importsRestored || !disabled || InterlockedCompareExchange(&g_inputCallbacks, 0, 0)) return false;
         MEMORY_BASIC_INFORMATION regions[std::size(hooks)]{};
         size_t count = 0;
         for (const auto* hook : hooks)
@@ -5283,6 +5288,7 @@ namespace
         const wchar_t* gateName;
         HANDLE gate = nullptr;
         ULONGLONG withdrawn = 0, retryAt = 0;
+        bool resumeEntrance = false;
         std::shared_ptr<NoticePixels> pendingClosing;
         ULONGLONG closingDeadline = 0;
 
@@ -5334,7 +5340,15 @@ namespace
             Observe(previous);
             // A stalled presenter may still be showing the leading edge even
             // though the startup clock has advanced into its hold.
-            animation.Update(true, closing, now, previous ? previous->Displayed() : 0);
+            if (!closing && resumeEntrance)
+            {
+                // Use fresh artwork and presentation results after withdrawal,
+                // but keep the first visible frame as the entrance origin.
+                animation.kind = Notice::Started;
+                notice.firstPresented.store(static_cast<ULONGLONG>(animation.start));
+            }
+            else animation.Update(true, closing, now, previous ? previous->Displayed() : 0);
+            resumeEntrance = false;
             notice.animation = animation;
             notice.presentationTimed = !closing;
             if (animation.outgoing > 0) notice.outgoing = previous;
@@ -5412,14 +5426,12 @@ namespace
                     Withdraw(now);
                 else if (!full && (!ready || (current && current->failed.load() && elapsed >= 250)))
                 {
-                    // A leading sliver is not a displayed message. Retry once
-                    // readiness returns and release the cross-copy gate now.
-                    animation.announced = false;
+                    resumeEntrance = animation.announced;
                     Withdraw(now);
                 }
                 return;
             }
-            if (ready && !animation.announced && now >= retryAt) TryPublish(false);
+            if (ready && (!animation.announced || resumeEntrance) && now >= retryAt) TryPublish(false);
         }
 
         bool ClosingVisible(ULONGLONG now) const
@@ -6026,7 +6038,7 @@ namespace
         }
         while (!removeMenuHooks()) waitForRestoration();
         if (hadCameraRelay) LogZoomStatus("camera-rotation-hook-restored");
-        while (!RestoreInputImports() || !RestoreInputHooks(g_module, moduleSize))
+        while (!RestoreInputHooks(g_module, moduleSize))
         {
             inputRestore.Report("gameinput-restore-pending");
             waitForRestoration();

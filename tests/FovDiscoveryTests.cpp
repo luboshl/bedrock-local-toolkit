@@ -1128,6 +1128,85 @@ namespace
         menuOpacity.store(oldOpacity);
     }
 
+    void TestCommittedMenuBlur()
+    {
+        using namespace menupresent;
+        PresentedMenu presentation;
+        auto session = presentation.Reset();
+        View view;
+        view.navigation.Show(Page::Home);
+        Layout layout(640, 360, view.navigation);
+        const auto makeFrame = [&](float opacity, float blur = 8)
+        {
+            auto image = std::make_shared<MenuPixels>();
+            image->geometry = std::make_shared<MenuGeometry>(session, 640, 360, view, layout,
+                HomeMotion{}, 0, true, nullptr);
+            image->blur = blur;
+            return MenuFrame{image, opacity, ++menuSerial};
+        };
+        const auto blurFor = [&](const MenuFrame& candidate, bool allowHeld = false, bool notice = false)
+        {
+            float strength = 0;
+            bool called = false;
+            const auto render = [&](const MenuFrame& scene)
+            {
+                called = true;
+                const FrameBlur blur(scene.bitmap.get(), scene.opacity, notice);
+                strength = blur.scene;
+                Check(blur.notice == (notice ? kDefaultBlur : 0), "the notice blur is independent of the menu");
+                return S_OK;
+            };
+            Check(presentation.DrawScene(candidate, allowHeld, notice, render) == S_OK &&
+                called == (notice || strength > 0), "zero scene blur skips the effect without skipping a notice");
+            return strength;
+        };
+        const auto first = makeFrame(.25f);
+        Check(blurFor(first) == 0 && presentation.Submit(first, S_OK, S_OK, true) &&
+            presentation.Complete(presentation.Take(), S_OK, S_OK, true),
+            "an unconfirmed opening cannot blur the game");
+        const auto later = makeFrame(.875f);
+        const auto lastGameBlur = blurFor(later);
+        Check(lastGameBlur == 2 && presentation.Submit(later, S_OK, S_OK, true) &&
+            blurFor(later, false, true) == 2 && presentation.Read().opacity == first.opacity,
+            "the second successful game frame keeps the visible pose while its worker commit is delayed");
+        // No subsequent presentation can repair the game buffer after focus loss.
+        MenuFrame held;
+        session = presentation.Reset(&held);
+        Check(!presentation.Take().bitmap && held.bitmap == first.bitmap && held.opacity == first.opacity &&
+            lastGameBlur == FrameBlur(held.bitmap.get(), held.opacity, false).scene &&
+            !presentation.Complete(later, S_OK, S_OK, true),
+            "discarding the queued sample leaves the stopped game and sharp artwork at the same opening pose");
+        Check(blurFor({}, true) == 2 && blurFor({}, false, true) == 0,
+            "a suspended page blurs verified gameplay only");
+        session = presentation.Reset(nullptr, true);
+        const auto resumed = makeFrame(.75f);
+        Check(blurFor(resumed) == 2 && !presentation.Submit(resumed, S_OK, DXGI_STATUS_OCCLUDED, true) &&
+            blurFor(resumed) == 2 && presentation.Complete(resumed, S_OK, S_OK, true),
+            "resuming or failing a presentation cannot advance the held blur");
+        const auto previous = std::atomic_load(&pixels);
+        const auto opacity = menuOpacity.load();
+        auto fade = presentation.Freeze(session);
+        fade.serial = ++menuSerial;
+        fade.opacity = .375f;
+        Check(blurFor(fade) == 6 && presentation.Submit(fade, S_OK, S_OK, true),
+            "a frozen closing bitmap retains its visible blur after its input session expires");
+        presentation.Complete(presentation.Take(), S_OK, S_OK, true);
+        Check(!presentation.Read().geometry && blurFor(fade) == 3 && blurFor({}, true) == 0,
+            "the next foreground fade uses the committed lower opacity without restoring input");
+        fade.serial = ++menuSerial;
+        fade.opacity = .125f;
+        Check(presentation.Submit(fade, S_OK, S_OK, true) && presentation.Reopen() == .375f &&
+            !presentation.Take().bitmap, "a reversal discards an uncommitted fade");
+        const auto sharp = makeFrame(.5f, 0);
+        Check(blurFor(sharp) == 3 && presentation.Complete(sharp, S_OK, S_OK, true) &&
+            blurFor(sharp) == 0 && blurFor(sharp, false, true) == 0,
+            "the zero setting leaves the scene sharp as soon as its artwork commits");
+        presentation.Reset();
+        Check(blurFor({}, true) == 0, "dismissal leaves no stale blur");
+        std::atomic_store(&pixels, previous);
+        menuOpacity.store(opacity);
+    }
+
     void TestMovingNotice()
     {
         using namespace menupresent;
@@ -2865,6 +2944,145 @@ namespace
         }
     };
 
+    struct DelayedMouseReading final : IGameInputReading
+    {
+        HANDLE entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE resume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        ULONG references = 1;
+        bool guardedRelease = false;
+
+        ~DelayedMouseReading()
+        {
+            CloseHandle(entered);
+            CloseHandle(resume);
+        }
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** object) override
+        {
+            *object = nullptr;
+            if (id != __uuidof(IGameInputReading) && id != __uuidof(IUnknown)) return E_NOINTERFACE;
+            *object = this;
+            AddRef();
+            return S_OK;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+        ULONG STDMETHODCALLTYPE Release() override
+        {
+            guardedRelease = InterlockedCompareExchange(&g_mouseReadingCallbacks, 0, 0) > 0;
+            return --references;
+        }
+        void STDMETHODCALLTYPE GetDevice(IGameInputDevice** device) override
+        {
+            *device = nullptr;
+            SetEvent(entered);
+            WaitForSingleObject(resume, 5000);
+        }
+        GameInputKind STDMETHODCALLTYPE GetInputKind() override { return GameInputKindMouse; }
+        uint64_t STDMETHODCALLTYPE GetSequenceNumber(GameInputKind) override { return 1; }
+        uint64_t STDMETHODCALLTYPE GetTimestamp() override { return 1; }
+        bool STDMETHODCALLTYPE GetRawReport(IGameInputRawDeviceReport**) override { return false; }
+        uint32_t STDMETHODCALLTYPE GetControllerAxisCount() override { return 0; }
+        uint32_t STDMETHODCALLTYPE GetControllerAxisState(uint32_t, float*) override { return 0; }
+        uint32_t STDMETHODCALLTYPE GetControllerButtonCount() override { return 0; }
+        uint32_t STDMETHODCALLTYPE GetControllerButtonState(uint32_t, bool*) override { return 0; }
+        uint32_t STDMETHODCALLTYPE GetControllerSwitchCount() override { return 0; }
+        uint32_t STDMETHODCALLTYPE GetControllerSwitchState(uint32_t, GameInputSwitchPosition*) override { return 0; }
+        uint32_t STDMETHODCALLTYPE GetKeyCount() override { return 0; }
+        uint32_t STDMETHODCALLTYPE GetKeyState(uint32_t, GameInputKeyState*) override { return 0; }
+        bool STDMETHODCALLTYPE GetMouseState(GameInputMouseState*) override { return false; }
+        uint32_t STDMETHODCALLTYPE GetTouchCount() override { return 0; }
+        uint32_t STDMETHODCALLTYPE GetTouchState(uint32_t, GameInputTouchState*) override { return 0; }
+        bool STDMETHODCALLTYPE GetMotionState(GameInputMotionState*) override { return false; }
+        bool STDMETHODCALLTYPE GetArcadeStickState(GameInputArcadeStickState*) override { return false; }
+        bool STDMETHODCALLTYPE GetFlightStickState(GameInputFlightStickState*) override { return false; }
+        bool STDMETHODCALLTYPE GetGamepadState(GameInputGamepadState*) override { return false; }
+        bool STDMETHODCALLTYPE GetRacingWheelState(GameInputRacingWheelState*) override { return false; }
+        bool STDMETHODCALLTYPE GetUiNavigationState(GameInputUiNavigationState*) override { return false; }
+    };
+
+    __declspec(noinline) bool STDMETHODCALLTYPE FixtureMouseV0(IGameInputReading*, GameInputMouseState* state)
+    {
+        state->wheelY = 480;
+        state->positionX = 217;
+        return true;
+    }
+
+    __declspec(noinline) bool STDMETHODCALLTYPE FixtureMouseV2(void*, GameInputMouseStateV2Compat* state)
+    {
+        state->wheelY = -240;
+        state->positionX = -901;
+        return true;
+    }
+
+    void TestMouseReadingLifetime()
+    {
+        const auto module = GetModuleHandleW(nullptr);
+        const auto base = reinterpret_cast<uintptr_t>(module);
+        const auto size = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base +
+            reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew)->OptionalHeader.SizeOfImage;
+        const auto restore = [&] { return RestoreMouseReadingHooks(module, size); };
+        Check(MH_Initialize() == MH_OK, "initialize local mouse reading fixtures");
+        auto& v0 = g_mouseReadingV0;
+        auto& v2 = g_mouseReadingV2;
+        const auto installV0 = [&]
+        {
+            return v0.Install(reinterpret_cast<void*>(&FixtureMouseV0),
+                reinterpret_cast<void*>(&FilteredGameInputGetMouseState), g_originalGameInputGetMouseState);
+        };
+        Check(installV0() && !v2.Install(reinterpret_cast<void*>(&FixtureMouseV0),
+            reinterpret_cast<void*>(&FilteredGameInputV2GetMouseState), g_originalGameInputV2GetMouseState) &&
+            !v2.runtime && !v2.entry.target && !g_originalGameInputV2GetMouseState && restore(),
+            "a rejected second installation leaves the first independently restorable");
+        Check(installV0() && v2.Install(reinterpret_cast<void*>(&FixtureMouseV2),
+            reinterpret_cast<void*>(&FilteredGameInputV2GetMouseState), g_originalGameInputV2GetMouseState),
+            "install both real MinHook trampolines on local synthetic readings");
+        DelayedMouseReading first, second;
+        const bool open = g_menuOpen.exchange(true);
+        GameInputMouseState state{};
+        GameInputMouseStateV2Compat newer{};
+        auto primary = std::async(std::launch::async, [&] { return FilteredGameInputGetMouseState(&first, &state); });
+        auto secondary = std::async(std::launch::async, [&] { return FilteredGameInputV2GetMouseState(&second, &newer); });
+        HANDLE entered[]{first.entered, second.entered};
+        Check(WaitForMultipleObjects(2, entered, TRUE, 3000) == WAIT_OBJECT_0 && g_mouseReadingCallbacks == 2,
+            "both real callbacks are blocked in metadata lookup");
+        g_menuOpen.store(false);
+        v0.entry.installed[1] ^= 1;
+        Check(!restore() && v0.entry.enabled && !v2.entry.enabled,
+            "refuse changed entry ownership and independently disable the other version");
+        v0.entry.installed[1] ^= 1;
+        Check(!restore() && !v0.entry.enabled && !v2.entry.enabled &&
+            g_originalGameInputGetMouseState && g_originalGameInputV2GetMouseState,
+            "disabled hooks retain both originals while metadata lookups are pending");
+        SetEvent(first.resume);
+        Check(primary.get() && state.wheelY == 480 && state.positionX == 217 && first.guardedRelease &&
+            first.references == 1 && g_mouseReadingCallbacks == 1 && !restore(),
+            "a completed V0 preserves state and the pending V2 keeps restoration blocked");
+        SetEvent(second.resume);
+        Check(secondary.get() && newer.wheelY == -240 && newer.positionX == -901 &&
+            second.guardedRelease && second.references == 1 && !g_mouseReadingCallbacks,
+            "V2 finishes its COM release before leaving the callback guard");
+        v2.entry.before[1] ^= 1;
+        Check(!restore() && v0.entry.target && v2.entry.target, "verify restored bytes before freeing either hook");
+        v2.entry.before[1] ^= 1;
+        {
+            SuspendedTestThread parked;
+            parked.ParkAt(reinterpret_cast<uintptr_t>(v2.entry.trampoline));
+            Check(!restore() && v0.entry.target && v2.entry.target,
+                "a parked thread in the trampoline allocation prevents removal after the callbacks drain");
+        }
+        // Simulate a removal failure after the first hook was removed.
+        // Leave the actual disabled record untouched for the retry.
+        const auto disabled = v2.entry;
+        v2.entry.target = v0.entry.target;
+        v2.entry.before = v0.entry.before;
+        Check(!restore() && !v0.entry.target && !g_originalGameInputGetMouseState &&
+            v2.runtime && g_originalGameInputV2GetMouseState, "retain the remaining original on failed removal");
+        v2.entry = disabled;
+        Check(restore() && restore() && !v0.runtime && !v2.runtime && !v2.entry.target &&
+            !g_originalGameInputV2GetMouseState && MH_Uninitialize() == MH_OK,
+            "retry removes exactly the remaining disabled hook and releases runtime ownership");
+        g_menuOpen.store(open);
+    }
+
     struct SyntheticFpsHook
     {
         unsigned char* target = nullptr;
@@ -4310,6 +4528,7 @@ int main()
         TestInterruptedStartup();
         TestMenuBlur();
         TestPresentationClock();
+        TestCommittedMenuBlur();
         TestMovingNotice();
         TestPresentedMenuInput();
         TestMenuFocusRecovery();
@@ -4329,6 +4548,7 @@ int main()
         TestFpsCounterPresentation();
         TestFpsCounterOverlayLifecycle();
         TestFpsHookSafety();
+        TestMouseReadingLifetime();
         TestScreenInput();
         TestZoomTransitionInterpolation();
         TestZoomMouseSensitivityInterpolation();

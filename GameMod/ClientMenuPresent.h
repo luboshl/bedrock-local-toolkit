@@ -257,10 +257,13 @@ namespace clientmenu
 
             // Only the blurred scene is drawn in the game. Keep its strength
             // synchronized with the worker's last confirmed visual state.
-            MenuFrame BackgroundFrame()
+            MenuFrame BackgroundFrame(bool includeClosing = false)
             {
                 std::lock_guard lock(mutex_);
-                return shown_.bitmap && shown_.bitmap->geometry->session == session_ ? shown_ : handoff_;
+                // Closing retires the input session but keeps fading the
+                // frozen bitmap. Only a foreground fade can use that pose.
+                return shown_.bitmap && (includeClosing || shown_.bitmap->geometry->session == session_) ?
+                    shown_ : handoff_;
             }
 
             bool HasArtwork()
@@ -299,7 +302,10 @@ namespace clientmenu
             template<typename Draw>
             HRESULT DrawScene(const MenuFrame& active, bool allowHeld, bool notice, Draw draw)
             {
-                const auto scene = !active.bitmap && allowHeld ? BackgroundFrame() : active;
+                // The candidate is for Submit after Present. Blur follows
+                // the last committed artwork, never a pending opening or
+                // closing sample that the worker might discard on focus loss.
+                const auto scene = active.bitmap || allowHeld ? BackgroundFrame(active.bitmap != nullptr) : MenuFrame{};
                 return notice || (scene.bitmap && scene.bitmap->blur > 0) ? draw(scene) : S_OK;
             }
 

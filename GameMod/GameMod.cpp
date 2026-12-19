@@ -725,8 +725,62 @@ namespace
     GameInputV2GetMouseStateFunction g_originalGameInputV2GetMouseState = nullptr;
     GameInputGetKeyStateFunction g_originalGameInputGetKeyState = nullptr;
     GameInputV2GetKeyStateFunction g_originalGameInputV2GetKeyState = nullptr;
-    void* g_gameInputMouseStateTarget = nullptr;
-    void* g_gameInputV2MouseStateTarget = nullptr;
+    // A GameInput call can leave the module for a COM lookup or release.
+    // Keep the method's runtime and trampoline alive through that whole call.
+    struct MouseReadingHook
+    {
+        GraphicsHook entry;
+        HMODULE runtime = nullptr;
+        std::array<BYTE, 5> aboveBefore{}, aboveInstalled{};
+
+        bool Ready() const { return entry.enabled && entry.verified; }
+
+        template<typename Method>
+        bool Remove(Method& original)
+        {
+            if (!entry.Remove()) return false;
+            original = nullptr;
+            if (runtime) FreeLibrary(std::exchange(runtime, nullptr));
+            return true;
+        }
+
+        template<typename Method>
+        bool Install(void* target, void* detour, Method& original)
+        {
+            if (entry.target || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                reinterpret_cast<LPCWSTR>(target), &runtime)) return false;
+            // MinHook may place a five-byte jump above a short entry.
+            const auto above = reinterpret_cast<uintptr_t>(target) - aboveBefore.size();
+            if (nametag::Read(above, aboveBefore.data(), aboveBefore.size()) &&
+                entry.Install(target, runtime, detour, original))
+            {
+                if (entry.installed[0] == 0xeb)
+                    entry.verified = nametag::Read(above, aboveInstalled.data(), aboveInstalled.size());
+                return Ready();
+            }
+            // Never clear a published original on an uncertain enable or a
+            // failed removal. The normal restoration loop owns that retry.
+            if (!entry.enabled) Remove(original);
+            return false;
+        }
+
+        bool Disable()
+        {
+            if (!entry.target) return true;
+            const auto above = reinterpret_cast<uintptr_t>(entry.target) - aboveBefore.size();
+            const bool hotPatch = entry.installed[0] == 0xeb;
+            if (hotPatch && entry.enabled && !nametag::Matches(above, aboveInstalled.data(),
+                aboveInstalled.size())) return false;
+            return entry.Disable() && (!hotPatch || nametag::Matches(above, aboveBefore.data(), aboveBefore.size()));
+        }
+    };
+    MouseReadingHook g_mouseReadingV0, g_mouseReadingV2;
+    volatile LONG g_mouseReadingCallbacks = 0;
+    struct MouseReadingCallback
+    {
+        MouseReadingCallback() { InterlockedIncrement(&g_mouseReadingCallbacks); }
+        ~MouseReadingCallback() { InterlockedDecrement(&g_mouseReadingCallbacks); }
+    };
     void* g_gameInputKeyStateTarget = nullptr;
     void* g_gameInputV2KeyStateTarget = nullptr;
     void* g_rawInputDataTarget = nullptr;
@@ -2685,6 +2739,7 @@ namespace
 
     bool STDMETHODCALLTYPE FilteredGameInputGetMouseState(IGameInputReading* reading, GameInputMouseState* state)
     {
+        MouseReadingCallback callback;
         if (g_originalGameInputGetMouseState == nullptr) return false;
         const bool result = g_originalGameInputGetMouseState(reading, state);
         if (result && state != nullptr) NoteGameInputMouseRead(reading);
@@ -2693,6 +2748,7 @@ namespace
 
     bool STDMETHODCALLTYPE FilteredGameInputV2GetMouseState(void* reading, GameInputMouseStateV2Compat* state)
     {
+        MouseReadingCallback callback;
         if (g_originalGameInputV2GetMouseState == nullptr) return false;
         const bool result = g_originalGameInputV2GetMouseState(reading, state);
         if (result && state != nullptr)
@@ -2878,26 +2934,15 @@ namespace
         {
             void** v2Vtable = *reinterpret_cast<void***>(v2Reading);
             void* v2Target = v2Vtable[kGameInputV2GetMouseStateVtableIndex];
-            if (v2Target != nullptr && g_gameInputV2MouseStateTarget == nullptr)
+            if (v2Target != nullptr && !g_mouseReadingV2.entry.target)
             {
                 const MH_STATUS initialization = MH_Initialize();
                 if (initialization == MH_OK) g_minHookInitializedByUs = true;
                 if (initialization == MH_OK || initialization == MH_ERROR_ALREADY_INITIALIZED)
                 {
-                    const MH_STATUS created = MH_CreateHook(v2Target,
-                        reinterpret_cast<void*>(&FilteredGameInputV2GetMouseState),
-                        reinterpret_cast<void**>(&g_originalGameInputV2GetMouseState));
-                    if (created == MH_OK && MH_EnableHook(v2Target) == MH_OK)
-                    {
-                        g_gameInputV2MouseStateTarget = v2Target;
-                        LogZoomStatus("gameinput-v2-interface-hooked");
-                    }
-                    else
-                    {
-                        if (created == MH_OK) MH_RemoveHook(v2Target);
-                        g_originalGameInputV2GetMouseState = nullptr;
-                        LogZoomStatus("gameinput-v2-inline-hook-failed");
-                    }
+                    const bool ready = g_mouseReadingV2.Install(v2Target,
+                        reinterpret_cast<void*>(&FilteredGameInputV2GetMouseState), g_originalGameInputV2GetMouseState);
+                    LogZoomStatus(ready ? "gameinput-v2-interface-hooked" : "gameinput-v2-inline-hook-failed");
                 }
                 else
                 {
@@ -2933,9 +2978,9 @@ namespace
             }
             static_cast<IUnknown*>(v2Reading)->Release();
             if (!allowV0 ||
-                (g_gameInputV2MouseStateTarget != nullptr && g_gameInputV2KeyStateTarget != nullptr))
+                (g_mouseReadingV2.Ready() && g_gameInputV2KeyStateTarget != nullptr))
             {
-                return g_gameInputV2MouseStateTarget != nullptr || g_gameInputV2KeyStateTarget != nullptr;
+                return g_mouseReadingV2.Ready() || g_gameInputV2KeyStateTarget != nullptr;
             }
         }
         else
@@ -2958,22 +3003,11 @@ namespace
         }
 
         void* mouseTarget = vtable[kGameInputV0GetMouseStateVtableIndex];
-        if (mouseTarget != nullptr && g_gameInputMouseStateTarget == nullptr)
+        if (mouseTarget != nullptr && !g_mouseReadingV0.entry.target)
         {
-            const MH_STATUS created = MH_CreateHook(mouseTarget,
-                reinterpret_cast<void*>(&FilteredGameInputGetMouseState),
-                reinterpret_cast<void**>(&g_originalGameInputGetMouseState));
-            if (created == MH_OK && MH_EnableHook(mouseTarget) == MH_OK)
-            {
-                g_gameInputMouseStateTarget = mouseTarget;
-                LogZoomStatus("gameinput-inline-hooked");
-            }
-            else
-            {
-                if (created == MH_OK) MH_RemoveHook(mouseTarget);
-                g_originalGameInputGetMouseState = nullptr;
-                LogZoomStatus("gameinput-inline-hook-failed");
-            }
+            const bool ready = g_mouseReadingV0.Install(mouseTarget,
+                reinterpret_cast<void*>(&FilteredGameInputGetMouseState), g_originalGameInputGetMouseState);
+            LogZoomStatus(ready ? "gameinput-inline-hooked" : "gameinput-inline-hook-failed");
         }
 
         void* keyTarget = vtable[kGameInputV0GetKeyStateVtableIndex];
@@ -2994,14 +3028,14 @@ namespace
                 LogZoomStatus("gameinput-keyboard-hook-failed");
             }
         }
-        return g_gameInputMouseStateTarget != nullptr || g_gameInputKeyStateTarget != nullptr;
+        return g_mouseReadingV0.Ready() || g_gameInputKeyStateTarget != nullptr;
     }
 
     bool InstallGameInputApiHooks()
     {
         InstallNativeMouseWheelHooks();
         InstallKeyboardStateApiHooks();
-        if ((g_gameInputMouseStateTarget != nullptr || g_gameInputV2MouseStateTarget != nullptr) &&
+        if ((g_mouseReadingV0.Ready() || g_mouseReadingV2.Ready()) &&
             (g_gameInputKeyStateTarget != nullptr || g_gameInputV2KeyStateTarget != nullptr)) return false;
 
         HMODULE modules[] = { GetModuleHandleW(L"GameInput.dll"), GetModuleHandleW(L"GameInputRedist.dll") };
@@ -3034,8 +3068,8 @@ namespace
                     keyboardReading->Release();
                 }
                 gameInput->Release();
-                const bool mouseHooked = g_gameInputMouseStateTarget != nullptr ||
-                    g_gameInputV2MouseStateTarget != nullptr;
+                const bool mouseHooked = g_mouseReadingV0.Ready() ||
+                    g_mouseReadingV2.Ready();
                 const bool keyboardHooked = g_gameInputKeyStateTarget != nullptr ||
                     g_gameInputV2KeyStateTarget != nullptr;
                 if (mouseHooked && keyboardHooked) return true;
@@ -3047,6 +3081,36 @@ namespace
         // before accepting a legacy V0 reading from a compatibility DLL.
         if (tryModules(false)) return true;
         return tryModules(true);
+    }
+
+    bool RestoreMouseReadingHooks(HMODULE module, SIZE_T moduleSize)
+    {
+        const bool disabledV0 = g_mouseReadingV0.Disable();
+        const bool disabledV2 = g_mouseReadingV2.Disable();
+        if (!disabledV0 || !disabledV2 || InterlockedCompareExchange(&g_mouseReadingCallbacks, 0, 0))
+            return false;
+        if (!g_mouseReadingV0.entry.target && !g_mouseReadingV2.entry.target) return true;
+        MEMORY_BASIC_INFORMATION regions[2]{};
+        size_t count = 0;
+        for (const auto* hook : {&g_mouseReadingV0, &g_mouseReadingV2})
+        {
+            if (!hook->entry.target) continue;
+            auto& memory = regions[count++];
+            if (!VirtualQuery(hook->entry.trampoline, &memory, sizeof(memory)) || memory.State != MEM_COMMIT)
+                return false;
+        }
+        {
+            // Cover the relay, entry and epilogue outside the counted scope.
+            // Check both versions before freeing either trampoline.
+            nametag::FrozenThreads frozen;
+            if (!frozen.Freeze() || !frozen.Outside(reinterpret_cast<uintptr_t>(module), moduleSize) ||
+                InterlockedCompareExchange(&g_mouseReadingCallbacks, 0, 0)) return false;
+            for (size_t i = 0; i < count; ++i)
+                if (!frozen.Outside(reinterpret_cast<uintptr_t>(regions[i].BaseAddress), regions[i].RegionSize))
+                    return false;
+        }
+        return g_mouseReadingV0.Remove(g_originalGameInputGetMouseState) &&
+            g_mouseReadingV2.Remove(g_originalGameInputV2GetMouseState);
     }
 
     void RestoreGameInputHooks()
@@ -3074,8 +3138,7 @@ namespace
         }
         g_inputImportPatchCount = 0;
 
-        for (void* target : { g_gameInputMouseStateTarget, g_gameInputV2MouseStateTarget,
-            g_gameInputKeyStateTarget, g_gameInputV2KeyStateTarget,
+        for (void* target : { g_gameInputKeyStateTarget, g_gameInputV2KeyStateTarget,
             g_rawInputDataTarget, g_rawInputBufferTarget, g_getAsyncKeyStateTarget,
             g_getKeyStateTarget, g_getKeyboardStateTarget })
         {
@@ -3085,8 +3148,6 @@ namespace
                 MH_RemoveHook(target);
             }
         }
-        g_gameInputMouseStateTarget = nullptr;
-        g_gameInputV2MouseStateTarget = nullptr;
         g_gameInputKeyStateTarget = nullptr;
         g_gameInputV2KeyStateTarget = nullptr;
         g_rawInputDataTarget = nullptr;
@@ -3094,8 +3155,6 @@ namespace
         g_getAsyncKeyStateTarget = nullptr;
         g_getKeyStateTarget = nullptr;
         g_getKeyboardStateTarget = nullptr;
-        g_originalGameInputGetMouseState = nullptr;
-        g_originalGameInputV2GetMouseState = nullptr;
         g_originalGameInputGetKeyState = nullptr;
         g_originalGameInputV2GetKeyState = nullptr;
         g_originalGetRawInputData = nullptr;
@@ -5891,6 +5950,11 @@ namespace
         }
         while (!removeMenuHooks()) waitForRestoration();
         if (hadCameraRelay) LogZoomStatus("camera-rotation-hook-restored");
+        while (!RestoreMouseReadingHooks(g_module, moduleSize))
+        {
+            inputRestore.Report("gameinput-mouse-restore-pending");
+            waitForRestoration();
+        }
         RestoreGameInputHooks();
         InterlockedExchange(&g_zoomKeyDown, 0);
         g_trackedGameWindow = nullptr;

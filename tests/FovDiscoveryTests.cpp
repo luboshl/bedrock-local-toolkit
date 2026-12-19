@@ -1025,6 +1025,30 @@ namespace
             std::atomic_store(&pixels, std::shared_ptr<const MenuPixels>(bitmap));
             presentation.Complete(presentation.Begin(700), S_OK, S_OK, true, 700);
             presentation.Complete(presentation.Begin(775), S_OK, S_OK, true, 775);
+            PresentedMenu suspended;
+            auto current = std::make_shared<MenuPixels>(*bitmap);
+            current->geometry = std::make_shared<MenuGeometry>(suspended.Reset(), 1280, 720, view, layout,
+                HomeMotion{}, direction, true, nullptr);
+            MenuFrame confirmed{current, .6f, ++menuSerial, direction * .125f};
+            suspended.Complete(confirmed, S_OK, S_OK, true);
+            Check(suspended.BackgroundFrame().bitmap == current, "focus loss can precede worker suspension");
+            Check(!suspended.PopupReplaced(), "a queued first presentation does not retire the popup");
+            confirmed.serial = ++menuSerial;
+            suspended.Complete(confirmed, S_OK, E_FAIL, true);
+            Check(!suspended.PopupReplaced(), "failed presentation cannot complete popup replacement");
+            suspended.Complete(confirmed, S_OK, S_OK, true);
+            Check(suspended.PopupReplaced(), "a second confirmed game presentation replaces the popup");
+            MenuFrame last;
+            suspended.Reset(&last);
+            Check(!suspended.PopupReplaced(), "replacement applies only to the same foreground session");
+            const auto passive = suspended.BackgroundFrame();
+            Check(passive.bitmap == current && passive.offset == confirmed.offset && passive.opacity == confirmed.opacity &&
+                !suspended.Read().geometry && !suspended.FirstShown() &&
+                !suspended.Complete(passive, S_OK, S_OK, false),
+                "the popup handoff retains the displayed image without stale input or recovery");
+            suspended.EndHandoff();
+            Check(!suspended.BackgroundFrame().bitmap, "the passive popup replaces the previous artwork");
+
             const auto frozen = presentation.Freeze(session);
             Check(frozen.offset == direction * .125f && presentation.Begin(900).offset == frozen.offset,
                 "closing retains the displayed page transform after the animation deadline");

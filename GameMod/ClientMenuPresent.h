@@ -157,6 +157,9 @@ namespace clientmenu
         inline std::atomic<HWND> window{};
         inline std::atomic<bool> observing{false};
         inline std::atomic<bool> drawing{false};
+        // A visible popup with zero blur still replaces the native crosshair.
+        constexpr int kOverlayHidden = -1;
+        inline std::atomic<int> backgroundBlur{kOverlayHidden};
         inline std::atomic<ULONGLONG> lastFrame{0};
         inline std::atomic<ULONGLONG> lastClearFrame{0};
         inline std::atomic<ULONGLONG> lastDraw{0};
@@ -237,11 +240,35 @@ namespace clientmenu
             uint64_t Reset(MenuFrame* lastShown = nullptr)
             {
                 std::lock_guard lock(mutex_);
-                if (lastShown) *lastShown = shown_;
+                handoff_ = lastShown ? shown_ : MenuFrame{};
+                if (lastShown) *lastShown = handoff_;
                 visible_ = {};
                 shown_ = {};
                 firstShown_.reset();
                 return ++session_;
+            }
+
+            // Keep the last confirmed artwork visible across focus loss while
+            // the worker prepares the popup. This copy grants no input and
+            // cannot advance the resume handshake or the presentation clock.
+            MenuFrame BackgroundFrame()
+            {
+                std::lock_guard lock(mutex_);
+                return shown_.bitmap && shown_.bitmap->geometry->session == session_ ? shown_ : handoff_;
+            }
+
+            void EndHandoff()
+            {
+                std::lock_guard lock(mutex_);
+                handoff_ = {};
+            }
+
+            bool PopupReplaced()
+            {
+                std::lock_guard lock(mutex_);
+                // Present can return while its first frame is still queued.
+                // Keep the passive window for one more successful presentation.
+                return firstShown_ && shown_.serial > firstSerial_;
             }
 
             std::optional<LARGE_INTEGER> FirstShown()
@@ -316,7 +343,11 @@ namespace clientmenu
                     // opacity but cannot restore its expired input session.
                     if (current && shown_.bitmap)
                     {
-                        if (!firstShown_) QueryPerformanceCounter(&firstShown_.emplace());
+                        if (!firstShown_)
+                        {
+                            firstSerial_ = rendered.serial;
+                            QueryPerformanceCounter(&firstShown_.emplace());
+                        }
                         if (rendered.offset && slideId_ != rendered.bitmap->slide.start)
                         {
                             slideId_ = rendered.bitmap->slide.start;
@@ -339,9 +370,9 @@ namespace clientmenu
             }
             double slideId_ = -1, slideStarted_ = 0;
             MenuInput visible_;
-            MenuFrame shown_;
+            MenuFrame shown_, handoff_;
             std::optional<LARGE_INTEGER> firstShown_;
-            uint64_t session_ = 0, last_ = 0;
+            uint64_t session_ = 0, last_ = 0, firstSerial_ = 0;
         };
         inline PresentedMenu presentedMenu;
 
@@ -446,6 +477,22 @@ namespace clientmenu
                                 if (menuFrame.bitmap) drawResult.store(drawn);
                             }
                         }
+                        else
+                        {
+                            const auto bridge = presentedMenu.BackgroundFrame();
+                            const auto blur = backgroundBlur.load();
+                            if ((bridge.bitmap || blur > 0) && gameWindow == window.load() &&
+                                GetForegroundWindow() != gameWindow && !IsIconic(gameWindow) &&
+                                IsWindowVisible(gameWindow) && screens::AllowsShortcuts())
+                            {
+                                std::lock_guard lock(graphicsMutex);
+                                // The popup takes over the artwork. Only the
+                                // verified Minecraft buffer receives the blur.
+                                const auto artwork = blur == kOverlayHidden ? bridge.bitmap : nullptr;
+                                drawResult.store(painter.Draw(chain3.Get(), candidate.Get(), artwork, {}, nullptr,
+                                    bridge.opacity, bridge.offset.value_or(0), float(blur)));
+                            }
+                        }
                     }
                 }
             }
@@ -508,6 +555,7 @@ namespace clientmenu
         inline bool Stop(HMODULE module, SIZE_T size)
         {
             drawing.store(false);
+            backgroundBlur.store(kOverlayHidden);
             observing.store(false);
             if (!presentHook.Disable() || !executeHook.Disable() ||
                 InterlockedCompareExchange(&callbacks, 0, 0) != 0) return false;

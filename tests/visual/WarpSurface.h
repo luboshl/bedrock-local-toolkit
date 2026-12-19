@@ -119,6 +119,9 @@ public:
         , const std::shared_ptr<const clientmenu::NoticePixels>& notice = {}
 #ifdef VISUAL_PAGE_LAYERS
         , float offset = 0
+#ifdef VISUAL_BACKGROUND_MENU
+        , float backgroundBlur = 0
+#endif
 #endif
 #endif
     )
@@ -126,7 +129,11 @@ public:
         Copy(true);
 #ifdef VISUAL_NOTICES
 #ifdef VISUAL_PAGE_LAYERS
-        Check(painter_.Draw(chain_.Get(), queue_.Get(), menu, notice, nullptr, clientmenu::menuOpacity.load(), offset),
+        Check(painter_.Draw(chain_.Get(), queue_.Get(), menu, notice, nullptr, clientmenu::menuOpacity.load(), offset
+#ifdef VISUAL_BACKGROUND_MENU
+            , backgroundBlur
+#endif
+            ),
             "Draw menu layers and notice");
 #else
         Check(painter_.Draw(chain_.Get(), queue_.Get(), menu, notice), "Draw menu and notice");

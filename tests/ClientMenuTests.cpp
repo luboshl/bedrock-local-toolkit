@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 #include "../GameMod/ClientMenuPainter.h"
+#include "../GameMod/ClientMenuOverlay.h"
 #include "../GameMod/FpsCounter.h"
 
 using namespace clientmenu;
@@ -439,10 +440,59 @@ void TestFpsInk(const wchar_t* fontPath)
     RemoveFontResourceExW(fontPath, FR_PRIVATE, nullptr);
 }
 
+void TestMenuOverlay(const Painter& painter)
+{
+    const HWND game = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", nullptr, WS_POPUP,
+        20, 40, 640, 360, nullptr, nullptr, nullptr, nullptr);
+    Check(game != nullptr, "create a game client for the passive menu");
+    const auto foreground = GetForegroundWindow();
+    const auto dpi = GetThreadDpiAwarenessContext();
+    MenuOverlay overlay;
+    View view;
+    view.navigation.Show(Page::Zoom);
+    view.values[MenuSensitivity30] = L"-1._";
+    int snapshots = 0;
+    bool valid = true;
+    const auto show = [&]
+    {
+        return overlay.Show(game, painter, [&] { ++snapshots; return view; }, 250, false, [&] { return valid; });
+    };
+    Check(show() && IsWindowVisible(overlay.Window()) && snapshots == 1, "present background menu");
+    const auto popup = overlay.Window();
+    constexpr LONG_PTR styles = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    Check((GetWindowLongPtrW(popup, GWL_EXSTYLE) & styles) == styles &&
+        GetForegroundWindow() == foreground && !GetWindow(popup, GW_OWNER),
+        "the passive menu neither activates nor takes mouse input or window ownership");
+    RECT rect{};
+    const auto matches = [&]
+    {
+        RECT expected{};
+        return GetWindowRect(game, &expected) && GetWindowRect(popup, &rect) && EqualRect(&expected, &rect);
+    };
+    Check(matches() && show() && snapshots == 1, "a stationary overlay reuses its raster");
+    Check(SetWindowPos(game, nullptr, -480, -80, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+        show() && matches() && snapshots == 1, "follow negative desktop coordinates without repainting");
+    Check(SetWindowPos(game, nullptr, 0, 0, 480, 720, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+        show() && matches() && snapshots == 2, "repaint a resized client at the new dimensions");
+    Check(SetWindowPos(popup, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) &&
+        show() && (GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_TOPMOST), "recover a demoted passive menu");
+    overlay.Invalidate();
+    Check(show() && snapshots == 3, "rapid refocus repaints a reused popup");
+    overlay.Hide();
+    Check(!overlay.Window() && !IsWindow(popup), "close releases the passive window");
+    valid = false;
+    Check(!show() && !IsWindowVisible(overlay.Window()), "a failed revalidation cannot publish a prepared bitmap");
+    overlay.Hide();
+    Check(AreDpiAwarenessContextsEqual(dpi, GetThreadDpiAwarenessContext()) && GetForegroundWindow() == foreground,
+        "success and failure preserve the worker DPI context and foreground");
+    DestroyWindow(game);
+}
+
 void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar_t* titlePath)
 {
     Painter painter;
     Check(painter.Start(avatarPath, fontPath, titlePath), "load avatar and game font");
+    TestMenuOverlay(painter);
     {
         View home, settings;
         settings.navigation.Show(Page::Zoom);

@@ -8,6 +8,9 @@
 #include <vector>
 #include "ClientMenuPainter.h"
 #include "WarpSurface.h"
+#ifdef VISUAL_BACKGROUND_MENU
+#include "ClientMenuOverlay.h"
+#endif
 #ifdef VISUAL_FOV
 #include "FpsCounter.h"
 #include "ZoomMotion.h"
@@ -272,7 +275,7 @@ namespace
 
         auto view = page == Page::Home ? home : SampleView(page, blur);
         float scroll = 0;
-        if (scene == L"scroll" || scene == L"zoom-bottom" || scene == L"zoom-switches" || scene == L"suspend")
+        if (scene == L"scroll" || scene == L"zoom-bottom" || scene == L"zoom-switches" || scene == L"suspend" || scene == L"background")
         {
             const Layout zoom(width, height, view.navigation);
             scroll = zoom.ScrollWheel(-10 * WHEEL_DELTA, zoom.viewport.X + 1, zoom.viewport.Y + 1, 0);
@@ -280,7 +283,7 @@ namespace
             if (scene == L"scroll") scroll *= t;
         }
 #ifdef VISUAL_ZOOM_SETTINGS
-        if (scene == L"suspend")
+        if (scene == L"suspend" || scene == L"background")
         {
             const Layout zoom(width, height, view.navigation, scroll);
             view.navigation.index = hit(zoom, MenuSensitivity30);
@@ -349,6 +352,32 @@ namespace
             menuOpacity.store(0);
             return surface.Render({});
         }
+#ifdef VISUAL_BACKGROUND_MENU
+        if (scene == L"background" && t >= .25f && t <= .75f)
+        {
+            // Simulate the layered window over the real background-only blur.
+            // A colored test window covers the right half at the midpoint.
+            auto sceneOnly = surface.Render({}, {}, 0, float(blur));
+            Require(MenuOverlay::Paint(menu->bgra.data(), width, height, painter, view, scroll, true),
+                "Cannot paint the background menu");
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                {
+                    const auto i = size_t(y * width + x) * 4;
+                    if (t > .375f && t < .625f && x >= width / 2)
+                    {
+                        const BYTE shade = y < height / 10 ? 52 : 103;
+                        sceneOnly[i] = shade;
+                        sceneOnly[i + 1] = shade / 2;
+                        sceneOnly[i + 2] = 128;
+                    }
+                    const auto remaining = 255 - menu->bgra[i + 3];
+                    for (int c = 0; c < 3; ++c)
+                        sceneOnly[i + c] = BYTE(menu->bgra[i + c] + (remaining * sceneOnly[i + c] + 127) / 255);
+                }
+            return sceneOnly;
+        }
+#endif
         if (scene == L"started" || scene == L"closing" || scene == L"notice-menu")
         {
             auto notice = std::make_shared<NoticePixels>();
@@ -481,6 +510,9 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_ZOOM_SETTINGS
 #ifdef VISUAL_PAGE_LAYERS
         scenes.emplace_back(L"fps-position");
+#ifdef VISUAL_BACKGROUND_MENU
+        scenes.emplace_back(L"background");
+#endif
 #endif
         for (auto scene : {L"zoom-deep", L"zoom-linear", L"hud-dpi", L"zoom-switches", L"suspend"}) scenes.emplace_back(scene);
 #endif
@@ -498,7 +530,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"fps-position" || scene == L"suspend" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)

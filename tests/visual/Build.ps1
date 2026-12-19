@@ -8,6 +8,9 @@ New-Item -ItemType Directory -Path $Bin -Force | Out-Null
 $options = @('/nologo', '/std:c++17', '/EHsc', '/MT', '/O2', '/W4',
     '/DWIN32_LEAN_AND_MEAN', '/DUNICODE', '/D_UNICODE', "/I$Module",
     "/Fo$Bin\VisualTests.obj", (Join-Path $PSScriptRoot 'VisualTests.cpp'))
+if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
+    $options += '/DVISUAL_BACKGROUND_MENU'
+}
 # Older checkouts expose the three-argument compositor without notification support.
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticePixels\b' -Quiet) {
     $options += '/DVISUAL_NOTICES'

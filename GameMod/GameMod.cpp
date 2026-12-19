@@ -39,6 +39,7 @@
 #include "FpsCounter.h"
 #include "ClientMenuPainter.h"
 #include "ClientMenuPresent.h"
+#include "ClientMenuOverlay.h"
 #include "ToolkitVersion.h"
 #include "FpsProfile.h"
 #include "CameraRotationProfile.h"
@@ -359,6 +360,7 @@ namespace
     using namespace clientmenu;
     Navigation g_menuNavigation;
     Painter g_menuPainter;
+    MenuOverlay g_menuOverlay;
     Motion g_menuVisibility;
     bool g_menuOpeningPending = false;
     SwitchMotion g_switchMotion;
@@ -789,7 +791,8 @@ namespace
     {
         DWORD processId = 0;
         GetWindowThreadProcessId(window, &processId);
-        if (processId == GetCurrentProcessId() && window != g_fpsCounter.Window() && window != g_fpsCounter.FovWindow() && IsWindowVisible(window))
+        if (processId == GetCurrentProcessId() && window != g_fpsCounter.Window() && window != g_fpsCounter.FovWindow() &&
+            window != g_menuOverlay.Window() && IsWindowVisible(window))
         {
             *reinterpret_cast<HWND*>(result) = window;
             return FALSE;
@@ -2352,10 +2355,17 @@ namespace
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
 
+    bool MenuHidesCrosshair()
+    {
+        if (menupresent::backgroundBlur.load() != menupresent::kOverlayHidden)
+            return g_menuOpen.load() && screens::AllowsShortcuts();
+        return menupresent::drawing.load() && MenuCapturesInput();
+    }
+
     void __fastcall MenuCrosshairRender(void* renderer, void* context, void* client, void* control)
     {
         InterlockedIncrement(&g_nativeMouseCallbacks);
-        if (!menupresent::drawing.load() || !MenuCapturesInput())
+        if (!MenuHidesCrosshair())
             g_originalCrosshairRender(renderer, context, client, control);
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
@@ -4197,6 +4207,8 @@ namespace
         if (std::exchange(g_menuSuspended, false))
         {
             menupresent::resumeFrame.Cancel();
+            // A rapid second switch can reuse the popup before it retires.
+            g_menuOverlay.Invalidate();
             LogZoomStatus("client-menu-resumed");
         }
         g_menuDirty = true;
@@ -4298,8 +4310,15 @@ namespace
         return true;
     }
 
+    void HideMenuOverlay()
+    {
+        menupresent::backgroundBlur.store(menupresent::kOverlayHidden);
+        g_menuOverlay.Hide();
+    }
+
     void DismissMenu(bool animate)
     {
+        HideMenuOverlay();
         const bool open = g_menuOpen.exchange(false);
         if (!open && !menupresent::drawing.load()) return;
         if (open) DropPendingMenuInput();
@@ -4606,6 +4625,42 @@ namespace
         view.values[CloseKeys] = L"Esc / " + view.values[OpenKey];
         if (g_menuEditing) view.values[view.navigation.Selected()] = g_menuEditValue + L"_";
         return view;
+    }
+
+    void UpdateMenuOverlay(HWND game)
+    {
+        if (!g_menuOpen.load() || (!g_menuSuspended && !g_menuOverlay.Window())) return;
+        // A background screen check authorizes only the passive image. Never
+        // feed it into shortcut, cursor, drag or foreground recovery decisions.
+        const auto eligible = [&]
+        {
+            DWORD process = 0;
+            return game && game == menupresent::window.load() && GetWindowThreadProcessId(game, &process) &&
+                process == GetCurrentProcessId() && menupresent::observing.load() &&
+                g_menuInputReady.load() && g_menuPainter.Ready() && SUCCEEDED(menupresent::drawResult.load()) &&
+                IsWindowVisible(game) && !IsIconic(game) && screens::AllowsShortcuts();
+        };
+        if (!eligible())
+        {
+            HideMenuOverlay();
+            return;
+        }
+        if (GetForegroundWindow() == game)
+        {
+            // Bridge the fresh-frame handshake, without granting input through
+            // the popup. Leave room for a queued game frame to reach DWM.
+            menupresent::backgroundBlur.store(menupresent::kOverlayHidden);
+            if (!g_menuSuspended && menupresent::presentedMenu.PopupReplaced()) HideMenuOverlay();
+            return;
+        }
+        if (!g_menuSuspended || !g_menuOverlay.Show(game, g_menuPainter, [&] { return MenuView(); },
+            g_menuScroll, g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection),
+            [&] { return GetForegroundWindow() != game && eligible(); }))
+        {
+            HideMenuOverlay();
+            return;
+        }
+        menupresent::backgroundBlur.store(g_menuBlur);
     }
 
     void UseMenuMouseEvent(const MenuMouseEvent& event)
@@ -5252,6 +5307,8 @@ namespace
                 if (!g_menuOpen.load() && menupresent::drawing.load())
                     AdvanceMenuClose(ZoomTimeMs());
             }
+            UpdateMenuOverlay(gameWindow);
+            if (g_menuSuspended) menupresent::presentedMenu.EndHandoff();
             const bool active = gameplay && !g_menuOpen.load();
             const bool detachPressed = std::exchange(g_pendingDetach, false);
             const ZoomPress press = std::exchange(g_pendingZoomPress, {});

@@ -4673,6 +4673,34 @@ namespace
         return view;
     }
 
+    template<typename Current, typename HostValid>
+    void PresentMenuSurface(HWND game, const menupresent::MenuFrame& sample,
+        const NoticeSample& notice, Current current, HostValid hostValid)
+    {
+        using namespace menupresent;
+        const auto rendered = g_menuOverlay.Present(game, sample.bitmap, sample.opacity,
+            sample.offset.value_or(0), current, notice);
+        if (rendered == S_FALSE || !current())
+        {
+            if (!g_menuOpen.load()) { ClearMenuFrame(); return; }
+            // An uncommitted attempt leaves the prior sample authoritative.
+            if (rendered == S_OK && !presentedMenu.RetainCommit(sample)) return;
+            // Invalidate queued input now, even if focus bounces back before
+            // the next worker poll. Resume from the committed opacity, layers
+            // and scroll after a new foreground frame.
+            SuspendMenu();
+            POINT origin{};
+            SIZE size{};
+            if (!hostValid() || !MenuOverlay::Bounds(game, origin, size)) HideMenuOverlay();
+            else g_menuOverlay.UpdateNotice(game, {}, hostValid);
+            return;
+        }
+        drawResult.store(rendered);
+        if (presentedMenu.Complete(sample, rendered, S_OK, true)) PostMessageW(game, WM_NULL, 0, 0);
+        if (rendered == S_OK) lastDraw.store(GetTickCount64());
+        else CloseMenu();
+    }
+
     void UpdateMenuOverlay(HWND game)
     {
         using namespace menupresent;
@@ -4715,13 +4743,7 @@ namespace
             return MenuFocused(game) && eligible() && MenuOverlay::Bounds(game, origin, size) &&
                 sample.bitmap->geometry->width == size.cx && sample.bitmap->geometry->height == size.cy;
         };
-        const auto rendered = g_menuOverlay.Present(game, sample.bitmap, sample.opacity,
-            sample.offset.value_or(0), current, notice);
-        if (rendered == S_FALSE || !current()) return;
-        drawResult.store(rendered);
-        if (presentedMenu.Complete(sample, rendered, S_OK, true)) PostMessageW(game, WM_NULL, 0, 0);
-        if (rendered == S_OK) lastDraw.store(GetTickCount64());
-        else CloseMenu();
+        PresentMenuSurface(game, sample, notice, current, hostValid);
     }
 
     void UseMenuMouseEvent(const MenuMouseEvent& event)

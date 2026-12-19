@@ -195,7 +195,13 @@ namespace clientmenu
         void UpdateNotice(HWND game, const NoticeSample& notice, Eligible eligible)
         {
             if (shown_ && notice != notice_ && IsWindowVisible(window_))
+            {
+                // A banner-only commit must not cancel the redraw that
+                // settles an interrupted slide or applies a settings change.
+                const bool pending = dirty_;
                 Present(game, shown_, opacity_, offset_, eligible, notice);
+                dirty_ = pending;
+            }
         }
 
         // A covered game can stop presenting. Refresh settings and client

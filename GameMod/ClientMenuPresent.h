@@ -266,16 +266,14 @@ namespace clientmenu
                 return shown_.bitmap || handoff_.bitmap;
             }
 
-            // After reactivation the banner is absent from the game scene.
-            // Commit it directly above the held menu, so the first frame can
-            // never expose a banner behind the avatar while the worker wakes.
-            // Maintain that order until this notice or menu ends.
+            // The first visible notice still needs the game presentation.
+            // Once the menu has committed, keep the moving banner on the
+            // same surface as the artwork. A failed or occluded presentation
+            // can clear the visible sample without changing this decision.
             bool RetainNotice(const std::shared_ptr<const NoticePixels>& active)
             {
-                if (!active || active->animation.kind != Notice::Started || !active->firstPresented.load())
-                    return false;
-                std::lock_guard lock(mutex_);
-                return handoff_.bitmap || (shown_.bitmap && notice_.pixels == active && notice_.retained);
+                return active && active->animation.kind == Notice::Started &&
+                    active->firstPresented.load() && HasArtwork();
             }
 
             // Notice-only frames can precede the first interactive frame on
@@ -391,6 +389,21 @@ namespace clientmenu
                 std::lock_guard lock(mutex_);
                 auto sample = std::exchange(pending_, MenuFrame{});
                 return sample.serial > last_ ? sample : MenuFrame{};
+            }
+
+            // A successful surface commit can race focus loss. The artwork
+            // really changed even though its input and timers must not start.
+            bool RetainCommit(const MenuFrame& rendered)
+            {
+                if (!rendered.bitmap || !rendered.bitmap->geometry) return false;
+                std::lock_guard lock(mutex_);
+                if (rendered.bitmap->geometry->session != session_ || rendered.serial <= last_) return false;
+                last_ = rendered.serial;
+                shown_ = rendered;
+                visible_ = {};
+                firstShown_.reset();
+                pending_ = {};
+                return true;
             }
 
             // Callbacks can finish out of order. Neither a late completion

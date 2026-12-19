@@ -1073,7 +1073,9 @@ namespace
                 !suspended.ForegroundNotice({}).pixels, "use the verified notice before the first interactive return");
             suspended.ConfirmNotice(++menuSerial, banner, false);
             Check(!suspended.ForegroundNotice(startup).pixels, "failed or occluded presentation clears the correction");
-            suspended.ConfirmNotice(++menuSerial, banner, true);
+            Check(suspended.RetainNotice(startup), "a missing sample cannot change the surface for the next notice");
+            const auto retryBanner = NoticeSample{startup, .84f, {640, 360}, suspended.RetainNotice(startup)};
+            suspended.ConfirmNotice(++menuSerial, retryBanner, true);
             const auto resumed = suspended.Reset(nullptr, true);
             Check(suspended.ForegroundNotice(startup) == banner, "resuming preserves confirmed banner progress");
             Check(suspended.BackgroundFrame().bitmap == passivePixels && !suspended.Read().geometry &&
@@ -1097,6 +1099,17 @@ namespace
                 suspended.Read().geometry == fresh->geometry && suspended.Read().Offset() == *first.offset,
                 "only the first successful slide is visible and interactive even with the next frame delayed");
 
+            for (const HRESULT status : {HRESULT(E_FAIL), HRESULT(DXGI_STATUS_OCCLUDED)})
+            {
+                suspended.ConfirmNotice(++menuSerial, banner, status == S_OK);
+                Check(!suspended.HasPassive() && !suspended.ForegroundNotice(startup).pixels &&
+                    suspended.RetainNotice(startup),
+                    "loss of the notice after interactive return must not route it behind the avatar");
+                const auto next = NoticeSample{startup, .93f, {640, 360}, suspended.RetainNotice(startup)};
+                suspended.ConfirmNotice(++menuSerial, next, true);
+                Check(suspended.ForegroundNotice(startup).retained,
+                    "the next successful frame restores the banner on the same surface");
+            }
             first.serial = ++menuSerial;
             Check(suspended.Submit(first, S_OK, S_OK, true), "accept a fresh foreground frame");
             suspended.Reset(&last);
@@ -1112,6 +1125,54 @@ namespace
         std::atomic_store(&pixels, oldPixels);
         drawing.store(oldDrawing);
         menuOpacity.store(oldOpacity);
+    }
+
+    void TestMovingNotice()
+    {
+        using namespace menupresent;
+        PresentedMenu presentation;
+        auto startup = std::make_shared<NoticePixels>();
+        startup->animation.Update(true, false, 0);
+        const auto session = presentation.Reset();
+        View view;
+        view.navigation.Show(Page::Home);
+        Layout layout(640, 360, view.navigation);
+        auto menu = std::make_shared<MenuPixels>();
+        menu->geometry = std::make_shared<MenuGeometry>(session, 640, 360, view, layout,
+            HomeMotion{}, 0, true, nullptr);
+        MenuFrame sample{menu, .02f, ++menuSerial};
+        Check(!presentation.RetainNotice(startup), "a standalone banner belongs in the game");
+        startup->Presented(.23f, S_OK, DXGI_STATUS_OCCLUDED, true, 1);
+        Check(!startup->firstPresented, "an occluded first frame cannot transfer the startup clock");
+        startup->Presented(.23f, S_OK, S_OK, true, 2);
+        Check(!presentation.RetainNotice(startup) && presentation.Submit(sample, S_OK, S_OK, true) &&
+            !presentation.RetainNotice(startup), "a queued menu leaves the standalone banner visible");
+        const NoticeSample original{startup, .35f, {640, 360}, presentation.RetainNotice(startup)};
+        presentation.ConfirmNotice(sample.serial, original, true);
+        Check(presentation.Complete(presentation.Take(), S_OK, S_OK, true) &&
+            presentation.ForegroundNotice(startup) == original,
+            "the first intersection applies source-atop over an existing game banner");
+        // Delay the next surface commit through multiple game frames.
+        for (const float progress : {.52f, .8f, 1.f, .94f, .7f})
+        {
+            sample.serial = ++menuSerial;
+            const NoticeSample banner{startup, progress, {640, 360}, presentation.RetainNotice(startup)};
+            Check(banner.retained && presentation.Submit(sample, S_OK, S_OK, true),
+                "ordinary notice motion never goes behind a committed Home page");
+            presentation.ConfirmNotice(sample.serial, banner, true);
+        }
+        Check(presentation.Take().serial == sample.serial && presentation.ForegroundNotice(startup).progress == .7f,
+            "the worker catches up to the latest coalesced notice and frame");
+        auto closing = std::make_shared<NoticePixels>();
+        closing->animation.kind = Notice::Closing;
+        closing->firstPresented.store(10);
+        Check(!presentation.RetainNotice(closing) && !presentation.ForegroundNotice(closing).pixels,
+            "Closing cannot inherit the startup surface or its last sample");
+        presentation.ConfirmNotice(++menuSerial, {}, false);
+        Check(!presentation.ForegroundNotice(startup).pixels && !presentation.RetainNotice({}),
+            "withdrawal clears the visible sample");
+        presentation.Reset();
+        Check(!presentation.RetainNotice(startup), "dismissing the menu restores standalone presentation");
     }
 
     void TestPresentedMenuInput()
@@ -1279,6 +1340,101 @@ namespace
         g_menuHasSelection = g_menuKeyboardSelection = false;
         g_menuEditValue.clear();
         SetMenuScroll(0);
+    }
+
+    void TestMenuCommitFocusLoss()
+    {
+        using namespace menupresent;
+        using screens::State;
+        const HWND game = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", nullptr, WS_POPUP,
+            20, 40, 640, 360, nullptr, nullptr, nullptr, nullptr);
+        Check(game != nullptr, "create a game client for post-commit focus loss");
+        ShowWindow(game, SW_SHOWNOACTIVATE);
+        const auto previousSize = g_menuSize;
+        const auto oldLastDraw = lastDraw.load();
+        const auto valid = [] { return true; };
+        for (const int loss : {2, 3, 4})
+        {
+            ClearMenuFrame();
+            g_menuSize = {640, 360};
+            g_menuOpen.store(true);
+            g_menuNavigation.Show(Page::Zoom);
+            SetMenuScroll(12);
+            g_menuScrollTarget = 100;
+            const auto makeFrame = [&](float opacity, float scroll, float velocity, float offset)
+            {
+                g_menuScroll = scroll;
+                g_menuScrollVelocity = velocity;
+                CommitMenuPage({MenuView(), scroll, offset});
+                auto bitmap = std::make_shared<MenuPixels>(*PrepareFixtureBitmap());
+                bitmap->width = 640;
+                bitmap->height = 360;
+                bitmap->bgra.resize(640 * 360 * 4, BYTE{127});
+                MenuFrame frame{bitmap, opacity, ++menuSerial, offset};
+                Check(presentedMenu.Submit(frame, S_OK, S_OK, true), "submit a verified foreground frame");
+                return presentedMenu.Take();
+            };
+            const auto first = makeFrame(.25f, 12, 1, .6f);
+            PresentMenuSurface(game, first, {}, valid, valid);
+            const auto second = makeFrame(.67f, 49, 3, .18f);
+            Check(presentedMenu.Read().geometry == first.bitmap->geometry &&
+                !presentedMenu.RetainCommit(first), "a stale serial cannot change the confirmed image or input");
+            const auto old = presentedMenu.Read();
+            QueueMenuMouse({MenuMouseEvent::Wheel, 250, 250, WHEEL_DELTA, old});
+            g_menuKeysPending = {VK_ESCAPE};
+            const auto committed = loss != 2;
+            const auto& expected = committed ? second : first;
+            int checks = 0;
+            const auto eligible = [&]
+            {
+                ++checks;
+                // Fail only after Present successfully updated the real surface.
+                if (loss != 2) return g_menuOverlay.Artwork() != second.bitmap;
+                return checks < 2;
+            };
+            PresentMenuSurface(game, second, {}, eligible, [&] { return loss != 4; });
+            Check(checks == (committed ? 3 : 2) && g_menuOverlay.Artwork() == expected.bitmap &&
+                g_menuOverlay.Opacity() == expected.opacity && g_menuSuspended && !drawing &&
+                !presentedMenu.Read().geometry && !presentedMenu.FirstShown() &&
+                !g_menuMouseCount && g_menuKeysPending.empty(), "loss retires input even on a post-commit bounce");
+            Check(g_menuVisibility.from == expected.opacity && g_menuScroll == expected.bitmap->state->primary.scroll &&
+                g_menuScrollVelocity == expected.bitmap->state->scrollVelocity,
+                "suspension tracks only the committed opacity, scroll and velocity");
+            if (loss == 4)
+                Check(!IsWindowVisible(g_menuOverlay.Window()) && !presentedMenu.HasPassive(),
+                    "a blocked screen parks even a successfully committed menu");
+            else
+                Check(presentedMenu.BackgroundFrame().bitmap == expected.bitmap &&
+                    presentedMenu.BackgroundFrame().offset == expected.offset, "the retained slide is the committed one");
+            MenuFrame stale = second;
+            stale.serial = ++menuSerial;
+            Check(!presentedMenu.RetainCommit(stale) && !presentedMenu.Submit(stale, S_OK, S_OK, true) &&
+                !MenuHostAvailable(true, State::Gameplay, true, 100),
+                "immediate refocus cannot reuse the previous session or its pending input");
+            const auto request = resumeFrame.Pending();
+            resumeFrame.Complete(request, true, DXGI_STATUS_OCCLUDED, true);
+            Check(!MenuHostAvailable(true, State::Gameplay, true, 110), "an occluded return cannot restore input");
+            resumeFrame.Complete(request, true, S_OK, true);
+            Check(MenuHostAvailable(true, State::Gameplay, true, 120), "a fresh foreground presentation allows return");
+            BeginMenuDrawing(nullptr);
+            const auto resumed = makeFrame(menuOpacity.load(), g_menuScroll, g_menuScrollVelocity, 0);
+            PresentMenuSurface(game, resumed, {}, valid, valid);
+            Check(presentedMenu.Read().geometry == resumed.bitmap->geometry &&
+                presentedMenu.Read().opacity == expected.opacity && presentedMenu.Read().Offset() == 0 &&
+                presentedMenu.Read().state->primary.scroll == expected.bitmap->state->primary.scroll,
+                "first return matches the committed scale and scroll on the settled page");
+            DismissMenu(true);
+            ReverseMenuClose(ZoomTimeMs());
+            Check(menuOpacity.load() == expected.opacity && !presentedMenu.Read().geometry,
+                "reversing close retains the displayed scale without reviving old input");
+            CloseMenu();
+        }
+        DestroyWindow(game);
+        g_menuSize = previousSize;
+        g_menuNavigation.Show(Page::Home);
+        SetMenuScroll(0);
+        menuOpacity.store(1);
+        lastDraw.store(oldLastDraw);
     }
 
     void TestSuspendedMenuScroll()
@@ -3931,8 +4087,10 @@ int main()
         TestInterruptedStartup();
         TestMenuBlur();
         TestPresentationClock();
+        TestMovingNotice();
         TestPresentedMenuInput();
         TestMenuFocusRecovery();
+        TestMenuCommitFocusLoss();
         TestSuspendedMenuScroll();
         TestPresentedMenuOpening();
         TestPresentedMenuClose();

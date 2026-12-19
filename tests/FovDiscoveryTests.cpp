@@ -1649,8 +1649,10 @@ namespace
         startup->animation.kind = Notice::Started;
         startup->firstPresented.store(10);
         const auto previousNotice = std::atomic_exchange(&noticePixels, std::shared_ptr<const NoticePixels>(startup));
-        enum Path { Initial, BeforeCommit, AfterCommit, Idle, Refresh };
-        for (const auto path : {Initial, BeforeCommit, AfterCommit, Idle, Refresh})
+        const NoticeSample sample{startup, .8f, {640, 360}, true};
+        enum Path { Initial, BeforeCommit, AfterCommit, Idle, Refresh, FinalGate, Closing, ClosingGate };
+        for (const auto blocked : {State::Uncertain, State::MinecraftScreen})
+        for (const auto path : {Initial, BeforeCommit, AfterCommit, Idle, Refresh, FinalGate, Closing, ClosingGate})
         {
             ClearMenuFrame();
             g_menuSize = {640, 360};
@@ -1660,7 +1662,14 @@ namespace
             Check(presentedMenu.Submit({first, .4f, ++menuSerial}, S_OK, S_OK, true), "present initial Home");
             UpdateMenuOverlay(game, focused, GameplayHost);
             const auto popup = g_menuOverlay.Window();
-            if (path == Refresh)
+            const bool closing = path == Closing || path == ClosingGate;
+            if (closing)
+            {
+                DismissMenu(true);
+                Check(!g_menuOpen && drawing && presentedMenu.Submit({first, .3f, ++menuSerial}, S_OK, S_OK, true),
+                    "queue a frozen closing frame");
+            }
+            else if (path == Refresh)
             {
                 SuspendMenu();
                 Check(!MenuHostAvailable(true, State::Gameplay, true, 100), "queue a resume request");
@@ -1669,29 +1678,51 @@ namespace
             else if (path == BeforeCommit || path == AfterCommit)
                 Check(presentedMenu.Submit({first, .6f, ++menuSerial}, S_OK, S_OK, true),
                     "queue a foreground pose before the native transition");
-            const NoticeSample sample{startup, .8f, {640, 360}, true};
             presentedMenu.ConfirmNotice(++menuSerial, sample, true);
             lastFrame.store(GetTickCount64());
             int probes = 0;
+            const bool late = path == FinalGate || path == ClosingGate;
             const int transition = path == Initial ? 1 : path == BeforeCommit ? 3 : path == Refresh ? 5 : 4;
             UpdateMenuOverlay(game, focused, [&]
             {
-                return ++probes < transition ? State::Gameplay : State::MinecraftScreen;
+                return late || ++probes < transition ? State::Gameplay : blocked;
             });
-            Check(probes == transition && g_menuSuspended && !drawing && !presentedMenu.Read().geometry &&
-                !presentedMenu.Take().bitmap && !presentedMenu.HasPassive() && !resumeFrame.Ready() &&
-                g_menuOverlay.Artwork() == first && g_menuOverlay.Opacity() == (path == AfterCommit ? .6f : .4f),
-                "native interruption parks the confirmed pose and retires all pending input and resume requests");
-            Check(!MenuHostAvailable(true, State::MinecraftScreen, true, 110),
-                "the second worker check still blocks native-screen input");
+            Check(late ? g_menuOverlay.VisibleMenu() : probes == transition && !g_menuOverlay.VisibleMenu() &&
+                !drawing && !presentedMenu.Read().geometry && !presentedMenu.HasPassive(),
+                "the first observed screen change immediately removes gameplay artwork and input");
+            Check(!MenuHostAvailable(true, blocked, true, 110, focused) &&
+                !drawing && !presentedMenu.Read().geometry && !presentedMenu.Take().bitmap &&
+                !presentedMenu.HasPassive() && !resumeFrame.Pending(),
+                "the second worker check blocks input and retires all pending requests");
+            if (closing)
+                Check(!g_menuOpen && !g_menuSuspended && !g_menuOverlay.Artwork(),
+                    "an interrupted close releases the frozen page without suspending it");
+            else
+                Check(g_menuOpen && g_menuSuspended && g_menuOverlay.Artwork() == first &&
+                    g_menuOverlay.Opacity() == (path == AfterCommit ? .6f : .4f),
+                    "the last committed pose stays parked behind the notice");
             UpdateStandaloneNotice(game, false, focused);
             Check(g_menuOverlay.Window() == popup && IsWindowVisible(popup) && !g_menuOverlay.VisibleMenu() &&
                 g_menuOverlay.HasNotice() && presentedMenu.ForegroundNotice(startup) == sample,
                 "the same foreground banner survives the complete worker tick without another game frame");
+            if (path == FinalGate)
+            {
+                const auto next = blocked == State::Uncertain ? State::MinecraftScreen : State::Uncertain;
+                UpdateMenuOverlay(game, focused, [next] { return next; });
+                Check(!MenuHostAvailable(true, next, true, 120, focused) && !resumeFrame.Pending(),
+                    "moving between native and uncertain states cannot authorize a resume");
+                UpdateStandaloneNotice(game, false, focused);
+                Check(!MenuHostAvailable(true, State::Gameplay, true, 130, focused) && resumeFrame.Pending() &&
+                    !presentedMenu.Read().geometry && presentedMenu.ForegroundNotice(startup) == sample,
+                    "return to gameplay still requires a new presentation, independent of the notice");
+            }
             if (path == Initial) lastFrame.store(GetTickCount64() - 301);
             if (path == BeforeCommit) presentedMenu.ConfirmNotice(++menuSerial, sample, false);
             if (path == AfterCommit) observing.store(false);
             if (path == Idle) std::atomic_store(&noticePixels, std::shared_ptr<const NoticePixels>{});
+            if (path == FinalGate || closing)
+                Check(!MenuHostAvailable(false, blocked, true, 140, focused),
+                    "a late loss while parked or dismissed cannot be undone by rapid refocus");
             UpdateStandaloneNotice(game, false, [&] { return path != Refresh; });
             Check(!IsWindowVisible(popup) && !g_menuOverlay.VisibleMenu() && !presentedMenu.Read().geometry &&
                 !presentedMenu.ForegroundNotice(std::atomic_load(&noticePixels)).pixels,
@@ -1701,6 +1732,23 @@ namespace
             presentedMenu.ConfirmNotice(++menuSerial, {}, false);
             CloseMenu();
         }
+        // The same foreground and presentation checks apply with no menu
+        // session at all, even if a screen stack cannot be classified.
+        presentedMenu.ConfirmNotice(++menuSerial, sample, true);
+        lastFrame.store(GetTickCount64());
+        for (const auto screen : {State::Uncertain, State::MinecraftScreen, State::Uncertain})
+        {
+            UpdateMenuOverlay(game, focused, [screen] { return screen; });
+            Check(!MenuHostAvailable(true, screen, false, 150, focused), "a standalone banner grants no input");
+            UpdateStandaloneNotice(game, false, focused);
+            Check(g_menuOverlay.HasNotice() && !g_menuOverlay.VisibleMenu() && !g_menuOverlay.Artwork() &&
+                presentedMenu.ForegroundNotice(startup) == sample, "standalone startup survives a native transition");
+        }
+        presentedMenu.ConfirmNotice(++menuSerial, sample, true, g_menuOverlay.Window());
+        UpdateStandaloneNotice(game, false, focused);
+        Check(!g_menuOverlay.Window() && !presentedMenu.ForegroundNotice(startup).pixels,
+            "a different window cannot supply the foreground notice");
+        presentedMenu.ConfirmNotice(++menuSerial, {}, false);
         std::atomic_store(&noticePixels, previousNotice);
         menupresent::window.store(previousWindow);
         observing.store(previousObserving);

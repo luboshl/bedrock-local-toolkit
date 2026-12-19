@@ -4454,7 +4454,9 @@ namespace
         const auto sample = presentedMenu.ForegroundNotice(active);
         const auto eligible = [&]
         {
+            DWORD process = 0;
             return game && game == menupresent::window.load() && observing.load() &&
+                GetWindowThreadProcessId(game, &process) && process == GetCurrentProcessId() &&
                 focused() && FreshPresentation(GetTickCount64(), lastFrame.load()) &&
                 presentedMenu.ForegroundNotice(std::atomic_load(&noticePixels)).pixels == sample.pixels;
         };
@@ -4475,20 +4477,10 @@ namespace
         UpdateStandaloneNotice(game, false, [game] { return MenuFocused(game); });
     }
 
-    template<typename Focused>
-    void ParkForNativeScreen(HWND game, Focused focused)
-    {
-        // Replace the visible menu with just the verified foreground banner
-        // on the same surface. A native screen can stop further game frames.
-        menupresent::presentedMenu.SetPassive({});
-        UpdateStandaloneNotice(game, true, focused);
-    }
-
-    void ClearMenuFrame()
+    void ResetMenuFrame()
     {
         menupresent::drawing.store(false);
         g_menuSession = menupresent::presentedMenu.Reset();
-        UpdateStandaloneNotice(menupresent::window.load());
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuVisibility = {};
         g_menuOpeningPending = false;
@@ -4497,6 +4489,29 @@ namespace
         g_displayedPage.reset();
         g_outgoingPage.reset();
         g_pendingNavigation.reset();
+    }
+
+    void ClearMenuFrame()
+    {
+        ResetMenuFrame();
+        UpdateStandaloneNotice(menupresent::window.load());
+    }
+
+    // A native screen can pass through an unreadable stack while the game
+    // keeps presenting. Neither state authorizes menu input. The verified
+    // foreground notice remains independently eligible, even if this was
+    // the last game frame or a menu close was in progress.
+    template<typename Focused>
+    void ParkForBlockedScreen(HWND game, Focused focused)
+    {
+        if (g_menuOpen.load()) SuspendMenu(true);
+        else
+        {
+            ResetMenuFrame();
+            DropPendingMenuInput();
+        }
+        menupresent::presentedMenu.SetPassive({});
+        UpdateStandaloneNotice(game, true, focused);
     }
 
     bool RestoreMenuLayers(const MenuState& state)
@@ -4564,27 +4579,33 @@ namespace
         return screens::ReadState();
     }
 
-    bool MenuHostAvailable(bool focused, screens::State screen, bool ready, ULONGLONG now)
+    template<typename ReadFocus>
+    bool MenuHostAvailable(bool focused, screens::State screen, bool ready, ULONGLONG now, ReadFocus readFocus)
     {
         const bool gameplay = screen == screens::State::Gameplay;
-        if (g_menuOpen.load() && (!focused || !gameplay))
+        const auto game = menupresent::window.load();
+        if (!focused)
         {
-            const bool native = focused && screen == screens::State::MinecraftScreen;
-            SuspendMenu(native);
-            if (g_menuOverlay.VisibleMenu())
+            // A late loss also invalidates a standalone sample. Refocusing
+            // before the end of the tick must not revive it without a frame.
+            if (!g_menuOpen.load() && std::atomic_load(&menupresent::noticePixels))
+                menupresent::presentedMenu.ConfirmNotice(++menupresent::menuSerial, {}, false);
+            if (g_menuOpen.load())
             {
-                const auto game = menupresent::window.load();
-                if (native) ParkForNativeScreen(game, [game] { return MenuFocused(game); });
-                else if (focused) HideMenuOverlay();
-                else if (g_menuOverlay.HasNotice())
+                SuspendMenu();
+                if (g_menuOverlay.VisibleMenu() && g_menuOverlay.HasNotice())
                 {
-                    // Focus changed after the overlay tick. Do not leave a
-                    // foreground-only banner on the passive menu.
                     const auto valid = [game] { return ReadMenuHost(game) == screens::State::Gameplay; };
                     if (g_menuOverlay.SyncVisible(game, {}, valid) != S_OK) HideMenuOverlay();
                 }
+                g_menuResumeDeadline = 0;
+                return false;
             }
-            if (!focused || native)
+        }
+        else if (!gameplay && (g_menuOpen.load() || menupresent::drawing.load()))
+        {
+            ParkForBlockedScreen(game, readFocus);
+            if (screen == screens::State::MinecraftScreen)
             {
                 g_menuResumeDeadline = 0;
                 return false;
@@ -4602,6 +4623,12 @@ namespace
         CloseMenu();
         DropPendingMenuInput();
         return false;
+    }
+
+    bool MenuHostAvailable(bool focused, screens::State screen, bool ready, ULONGLONG now)
+    {
+        return MenuHostAvailable(focused, screen, ready, now,
+            [] { return MenuFocused(menupresent::window.load()); });
     }
 
     void AdvanceMenuClose(double now)
@@ -4931,16 +4958,10 @@ namespace
         };
         const auto interrupt = [&]
         {
-            if (host == State::MinecraftScreen && focused() && g_menuOpen.load())
-            {
-                SuspendMenu(true);
-                ParkForNativeScreen(game, focused);
-            }
+            if (focused()) ParkForBlockedScreen(game, focused);
             else
             {
-                // A closing fade no longer has an open menu to suspend.
-                if (!g_menuOpen.load() && (lostFocus || host == State::Uncertain))
-                    presentedMenu.ConfirmNotice(++menuSerial, {}, false);
+                if (!g_menuOpen.load()) presentedMenu.ConfirmNotice(++menuSerial, {}, false);
                 InterruptMenuOverlay(game, hostValid);
             }
         };

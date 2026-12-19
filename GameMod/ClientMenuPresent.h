@@ -281,19 +281,20 @@ namespace clientmenu
 
             // Notice-only frames can precede the first interactive frame on
             // activation. Track the actual game sample separately from input.
-            void ConfirmNotice(uint64_t serial, const NoticeSample& sample, bool visible)
+            void ConfirmNotice(uint64_t serial, const NoticeSample& sample, bool visible, HWND game = window.load())
             {
                 std::lock_guard lock(mutex_);
                 if (serial <= noticeSerial_) return;
                 noticeSerial_ = serial;
                 notice_ = visible ? sample : NoticeSample{};
+                noticeWindow_ = game;
                 notice_.serial = serial;
             }
 
             NoticeSample ForegroundNotice(const std::shared_ptr<const NoticePixels>& active)
             {
                 std::lock_guard lock(mutex_);
-                return active && notice_.retained &&
+                return active && notice_.retained && noticeWindow_ == window.load() &&
                     (active == notice_.pixels || active->outgoing == notice_.pixels) ? notice_ : NoticeSample{};
             }
 
@@ -457,6 +458,7 @@ namespace clientmenu
             MenuInput visible_;
             MenuFrame shown_, handoff_, pending_;
             NoticeSample notice_;
+            HWND noticeWindow_ = nullptr;
             uint64_t noticeSerial_ = 0;
             std::optional<LARGE_INTEGER> firstShown_;
             uint64_t session_ = 0, last_ = 0;
@@ -588,7 +590,7 @@ namespace clientmenu
                 // worker can confirm visibility of retained sharp pixels.
                 if (!visible || !sampledNotice.retained)
                     notice->Presented(progress, drawn, result, foreground, now, menuFrame.serial);
-                presentedMenu.ConfirmNotice(menuFrame.serial, sampledNotice, visible);
+                presentedMenu.ConfirmNotice(menuFrame.serial, sampledNotice, visible, gameWindow);
             }
             presentedMenu.Submit(menuFrame, drawn, result, foreground);
             if (foreground && result == S_OK)

@@ -253,16 +253,10 @@ namespace clientmenu
             if (menu) DrawMenu(canvas, size, menu, opacity, offset);
             if (recorded_.pixels)
             {
-                // One full sharp banner, including the area outside the menu.
-                // Menu arrival or dismissal never transfers pixels between surfaces.
-                D2D1_MATRIX_3X2_F saved{};
-                canvas->GetTransform(&saved);
-                canvas->SetTransform(D2D1::Matrix3x2F::Scale(float(size.width) / recorded_.size.width,
-                    float(size.height) / recorded_.size.height) * saved);
+                // Keep the verified pose, but lay out the capsule in current
+                // client pixels. Scaling the old viewport distorts the avatar.
                 NoticeSample::Draw(canvas, banner_.Get(), D2D1::RectF(0, 0,
-                    float(recorded_.size.width), float(recorded_.size.height)),
-                    recorded_.progress, recorded_.pixels->animation.kind);
-                canvas->SetTransform(saved);
+                    float(size.width), float(size.height)), recorded_.progress, recorded_.pixels->animation.kind);
             }
         }
     };

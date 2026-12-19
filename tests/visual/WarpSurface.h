@@ -118,7 +118,7 @@ public:
     // Exercise the real retained artwork on a transparent D2D target, then
     // apply the same premultiplied source-over operation as desktop composition.
     static void Composite(std::vector<BYTE>& scene, const std::shared_ptr<const clientmenu::MenuPixels>& menu,
-        const clientmenu::NoticeSample& sample)
+        const clientmenu::NoticeSample& sample, D2D1_SIZE_U size = {})
     {
         Ptr<ID3D11Device> graphics;
         Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -129,7 +129,9 @@ public:
         Ptr<ID2D1Device> drawing;
         Check(D2D1CreateDevice(dxgi.Get(), nullptr, &drawing), "Overlay drawing");
         Check(drawing->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas), "Overlay context");
-        const auto size = menu ? D2D1::SizeU(menu->width, menu->height) : sample.size;
+        if (!size.width) size = menu ? D2D1::SizeU(menu->width, menu->height) : sample.size;
+        if (scene.size() != size_t(size.width) * size.height * 4)
+            throw std::runtime_error("Overlay and scene dimensions differ");
         const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
         Ptr<ID2D1Bitmap1> target, cpu;
         Check(canvas->CreateBitmap(size, nullptr, 0, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,

@@ -230,6 +230,42 @@ namespace
 
     // Exercise production layout, hit testing, navigation and animation with
     // fixed data. No input is sent and no settings are loaded or saved.
+#ifdef VISUAL_NOTICE_SAMPLE
+    void CheckNoticeResize(Canvas from, Canvas to, Painter& painter, const View& home,
+        const std::shared_ptr<const NoticePixels>& notice)
+    {
+        WarpSurface previous(from.width, from.height, from.Background({}));
+        WarpSurface reference(to.width, to.height, to.Background({}));
+        auto menu = std::make_shared<MenuPixels>();
+        menu->width = to.width;
+        menu->height = to.height;
+        menu->blur = 3;
+        menu->bgra = to.Empty();
+        Require(MenuOverlay::Paint(menu->bgra.data(), to.width, to.height, painter, home, 0, false),
+            "Cannot paint resized Home");
+        for (const int elapsed : {80, 300, 5390})
+        {
+            const double time = notice->animation.start + elapsed;
+            NoticeSample held;
+            previous.Render({}, notice, 0, false, &held, time, true);
+            Require(held.retained && held.progress == notice->Progress(time), "Missing pre-resize sample");
+            // Only the independent reference sees a new game frame. Repaint
+            // the old sharp sample over the same scene at the new client size.
+            for (const bool overlap : {false, true})
+            {
+                const auto page = overlap ? menu : nullptr;
+                auto actual = reference.Render(page, notice, 0, false, nullptr, time, true);
+                const auto expected = reference.Render(page, notice, 0, true, nullptr, time);
+                WarpSurface::Composite(actual, page, held, D2D1::SizeU(to.width, to.height));
+                Require(Differences(actual, expected, 3) == 0,
+                    "Retained startup layout differs from a fresh current-size render");
+            }
+        }
+        std::printf("Standalone and Home startup resize matched from %dx%d to %dx%d during entry, hold and exit\n",
+            from.width, from.height, to.width, to.height);
+    }
+#endif
+
     Pixels DrawFrame(Canvas size, Painter& painter, WarpSurface& surface,
         const std::wstring& scene, float t, int blur)
     {
@@ -425,6 +461,9 @@ namespace
                 "Cannot paint Home behind the startup notice");
             menu->blur = float(blur);
 #ifdef VISUAL_NOTICE_SAMPLE
+            CheckNoticeResize({640, 360}, {480, 720}, painter, home, notice);
+            CheckNoticeResize({640, 360}, {320, 960}, painter, home, notice);
+            CheckNoticeResize({320, 960}, {640, 360}, painter, home, notice);
             for (const int elapsed : {130, 300})
             {
                 const double time = notice->animation.start + elapsed;

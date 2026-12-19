@@ -255,7 +255,7 @@ namespace
         monitor.Poll('6', false, 520);
         monitor = {};
         QueueZoomWheel(WHEEL_DELTA);
-        g_getAsyncKeyStateTarget = &g_zoom;
+        g_asyncKey.entry.target = &g_zoom;
         g_originalGetAsyncKeyState = [](int) -> SHORT { return 0; };
         RecoverZoomInput();
         Check(g_zoom.restoring && g_zoom.transitionTargetValue == 70 && !TakeZoomWheelInput().steps &&
@@ -267,7 +267,7 @@ namespace
         RecoverZoomInput();
         Check(g_zoomKeyDown && ShortcutNeedsRelease(g_zoomConfig.zoomKey) && !g_zoom.active,
             "a newly held Zoom key during recovery is latched from native state without activation");
-        g_getAsyncKeyStateTarget = nullptr;
+        g_asyncKey.entry.target = nullptr;
         g_originalGetAsyncKeyState = nullptr;
         g_zoomKeyDown = 0;
         ObserveShortcut(g_zoomConfig.zoomKey, false, false);
@@ -792,6 +792,14 @@ namespace
         Check(!session.animation.announced && !session.gate && !std::atomic_load(&menupresent::noticePixels),
             "focus loss before presentation withdraws the pending banner without consuming it");
         stale->Presented(1, S_OK, S_OK, true, 50);
+        auto delayed = std::make_shared<NoticePixels>();
+        session.BeginAnimation(*delayed, false, {}, 100);
+        delayed->Presented(delayed->Progress(150), S_OK, S_OK, true, 150);
+        Check(delayed->Progress(8000) == 1, "a long stall at the leading edge cannot spend the hold");
+        delayed->Presented(1, S_OK, S_OK, true, 8000);
+        delayed->Presented(1, S_OK, S_OK, true, 8900);
+        Check(delayed->Progress(13000) == 1 && delayed->Progress(13220) == 0,
+            "a late full banner gets exactly one five-second hold");
         auto pixels = std::make_shared<NoticePixels>();
         pixels->animation.Update(true, false, 100);
         Check(pixels->Progress(400) == 1, "standalone composition can sample the fully visible startup hold");
@@ -1015,7 +1023,7 @@ namespace
                 presentation.Complete(rendered, S_OK, S_OK, true, now);
                 const auto input = presentation.Read();
                 const auto& rect = direction < 0 ? layout.Find(MenuNametag)->rect : layout.Find(ActivationKey)->rect;
-                const int x = int(rect.X + rect.Width / 2 + *rendered.offset * kPageTravel * layout.panel.Width);
+                const int x = int(rect.X + rect.Width / 2 + PageTravel(*rendered.offset) * layout.panel.Width);
                 const int y = int(rect.Y + rect.Height / 2);
                 Check(input.Offset() == *rendered.offset && (input.Hit(x, y, 1280, 720) >= 0) == (i > 0),
                     "presented motion and hit testing use the same transform");
@@ -1923,6 +1931,12 @@ namespace
                 const auto last = lastDraw.load();
                 const auto popup = g_menuOverlay.Window();
                 Check(old.geometry == bitmap->geometry && popup, "first presentation is interactive");
+                Check(GetWindow(popup, GW_OWNER) == game && !(GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_TOPMOST),
+                    "the menu belongs to the game and is not globally topmost");
+                const HWND cover = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", nullptr,
+                    WS_POPUP | WS_VISIBLE, 200, 150, 100, 100, nullptr, nullptr, nullptr, nullptr);
+                Check(cover && SetWindowPos(cover, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE),
+                    "put another window above the game and menu");
                 for (const POINT pt : {POINT{-400, -70}, POINT{200, 150}})
                 {
                     Check(SetWindowPos(game, nullptr, pt.x, pt.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE),
@@ -1933,7 +1947,10 @@ namespace
                         g_menuOverlay.Artwork() == bitmap && g_menuOverlay.Opacity() == .35f &&
                         presentedMenu.Read().geometry == old.geometry && lastDraw.load() == last,
                         "an idle foreground move preserves the presented artwork, input and clocks");
+                    Check(GetWindow(game, GW_HWNDPREV) == popup && GetWindow(popup, GW_HWNDPREV) == cover,
+                        "the covering window stays above the menu when the game moves");
                 }
+                DestroyWindow(cover);
 
                 QueueMenuMouse({MenuMouseEvent::Left, 320, 80, 0, old});
                 g_menuKeysPending = {VK_ESCAPE, VK_RETURN};
@@ -2320,6 +2337,19 @@ namespace
 
     void TestMenuBlur()
     {
+        const auto& mask = NoticePixels::StartupMask();
+        for (int i = 0; i < 32; ++i)
+        {
+            const auto alpha = mask[i * NoticePixels::maskWidth + 306];
+            // Horizontal symmetry is measured across a half-pixel
+            // displacement from the center of the rounded end caps.
+            Check(std::abs(int(alpha) - mask[132 * NoticePixels::maskWidth + i]) <= 1 &&
+                mask[132 * NoticePixels::maskWidth + i] == mask[132 * NoticePixels::maskWidth + 611 - i] &&
+                alpha == mask[(263 - i) * NoticePixels::maskWidth + 306] &&
+                alpha <= mask[(i + 1) * NoticePixels::maskWidth + 306] &&
+                (i || !alpha) && (i != 31 || (alpha >= 254 && mask[32 * NoticePixels::maskWidth + 306] == 255)),
+                "startup blur follows the same continuous symmetric glow at every edge");
+        }
         MenuPixels menu{};
         for (const float strength : {0.f, 3.f, 8.f})
         {
@@ -3327,7 +3357,7 @@ namespace
         ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
         ULONG STDMETHODCALLTYPE Release() override
         {
-            guardedRelease = InterlockedCompareExchange(&g_mouseReadingCallbacks, 0, 0) > 0;
+            guardedRelease = InterlockedCompareExchange(&g_inputCallbacks, 0, 0) > 0;
             return --references;
         }
         void STDMETHODCALLTYPE GetDevice(IGameInputDevice** device) override
@@ -3373,13 +3403,36 @@ namespace
         return true;
     }
 
+    __declspec(noinline) uint32_t STDMETHODCALLTYPE FixtureKeysV2(void*, uint32_t count, GameInputKeyState* keys)
+    {
+        if (keys && count) keys->virtualKey = 'A';
+        return keys ? count : 0;
+    }
+
     void TestMouseReadingLifetime()
     {
         const auto module = GetModuleHandleW(nullptr);
         const auto base = reinterpret_cast<uintptr_t>(module);
         const auto size = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base +
             reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew)->OptionalHeader.SizeOfImage;
-        const auto restore = [&] { return RestoreMouseReadingHooks(module, size); };
+        const auto restore = [&] { return RestoreInputHooks(module, size); };
+        auto user = GetModuleHandleW(L"user32.dll");
+        for (auto name : {"GetRawInputData", "GetKeyboardState"})
+        {
+            auto method = reinterpret_cast<void*>(GetProcAddress(user, name));
+            std::array<BYTE, 16> entry{};
+            Check(method && nametag::Read(reinterpret_cast<uintptr_t>(method), entry.data(), entry.size()),
+                "read the system input entry");
+            if (entry[0] == 0xff && entry[1] == 0x25)
+            {
+                auto expected = InputHook::ExpectedForwarder(method, user);
+                Check(GraphicsHook::VerifiedForwarder(method, user, entry, expected) &&
+                    !GraphicsHook::VerifiedForwarder(method, user, entry, nullptr) &&
+                    !GraphicsHook::VerifiedForwarder(method, user, entry, GetProcAddress(user, name)) &&
+                    !GraphicsHook::VerifiedForwarder(method, module, entry, expected),
+                    "accept only the expected forwarding target in the owning system image");
+            }
+        }
         Check(MH_Initialize() == MH_OK, "initialize local mouse reading fixtures");
         auto& v0 = g_mouseReadingV0;
         auto& v2 = g_mouseReadingV2;
@@ -3402,7 +3455,7 @@ namespace
         auto primary = std::async(std::launch::async, [&] { return FilteredGameInputGetMouseState(&first, &state); });
         auto secondary = std::async(std::launch::async, [&] { return FilteredGameInputV2GetMouseState(&second, &newer); });
         HANDLE entered[]{first.entered, second.entered};
-        Check(WaitForMultipleObjects(2, entered, TRUE, 3000) == WAIT_OBJECT_0 && g_mouseReadingCallbacks == 2,
+        Check(WaitForMultipleObjects(2, entered, TRUE, 3000) == WAIT_OBJECT_0 && g_inputCallbacks == 2,
             "both real callbacks are blocked in metadata lookup");
         g_menuOpen.store(false);
         v0.entry.installed[1] ^= 1;
@@ -3414,11 +3467,11 @@ namespace
             "disabled hooks retain both originals while metadata lookups are pending");
         SetEvent(first.resume);
         Check(primary.get() && state.wheelY == 480 && state.positionX == 217 && first.guardedRelease &&
-            first.references == 1 && g_mouseReadingCallbacks == 1 && !restore(),
+            first.references == 1 && g_inputCallbacks == 1 && !restore(),
             "a completed V0 preserves state and the pending V2 keeps restoration blocked");
         SetEvent(second.resume);
         Check(secondary.get() && newer.wheelY == -240 && newer.positionX == -901 &&
-            second.guardedRelease && second.references == 1 && !g_mouseReadingCallbacks,
+            second.guardedRelease && second.references == 1 && !g_inputCallbacks,
             "V2 finishes its COM release before leaving the callback guard");
         v2.entry.before[1] ^= 1;
         Check(!restore() && v0.entry.target && v2.entry.target, "verify restored bytes before freeing either hook");
@@ -3440,6 +3493,28 @@ namespace
         Check(restore() && restore() && !v0.runtime && !v2.runtime && !v2.entry.target &&
             !g_originalGameInputV2GetMouseState && MH_Uninitialize() == MH_OK,
             "retry removes exactly the remaining disabled hook and releases runtime ownership");
+        for (int launch = 0; launch < 3; ++launch)
+        {
+            Check(MH_Initialize() == MH_OK && g_keysV2.Install(reinterpret_cast<void*>(&FixtureKeysV2),
+                reinterpret_cast<void*>(&FilteredGameInputV2GetKeyState), g_originalGameInputV2GetKeyState),
+                "a fresh keyboard hook can start in the same process");
+            {
+                InputCallback pending;
+                Check(!restore() && !g_keysV2.entry.enabled && g_originalGameInputV2GetKeyState && g_keysV2.runtime,
+                    "an outstanding input call keeps disabled keyboard code and runtime alive");
+            }
+            Check(restore() && !g_keysV2.entry.target && !g_originalGameInputV2GetKeyState && !g_keysV2.runtime &&
+                MH_Uninitialize() == MH_OK, "detach drains keyboard code before reinitialization");
+        }
+        static uintptr_t slot = 1;
+        Check(!ReplaceImportAddress(&slot, 2, &first) && ReplaceImportAddress(&slot, 1, &first) && slot == reinterpret_cast<uintptr_t>(&first),
+            "record the owned import before detach");
+        slot = 3;
+        Check(!RestoreInputImports() && slot == 3 && g_inputImportPatchCount == 1,
+            "a foreign replacement remains untouched and keeps restoration pending");
+        slot = reinterpret_cast<uintptr_t>(&first);
+        Check(RestoreInputImports() && slot == 1 && g_inputImportPatchCount == 0,
+            "retry restores the owned import and releases the record");
         g_menuOpen.store(open);
     }
 
@@ -4106,9 +4181,9 @@ namespace
             state.originalValue = normal;
             state.displayedValue = 15;
             ClearZoomWheelInput();
-            const auto limit = (std::min)(normal, kZoomMaximumFov);
+            const auto limit = kZoomMaximumFov;
             Check(ScheduleZoomWheelTransition(state, -100, 0) && state.transitionTargetValue == limit,
-                "outward wheel travel ends at the original or responsive ceiling");
+                "outward travel can pass the native FOV up to the responsive ceiling");
             state.displayedValue = limit;
             state.transitionActive = false;
             PublishWheelLimit(state);
@@ -4124,7 +4199,8 @@ namespace
         FovZoomState wide;
         wide.originalValue = 30;
         wide.displayedValue = 90;
-        Check(!ScheduleZoomWheelTransition(wide, -1, 0) && ScheduleZoomWheelTransition(wide, 1, 0) &&
+        Check(ScheduleZoomWheelTransition(wide, -1, 0) && wide.transitionTargetValue > 90 &&
+            ScheduleZoomWheelTransition(wide, 1, 0) &&
             wide.transitionStartValue == 90 && wide.transitionTargetValue > 86 && wide.transitionTargetValue < 90,
             "a wider preset permits immediate inward travel without jumping to the normal FOV");
         for (auto mode : {ZoomTransition::Preset, ZoomTransition::Wheel, ZoomTransition::Restore})
@@ -4427,6 +4503,7 @@ namespace
         using zoom::motion::ReleaseDuration;
         Check(ReleaseDuration(70, 15, 25, 5, 400, 200) == 300 &&
             ReleaseDuration(70, 8, 30, 5, 137, 137) == 137 &&
+            ReleaseDuration(70, 50, 30, 5, 200, 200) == 100 &&
             ReleaseDuration(70, 5, 90, 5, 80, 320) == 320 &&
             ReleaseDuration(70, 5, 5, 5, 80, 320) == 80 &&
             ReleaseDuration(70, 12, 22, 2, 140, 180) == 160, "arbitrary presets, stops and duration pairs");
@@ -4503,10 +4580,10 @@ namespace
         next.zoomOutEnabled = true;
         for (const SHORT direction : {SHORT{-1}, SHORT{1}})
         {
-            const auto stop = direction > 0 ? kZoomMinimumFov : g_zoom.originalValue;
+            const auto stop = direction > 0 ? kZoomMinimumFov : kZoomMaximumFov;
             fixture.Value(stop);
             g_zoom.displayedValue = stop;
-            next.firstPersonFov = direction > 0 ? 20.f : 50.f;
+            next.firstPersonFov = direction > 0 ? 20.f : 55.f;
             ApplyLiveZoomConfig(next);
             QueueZoomWheel(direction * 150);
             Check(g_zoom.transitionTargetValue == next.firstPersonFov && !TakeZoomWheelInput().steps &&
@@ -4717,6 +4794,30 @@ namespace
             BeginZoomRestoreTransition(300);
             finish(native);
         }
+        // Repeated releases and restarts must sample elapsed time, even
+        // when input arrives in rapid succession between animation ticks.
+        for (const bool ease : {false, true})
+        {
+            g_zoomConfig.easeOut = ease;
+            g_zoomConfig.zoomOutDurationMs = 200;
+            for (int i = 1; i <= 50; ++i)
+            {
+                begin(70, 25);
+                AdvanceZoomTransition(i);
+                const auto shown = fixture.Value();
+                BeginZoomRestoreTransition(i);
+                Check(std::abs(g_zoom.transitionDurationMs - 200. * (70 - shown) / 45) < .001 &&
+                    !g_captureZoomWheel, "the release uses actual travel even with matching durations");
+                AdvanceZoomTransition(i + g_zoom.transitionDurationMs / 2);
+                StartZoomPreset(25, i + 100);
+                Check(g_captureZoomWheel && g_zoom.transitionStartValue == fixture.Value(),
+                    "a new press uses the current sample without waiting for restoration");
+                AdvanceZoomTransition(i + 110);
+                BeginZoomRestoreTransition(i + 110);
+                finish(70);
+            }
+            g_zoomConfig.zoomOutDurationMs = 300;
+        }
         begin(110, 25);
         AdvanceZoomTransition(200);
         BeginZoomRestoreTransition(200);
@@ -4886,6 +4987,16 @@ int wmain(int argc, wchar_t** argv)
         TestNoticePresentation();
         TestClosingGateContention();
         TestInterruptedStartup();
+        g_mouseReadingV0.entry.enabled = g_mouseReadingV0.entry.verified = true;
+        g_keysV0.entry.enabled = g_keysV0.entry.verified = true;
+        Check(GameInputReady(true) && !GameInputReady(false),
+            "legacy GameInput readiness cannot suppress the next V2 probe");
+        g_mouseReadingV2.entry.enabled = g_mouseReadingV2.entry.verified = true;
+        Check(!GameInputReady(false), "a mixed runtime still needs the V2 keyboard");
+        g_keysV2.entry.enabled = g_keysV2.entry.verified = true;
+        Check(GameInputReady(false), "a later V2 reading completes startup");
+        g_keysV0 = g_keysV2 = {};
+        g_mouseReadingV0 = g_mouseReadingV2 = {};
         TestMenuBlur();
         TestPresentationClock();
         TestCommittedMenuBlur();

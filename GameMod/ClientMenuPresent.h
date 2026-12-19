@@ -7,6 +7,7 @@
 #include "vendor/minhook/include/MinHook.h"
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <intrin.h>
 #include <mutex>
 #include <optional>
@@ -24,8 +25,22 @@ namespace clientmenu
         bool enabled = false;
         bool verified = false;
 
+        static bool VerifiedForwarder(void* method, HMODULE owner, const std::array<BYTE, 16>& code,
+            FARPROC expected)
+        {
+            if (!expected || code[0] != 0xff || code[1] != 0x25) return false;
+            int32_t displacement = 0;
+            std::memcpy(&displacement, code.data() + 2, sizeof(displacement));
+            const auto slot = reinterpret_cast<uintptr_t>(method) + 6 + displacement;
+            MEMORY_BASIC_INFORMATION memory{};
+            FARPROC destination = nullptr;
+            return VirtualQuery(reinterpret_cast<void*>(slot), &memory, sizeof(memory)) &&
+                memory.Type == MEM_IMAGE && memory.AllocationBase == owner &&
+                nametag::Read(slot, &destination, sizeof(destination)) && destination == expected;
+        }
+
         template<typename Method>
-        bool Install(void* method, HMODULE owner, void* detour, Method& original)
+        bool Install(void* method, HMODULE owner, void* detour, Method& original, FARPROC expectedForwarder = nullptr)
         {
             MEMORY_BASIC_INFORMATION memory{};
             if (!owner || !VirtualQuery(method, &memory, sizeof(memory)) ||
@@ -35,7 +50,8 @@ namespace clientmenu
                 return false;
             // Reject pre-existing jump patches and verify the prologue again before enabling.
             if (before[0] == 0xe9 || before[0] == 0xeb || before[0] == 0xcc ||
-                (before[0] == 0xff && before[1] == 0x25)) return false;
+                (before[0] == 0xff && before[1] == 0x25 &&
+                    !VerifiedForwarder(method, owner, before, expectedForwarder))) return false;
             if (MH_CreateHook(method, detour, &trampoline) != MH_OK) return false;
             target = method;
             original = reinterpret_cast<Method>(trampoline);
@@ -122,7 +138,7 @@ namespace clientmenu
         float Offset() const { return presentedOffset.value_or(geometry ? geometry->offset : 0); }
         float PageX(float x) const
         {
-            return x - presentedOffset.value_or(0) * kPageTravel * geometry->layout.panel.Width;
+            return x - PageTravel(presentedOffset.value_or(0)) * geometry->layout.panel.Width;
         }
 
         bool MatchesClient(int width, int height) const
@@ -249,6 +265,7 @@ namespace clientmenu
                 }
                 if (lastShown && shown_.bitmap) handoff_ = shown_;
                 else if (!resuming && !lastShown) handoff_ = {};
+                passive_.store(handoff_.bitmap != nullptr);
                 visible_ = {};
                 shown_ = {};
                 firstShown_.reset();
@@ -314,12 +331,13 @@ namespace clientmenu
             {
                 std::lock_guard lock(mutex_);
                 handoff_ = {image, opacity};
+                passive_.store(image != nullptr);
             }
 
             bool HasPassive()
             {
-                std::lock_guard lock(mutex_);
-                return handoff_.bitmap != nullptr;
+                // Ordinary gameplay, including Zoom, needs no menu lock.
+                return passive_.load();
             }
 
             std::optional<LARGE_INTEGER> FirstShown()
@@ -433,6 +451,7 @@ namespace clientmenu
                     if (current && shown_.bitmap)
                     {
                         handoff_ = {};
+                        passive_.store(false);
                         if (!firstShown_) QueryPerformanceCounter(&firstShown_.emplace());
                         if (rendered.offset && slideId_ != rendered.bitmap->slide.start)
                         {
@@ -455,6 +474,7 @@ namespace clientmenu
                 return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
             }
             double slideId_ = -1, slideStarted_ = 0;
+            std::atomic<bool> passive_{false};
             MenuInput visible_;
             MenuFrame shown_, handoff_, pending_;
             NoticeSample notice_;

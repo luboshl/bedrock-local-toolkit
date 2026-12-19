@@ -129,8 +129,17 @@ internal static class ModuleStartup
             cancellationToken.ThrowIfCancellationRequested();
             if (clock.Elapsed >= timeout)
                 throw new TimeoutException("Timed out waiting for safe toolkit shutdown. Minecraft was left running.");
-            if (!loaded()) return true;
-            if (active()) return false;
+            try
+            {
+                if (!loaded()) return true;
+                if (active()) return false;
+            }
+            catch (Exception ex) when (ex is Win32Exception { NativeErrorCode: 299 or 24 } or IOException)
+            {
+                // A changing module list can return ERROR_PARTIAL_COPY or
+                // ERROR_BAD_LENGTH during unload. Retry within this deadline.
+                // A path mismatch, denied access or other error still fails.
+            }
             cancellationToken.WaitHandle.WaitOne(50);
         }
     }

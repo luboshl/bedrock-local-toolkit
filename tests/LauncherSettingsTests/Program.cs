@@ -25,6 +25,22 @@ try
     var polls = 0;
     Check(ModuleStartup.NeedsStart(() => ++polls < 3, () => false, CancellationToken.None, TimeSpan.FromSeconds(2))
           && polls == 3, "closing waits for actual unload, then permits one fresh start");
+    polls = 0;
+    Check(ModuleStartup.NeedsStart(() => ++polls switch
+        {
+            1 => throw new System.ComponentModel.Win32Exception(299),
+            2 => true,
+            3 => throw new System.ComponentModel.Win32Exception(24),
+            _ => false
+        }, () => false, CancellationToken.None, TimeSpan.FromSeconds(2)) && polls == 4,
+        "an unloading module can transiently invalidate the list before a fresh start");
+    try
+    {
+        ModuleStartup.NeedsStart(() => throw new System.ComponentModel.Win32Exception(5), () => false,
+            CancellationToken.None, TimeSpan.FromSeconds(1));
+        throw new Exception("access denial was ignored");
+    }
+    catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 5) { }
     Check(!ModuleStartup.NeedsStart(() => true, () => true, CancellationToken.None, TimeSpan.FromSeconds(2)),
         "an active worker is reused without starting a second one");
     polls = 0;

@@ -133,7 +133,7 @@ void TestLayout()
             settings.Show(page);
             const Layout pageLayout(width, height, settings);
             Check(pageLayout.panel.Equals(home.panel) && pageLayout.Find(Avatar)->rect.GetBottom() < pageLayout.viewport.Y &&
-                pageLayout.Find(Avatar)->rect.X > pageLayout.title.GetRight() && pageLayout.viewport.GetBottom() < pageLayout.panel.GetBottom(),
+                pageLayout.Find(Avatar)->rect.GetRight() < pageLayout.title.X && pageLayout.viewport.GetBottom() < pageLayout.panel.GetBottom(),
                 "all Settings pages share the expanded panel and preserve the header and viewport");
             for (const auto& item : pageLayout.items)
             {
@@ -164,10 +164,10 @@ void TestLayout()
             {
                 const auto& avatar = start.items.front().rect;
                 Check(std::abs(avatar.Y - start.panel.Y - left) < .01f &&
-                    std::abs(start.panel.GetRight() - avatar.GetRight() - left) < .01f &&
-                    avatar.X > start.title.GetRight() && avatar.Width < start.panel.Height * .2f &&
+                    std::abs(avatar.X - start.panel.X - left) < .01f &&
+                    avatar.GetRight() < start.title.X && avatar.Width < start.panel.Height * .2f &&
                     std::abs(start.title.X * 2 + start.title.Width - dimensions.first) < .01f,
-                    "small top-right portrait and centered title");
+                    "small top-left portrait and centered title");
             }
         }
         for (const auto& item : compact.items)
@@ -226,8 +226,8 @@ void TestLayout()
         "scroll reveals the last setting when rows overflow");
     const Layout entry(320, 200, nav, 0, 1);
     Check(entry.opacity == 0 && first.opacity == 1 &&
-        std::abs(entry.viewport.X - first.viewport.X - first.panel.Width * .20f) < .001f,
-        "Settings travel the last fifth from the right and fade in from zero");
+        std::abs(entry.viewport.X - first.viewport.X - first.panel.Width * .10f) < .001f,
+        "Settings travel the last tenth from the right and fade in from zero");
     const Layout middle(320, 200, nav, first.maxScroll / 2.f);
     Check(std::abs(first.scrollThumb.Y - first.viewport.Y) < .01f &&
         std::abs(last.scrollThumb.GetBottom() - last.viewport.GetBottom()) < .01f &&
@@ -264,7 +264,7 @@ void CheckFalloff(Gdiplus::Bitmap& bitmap, const Gdiplus::RectF& panel)
         Check(!pixel.GetR() && !pixel.GetG() && !pixel.GetB(), "the exterior effects are black");
         return int(pixel.GetA());
     };
-    Check(std::abs(alpha(bottom) - alpha(top)) <= 1 && alpha(bottom) > 90 && alpha(bottom) < 105,
+    Check(std::abs(alpha(bottom) - alpha(top)) <= 1 && alpha(bottom) > 102 && alpha(bottom) < 111,
         "an equally bright glow on both sides replaces the downward shadow");
     const float radius = panel.Height * .052f;
     for (const float side : {panel.X + radius, panel.GetRight() - radius})
@@ -330,7 +330,8 @@ void TestHudFit(HDC dc)
     constexpr UINT dpi = 144;
     constexpr LONG margin = 12;
     const HFONT font = toolkitfont::Create(dc, fpscounter::RasterHeight(31, dpi));
-    Check(font != nullptr, "select supersampled HUD font");
+    const HFONT fpsFont = toolkitfont::Create(dc, fpscounter::Dip(31, dpi));
+    Check(font && fpsFont, "select supersampled FOV and native FPS fonts");
     struct Capture
     {
         RECT fps{}, fov{};
@@ -340,7 +341,7 @@ void TestHudFit(HDC dc)
     {
         Capture result;
         const RECT client{0, 0, width, height};
-        Check(fpscounter::PaintHud(dc, font, client, fpscounter::HudLabel(fps, 60, fov ? 70.f : 0.f),
+        Check(fpscounter::PaintHud(dc, font, fpsFont, client, fpscounter::HudLabel(fps, 60, fov ? 70.f : 0.f),
             [&](RECT panel, SIZE size, const uint32_t* pixels, LONG pitch, bool right)
             {
                 Check(panel.left >= margin && panel.top >= margin && panel.bottom <= height - margin &&
@@ -382,6 +383,7 @@ void TestHudFit(HDC dc)
     const auto shortView = capture(1280, full.fps.bottom - full.fps.top + 2 * margin - 1, {});
     Check(shortView.fpsPixels.size() < full.fpsPixels.size(), "height limits also preserve client margins");
     DeleteObject(font);
+    DeleteObject(fpsFont);
 }
 
 void TestFpsInk(const wchar_t* fontPath)
@@ -493,11 +495,11 @@ void TestMenuOverlay(const Painter& painter)
     overlay.SyncVisible(game, {}, [&] { return valid; });
     ++snapshots;
     const auto popup = overlay.Window();
-    constexpr LONG_PTR styles = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    constexpr LONG_PTR styles = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
     Check((GetWindowLongPtrW(popup, GWL_EXSTYLE) & styles) == styles &&
-        GetForegroundWindow() == foreground && !GetWindow(popup, GW_OWNER) &&
+        GetForegroundWindow() == foreground && GetWindow(popup, GW_OWNER) == game &&
         WindowFromPoint({320, 180}) != popup,
-        "the passive menu neither activates nor takes mouse input or window ownership");
+        "the passive menu belongs to the game without taking focus or input");
     RECT rect{};
     const auto matches = [&]
     {
@@ -522,8 +524,8 @@ void TestMenuOverlay(const Painter& painter)
         show() && matches() && snapshots == 1, "follow negative desktop coordinates without repainting");
     Check(SetWindowPos(game, nullptr, 0, 0, 480, 720, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) &&
         show() && matches() && snapshots == 2, "repaint a resized client at the new dimensions");
-    Check(SetWindowPos(popup, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) &&
-        show() && (GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_TOPMOST), "recover a demoted passive menu");
+    Check(show() && !(GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_TOPMOST) &&
+        GetWindow(game, GW_HWNDPREV) == popup, "a resized passive menu stays immediately above its owner");
     refreshSelection(480, 720, true);
     refreshSelection(480, 720, true);
     view.navigation.Show(Page::General);
@@ -620,7 +622,9 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 incoming.opacity == returning.opacity &&
                 incoming.Find(Avatar)->rect.Width == page.Find(Avatar)->rect.Width &&
                 std::abs(incoming.Find(Avatar)->rect.X - page.Find(Avatar)->rect.X -
-                    offset * page.panel.Width * .2f) < .001f, "60 Hz motion mirrors position and opacity without resizing");
+                    offset * page.panel.Width * .1f) < .001f &&
+                std::abs(returning.Find(Avatar)->rect.X + returning.Find(Avatar)->rect.Width / 2 -
+                    (640 - offset * page.panel.Width * .2f)) < .001f, "60 Hz Settings entrance shortens only the incoming travel");
         }
     }
     for (const auto kind : {Notice::Started, Notice::Closing})

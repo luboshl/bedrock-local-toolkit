@@ -44,11 +44,32 @@ namespace clientmenu
         static constexpr UINT width = 864, height = 264;
         BYTE bgra[width * height * 4];
         Notification animation;
+
+        static constexpr UINT maskWidth = 612;
+        static const std::vector<BYTE>& StartupMask()
+        {
+            // Same 548 x 200 capsule and 32-pixel surround as the sharp
+            // raster. Cache one normalized opacity mask for every viewport.
+            static const auto mask = []
+            {
+                std::vector<BYTE> alpha(maskWidth * height);
+                for (UINT y = 0; y < height; ++y)
+                    for (UINT x = 0; x < maskWidth; ++x)
+                    {
+                        const float dx = (std::max)(0.f, std::abs(x + .5f - 306.f) - 174.f);
+                        const float dy = y + .5f - 132.f;
+                        const float distance = std::sqrt(dx * dx + dy * dy) - 100.f;
+                        alpha[y * maskWidth + x] = BYTE(255 * GlowProfile(distance, 31.5f) + .5f);
+                    }
+                return alpha;
+            }();
+            return mask;
+        }
         // Standalone composition samples the supplied timeline. A live
         // startup notice uses the first confirmed presentation as its origin.
         bool presentationTimed = false;
         std::shared_ptr<const NoticePixels> outgoing;
-        mutable std::atomic<ULONGLONG> firstPresented{0};
+        mutable std::atomic<ULONGLONG> firstPresented{0}, firstFull{0};
         mutable std::atomic<bool> failed{false};
         mutable std::mutex presentationMutex;
         mutable uint64_t lastAttempt = 0, lastShown = 0;
@@ -60,7 +81,13 @@ namespace clientmenu
             // Until the first successful frame, offer the same partially
             // visible leading edge. Preparation time cannot spend the hold.
             const auto first = firstPresented.load();
-            return animation.Progress(animation.start + (first ? (std::max)(16., now - first) : 16.));
+            // A foreground stall or focus loss can leave only the leading
+            // edge committed. Hold a complete frame before spending the hold.
+            const auto full = firstFull.load();
+            const auto elapsed = first ? (std::max)(16., now - first) : 16.;
+            const auto visible = full ? (std::min)(elapsed, Notification::kSlideMs + now - full) :
+                (std::min)(elapsed, Notification::kSlideMs);
+            return animation.Progress(animation.start + visible);
         }
 
         float Displayed() const
@@ -85,6 +112,8 @@ namespace clientmenu
             // A successful submission can still be fully above the top edge.
             ULONGLONG expected = 0;
             if (progress >= .15f) firstPresented.compare_exchange_strong(expected, now);
+            expected = 0;
+            if (progress >= 1.f) firstFull.compare_exchange_strong(expected, now);
         }
     };
 
@@ -238,7 +267,7 @@ namespace clientmenu
                 const auto layer = D2D1::LayerParameters1(panel, pageMask_.Get(),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, 1.f);
                 const auto& rect = menu->clip.rect;
-                const float shift = (rect.right - rect.left) * sx * kPageTravel * offset;
+                const float shift = (rect.right - rect.left) * sx * PageTravel(offset);
                 const auto page = D2D1::RectF(panel.left + shift, panel.top, panel.right + shift, panel.bottom);
                 canvas->PushLayer(layer, nullptr);
                 canvas->DrawBitmap(interface_.Get(), &page, opacity * (1.f - std::abs(offset)),
@@ -347,6 +376,7 @@ namespace clientmenu
             noticePixels_.reset();
             noticeBitmap_.Reset();
             noticeMask_.Reset();
+            startupOpacity_.Reset();
             scene_.Reset();
             blur_.Reset();
             noticeBlur_.Reset();
@@ -365,8 +395,15 @@ namespace clientmenu
                 D2D1::Matrix3x2F::Translation(panel.left, panel.top);
             const float pad = kind == Notice::Started ? .16f * h : 0;
             const auto bounds = D2D1::RectF(panel.left - pad, panel.top - pad, panel.right + pad, panel.bottom + pad);
-            const auto layer = D2D1::LayerParameters1(bounds, noticeMask_.Get(),
+            auto layer = D2D1::LayerParameters1(bounds, noticeMask_.Get(),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, progress);
+            if (kind == Notice::Started)
+            {
+                startupOpacity_->SetTransform(D2D1::Matrix3x2F::Scale(h / 200.f, h / 200.f) *
+                    D2D1::Matrix3x2F::Translation(bounds.left, bounds.top));
+                layer.geometricMask = nullptr;
+                layer.opacityBrush = startupOpacity_.Get();
+            }
             canvas_->PushLayer(layer, nullptr);
             canvas_->DrawImage(noticeBlur_.Get(), nullptr, &screen);
             canvas_->PopLayer();
@@ -424,13 +461,22 @@ namespace clientmenu
             if (FAILED(prepared)) return prepared;
             if (notice && notice != noticePixels_)
             {
-                if (!noticeMask_ || !noticePixels_ || noticePixels_->animation.kind != notice->animation.kind)
+                if (notice->animation.kind == Notice::Started && !startupOpacity_)
+                {
+                    Ptr<ID2D1Bitmap1> mask;
+                    const auto alpha = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                        D2D1::PixelFormat(DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                    const HRESULT result = canvas_->CreateBitmap(D2D1::SizeU(notice->maskWidth, notice->height),
+                        notice->StartupMask().data(), notice->maskWidth, &alpha, &mask);
+                    if (FAILED(result)) return result;
+                    const HRESULT brush = canvas_->CreateBitmapBrush(mask.Get(), startupOpacity_.ReleaseAndGetAddressOf());
+                    if (FAILED(brush)) return brush;
+                }
+                if (notice->animation.kind == Notice::Closing && !noticeMask_)
                 {
                     Ptr<ID2D1Factory> factory;
                     canvas_->GetFactory(&factory);
-                    const auto rounded = notice->animation.kind == Notice::Started ?
-                        D2D1::RoundedRect(D2D1::RectF(-.16f, -.16f, 2.90f, 1.16f), .66f, .66f) :
-                        D2D1::RoundedRect(D2D1::RectF(0, 0, 4, 1), .2f, .2f);
+                    const auto rounded = D2D1::RoundedRect(D2D1::RectF(0, 0, 4, 1), .2f, .2f);
                     const HRESULT result = factory->CreateRoundedRectangleGeometry(rounded, noticeMask_.ReleaseAndGetAddressOf());
                     if (FAILED(result)) return result;
                 }
@@ -442,7 +488,8 @@ namespace clientmenu
             }
             const auto result = blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur.scene);
             if (FAILED(result)) return result;
-            return noticeBlur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur.notice);
+            const float strength = notice && notice->animation.kind == Notice::Started ? .5f : 1.f;
+            return noticeBlur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur.notice * strength);
         }
 
         Ptr<ID3D12CommandQueue> queue_;
@@ -454,6 +501,7 @@ namespace clientmenu
         Ptr<ID2D1Bitmap1> scene_;
         MenuArtwork artwork_;
         Ptr<ID2D1RoundedRectangleGeometry> noticeMask_;
+        Ptr<ID2D1BitmapBrush> startupOpacity_;
         Ptr<ID2D1Bitmap1> noticeBitmap_;
         std::shared_ptr<const NoticePixels> noticePixels_;
     };

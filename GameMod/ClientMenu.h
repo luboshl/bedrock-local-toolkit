@@ -41,7 +41,23 @@ namespace clientmenu
         return center + (point - center) / MenuScale(opacity);
     }
 
-    constexpr float kPageTravel = .2f;
+    constexpr float kPageTravel = .1f;
+    inline float PageTravel(float offset)
+    {
+        // Keep the return to Home unchanged.
+        return offset * (offset < 0 ? .2f : kPageTravel);
+    }
+
+    inline float Fade(float distance, float width)
+    {
+        const float t = std::clamp(distance / width, 0.f, 1.f);
+        return 1.f - t * t * (3.f - 2.f * t);
+    }
+
+    inline float GlowProfile(float distance, float width)
+    {
+        return (.20f * Fade(distance, width * .4f) + .195f * Fade(distance, width)) / .395f;
+    }
 
     inline float PageOffset(const Motion& slide, double now)
     {

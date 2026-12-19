@@ -23,6 +23,9 @@ if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern '
 }
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuFpsX\b' -Quiet) {
     $options += '/DVISUAL_PAGE_LAYERS'
+    if (Select-String -LiteralPath (Join-Path $Module 'FpsCounter.h') -Pattern 'HFONT fpsFont' -Quiet) {
+        $options += '/DVISUAL_NATIVE_FPS'
+    }
 }
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuShowCurrentFov\b' -Quiet) {
     $options += '/DVISUAL_FOV', '/DVISUAL_ZOOM_SETTINGS'

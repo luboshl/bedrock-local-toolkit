@@ -213,7 +213,7 @@ namespace
     {
         if (!zoom.easeOut) return {t, 1};
         return zoom.wheelTransition ?
-            zoom::motion::EaseCurve(t, zoom::motion::WheelExponent(zoom.easeOutStrength), zoom.initialSlope) :
+            zoom::motion::WheelCurve(t, zoom.easeOutStrength, zoom.initialSlope) :
             zoom::motion::KeyCurve(t, zoom.easeOutStrength);
     }
 
@@ -266,18 +266,13 @@ namespace
         return zoom::motion::ProjectedFov(zoom.transitionStartProjection, zoom.transitionTargetProjection, eased);
     }
 
-    float WheelCeiling(const FovZoomState& zoom)
-    {
-        return zoom.originalValue > 0 ? (std::min)(zoom.originalValue, kZoomMaximumFov) : kZoomMaximumFov;
-    }
-
     bool ScheduleZoomWheelTransition(FovZoomState& zoom, LONG steps, double startedAt)
     {
         // A wide native view may still be above the wheel ceiling as a
         // press begins. Outward input cannot turn into an inward retarget.
-        if (steps == 0 || (steps < 0 && zoom.displayedValue >= WheelCeiling(zoom))) return false;
+        if (steps == 0 || (steps < 0 && zoom.displayedValue >= kZoomMaximumFov)) return false;
         const float direction = steps < 0 ? 1.f : -1.f;
-        const float limit = steps < 0 ? WheelCeiling(zoom) : kZoomMinimumFov;
+        const float limit = steps < 0 ? kZoomMaximumFov : kZoomMinimumFov;
         // Retarget from the last successful write. Only unspent travel from
         // live wheel input in the same direction survives a new notch. Never
         // inherit a preset, a completed step or motion in the other direction.
@@ -327,7 +322,9 @@ namespace
     HMODULE g_module = nullptr;
     fpscounter::Counter g_fpsCounter;
     std::wstring g_toolkitConfigPath;
-    HWND g_trackedGameWindow = nullptr;
+    std::atomic<HWND> g_trackedGameWindow{nullptr};
+    // Input callbacks never consult the worker's mutable animation state.
+    std::atomic<bool> g_captureZoomWheel{false};
     std::atomic<HHOOK> g_zoomKeyboardHook{nullptr};
     volatile LONG g_zoomKeyDown = 0;
     // Both the low-level hook and the consumer run on the Zoom worker.
@@ -617,9 +614,9 @@ namespace
     bool g_approachingWheelLimit = false;
     std::mutex g_zoomWheelMutex;
 
-    LONG WheelLimitDirection(float fov, const FovZoomState& zoom = g_zoom)
+    LONG WheelLimitDirection(float fov)
     {
-        return fov == kZoomMinimumFov ? 1 : fov >= WheelCeiling(zoom) ? -1 : 0;
+        return fov == kZoomMinimumFov ? 1 : fov >= kZoomMaximumFov ? -1 : 0;
     }
 
     bool QueuedReversalLocked(LONG direction)
@@ -631,9 +628,9 @@ namespace
     {
         // A scheduled departure still displays the old stop until its first
         // successful write. Only wheel travel can saturate an unfinished target.
-        const LONG reached = WheelLimitDirection(zoom.displayedValue, zoom);
+        const LONG reached = WheelLimitDirection(zoom.displayedValue);
         const LONG approaching = zoom.transitionActive && zoom.wheelTransition
-            ? WheelLimitDirection(zoom.transitionTargetValue, zoom) : 0;
+            ? WheelLimitDirection(zoom.transitionTargetValue) : 0;
         const LONG blocked = reached ? reached : approaching;
         g_approachingWheelLimit = !reached && blocked;
         const auto pendingDirection = static_cast<long long>(blocked) * g_pendingZoomWheel.steps;
@@ -727,7 +724,7 @@ namespace
     GameInputV2GetKeyStateFunction g_originalGameInputV2GetKeyState = nullptr;
     // A GameInput call can leave the module for a COM lookup or release.
     // Keep the method's runtime and trampoline alive through that whole call.
-    struct MouseReadingHook
+    struct InputHook
     {
         GraphicsHook entry;
         HMODULE runtime = nullptr;
@@ -744,6 +741,21 @@ namespace
             return true;
         }
 
+        // User32 can expose these two APIs as six-byte import thunks.
+        // Verify the exact named forwarding destination and retain the
+        // original user32 entry as the only target we modify.
+        static FARPROC ExpectedForwarder(void* target, HMODULE owner)
+        {
+            if (!owner || owner != GetModuleHandleW(L"user32.dll")) return nullptr;
+            HMODULE native = GetModuleHandleW(L"win32u.dll");
+            if (!native) return nullptr;
+            if (target == reinterpret_cast<void*>(GetProcAddress(owner, "GetRawInputData")))
+                return GetProcAddress(native, "NtUserGetRawInputData");
+            if (target == reinterpret_cast<void*>(GetProcAddress(owner, "GetKeyboardState")))
+                return GetProcAddress(native, "NtUserGetKeyboardState");
+            return nullptr;
+        }
+
         template<typename Method>
         bool Install(void* target, void* detour, Method& original)
         {
@@ -752,7 +764,7 @@ namespace
             // MinHook may place a five-byte jump above a short entry.
             const auto above = reinterpret_cast<uintptr_t>(target) - aboveBefore.size();
             if (nametag::Read(above, aboveBefore.data(), aboveBefore.size()) &&
-                entry.Install(target, runtime, detour, original))
+                entry.Install(target, runtime, detour, original, ExpectedForwarder(target, runtime)))
             {
                 if (entry.installed[0] == 0xeb)
                     entry.verified = nametag::Read(above, aboveInstalled.data(), aboveInstalled.size());
@@ -774,20 +786,15 @@ namespace
             return entry.Disable() && (!hotPatch || nametag::Matches(above, aboveBefore.data(), aboveBefore.size()));
         }
     };
-    MouseReadingHook g_mouseReadingV0, g_mouseReadingV2;
-    volatile LONG g_mouseReadingCallbacks = 0;
-    struct MouseReadingCallback
+    InputHook g_mouseReadingV0, g_mouseReadingV2;
+    volatile LONG g_inputCallbacks = 0;
+    struct InputCallback
     {
-        MouseReadingCallback() { InterlockedIncrement(&g_mouseReadingCallbacks); }
-        ~MouseReadingCallback() { InterlockedDecrement(&g_mouseReadingCallbacks); }
+        InputCallback() { InterlockedIncrement(&g_inputCallbacks); }
+        ~InputCallback() { InterlockedDecrement(&g_inputCallbacks); }
     };
-    void* g_gameInputKeyStateTarget = nullptr;
-    void* g_gameInputV2KeyStateTarget = nullptr;
-    void* g_rawInputDataTarget = nullptr;
-    void* g_rawInputBufferTarget = nullptr;
-    void* g_getAsyncKeyStateTarget = nullptr;
-    void* g_getKeyStateTarget = nullptr;
-    void* g_getKeyboardStateTarget = nullptr;
+    InputHook g_keysV0, g_keysV2;
+    InputHook g_rawData, g_rawBuffer, g_asyncKey, g_keyState, g_keyboardState;
     bool g_minHookInitializedByUs = false;
     using MinecraftGameUpdateFunction = void(__fastcall*)(void*);
     MinecraftGameUpdateFunction g_originalMinecraftGameUpdate = nullptr;
@@ -800,6 +807,9 @@ namespace
     {
         uintptr_t* slot = nullptr;
         uintptr_t original = 0;
+        void* replacement = nullptr;
+        DWORD protection = 0;
+        HMODULE owner = nullptr;
     };
     ImportAddressPatch g_inputImportPatches[256];
     unsigned int g_inputImportPatchCount = 0;
@@ -868,6 +878,13 @@ namespace
                 return game;
             return nullptr;
         }
+        // Avoid enumerating every desktop window at the Zoom timer rate.
+        // Keep only the known foreground game window, never a toolkit popup.
+        const auto tracked = g_trackedGameWindow.load();
+        DWORD process = 0;
+        if (tracked && tracked == GetForegroundWindow() && IsWindowVisible(tracked) &&
+            GetWindowThreadProcessId(tracked, &process) && process == GetCurrentProcessId())
+            return tracked;
         HWND window = nullptr;
         EnumWindows(FindGameWindow, reinterpret_cast<LPARAM>(&window));
         return window;
@@ -1810,6 +1827,7 @@ namespace
 
     FovRestoreResult RestoreZoom()
     {
+        g_captureZoomWheel.store(false);
         if (!g_zoom.active)
         {
             g_zoomRestorePending = false;
@@ -1877,6 +1895,7 @@ namespace
     {
         ClearZoomWheelInput(g_zoom.displayedValue);
         StartZoomTransition(g_zoom, target, startedAt);
+        g_captureZoomWheel.store(true);
     }
 
     void ApplyZoomAtTarget(HWND gameWindow, const fov::Target& target, double pressedAt, std::optional<double> releasedAfterMs)
@@ -2002,7 +2021,7 @@ namespace
     void ApplyZoomWheel(HWND gameWindow, bool f6Down)
     {
         if (!g_zoom.active || g_zoom.restoring || g_zoomRestorePending || !f6Down ||
-            !ModuleShortcutsAllowed(gameWindow) || ShortcutNeedsRelease(g_zoomConfig.zoomKey))
+            ShortcutNeedsRelease(g_zoomConfig.zoomKey))
         {
             ClearZoomWheelInput();
             return;
@@ -2010,6 +2029,11 @@ namespace
 
         const auto pending = TakeZoomWheelInput();
         if (!pending.steps) return;
+        if (!ModuleShortcutsAllowed(gameWindow))
+        {
+            ClearZoomWheelInput();
+            return;
+        }
 
         fov::Target current;
         float values[5]{};
@@ -2047,6 +2071,7 @@ namespace
             !ZoomBoundsActive(verify) ||
             std::fabs(verify[2] - g_zoom.displayedValue) >= kFovMatchTolerance)
         {
+            g_captureZoomWheel.store(false);
             g_zoomRestorePending = true;
             SetOverlayMessage(L"Zoom update check failed; restore pending", RGB(255, 120, 120));
             return;
@@ -2058,10 +2083,9 @@ namespace
 
     bool ShouldCaptureZoomWheel()
     {
-        return g_zoom.active && !g_zoom.restoring && !g_zoomRestorePending &&
-            g_trackedGameWindow != nullptr &&
-            IsZoomKeyDown() &&
-            (GetAsyncKeyState(VK_ESCAPE) & 0x8000) == 0 && ModuleShortcutsAllowed(g_trackedGameWindow) &&
+        const HWND game = g_trackedGameWindow.load();
+        return g_captureZoomWheel.load() && game && IsZoomKeyDown() &&
+            (GetAsyncKeyState(VK_ESCAPE) & 0x8000) == 0 && ModuleShortcutsAllowed(game) &&
             !ShortcutNeedsRelease(g_liveZoomKey.load());
     }
 
@@ -2182,7 +2206,7 @@ namespace
 
     void QueueZoomWheel(SHORT delta)
     {
-        std::lock_guard lock(g_zoomWheelMutex);
+        std::unique_lock lock(g_zoomWheelMutex);
         if (g_blockedWheelDirection * delta > 0) return;
         // Discard only unfinished travel on reversal. Complete notches keep
         // their order and completion time, even across worker drains.
@@ -2205,6 +2229,7 @@ namespace
         if (!g_pendingZoomWheel.steps) g_pendingZoomWheel.receivedAt = ZoomTimeMs();
         g_pendingZoomWheel.steps = static_cast<LONG>(std::clamp<long long>(
             static_cast<long long>(g_pendingZoomWheel.steps) + steps, LONG_MIN, LONG_MAX));
+        lock.unlock();
         if (wake) WakeZoomWorker();
     }
 
@@ -2274,12 +2299,16 @@ namespace
 
     void FilterRawInputZoomKey(RAWINPUT& input)
     {
-        FilterRawInputZoomKey(input, ModuleShortcutsAllowed(g_trackedGameWindow));
+        // High-rate mouse movement also arrives through both Raw Input
+        // APIs. It never needs a keyboard-specific screen stack read.
+        if (input.header.dwType == RIM_TYPEKEYBOARD && input.data.keyboard.VKey == g_liveZoomKey.load())
+            FilterRawInputZoomKey(input, ModuleShortcutsAllowed(g_trackedGameWindow));
     }
 
     UINT WINAPI FilteredGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data,
         PUINT size, UINT headerSize)
     {
+        InputCallback callback;
         if (g_originalGetRawInputData == nullptr)
         {
             SetLastError(ERROR_PROC_NOT_FOUND);
@@ -2302,6 +2331,7 @@ namespace
 
     UINT WINAPI FilteredGetRawInputBuffer(PRAWINPUT data, PUINT size, UINT headerSize)
     {
+        InputCallback callback;
         if (g_originalGetRawInputBuffer == nullptr)
         {
             SetLastError(ERROR_PROC_NOT_FOUND);
@@ -2331,20 +2361,29 @@ namespace
         return count;
     }
 
-    bool ReplaceImportAddress(uintptr_t* address, void* replacement)
+    bool ReplaceImportAddress(uintptr_t* address, uintptr_t original, void* replacement)
     {
-        if (address == nullptr || *address == reinterpret_cast<uintptr_t>(replacement) ||
+        if (address == nullptr || !original || *address != original ||
             g_inputImportPatchCount >= _countof(g_inputImportPatches)) return false;
-        const uintptr_t original = *address;
+        HMODULE owner = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(address), &owner))
+            return false;
         DWORD oldProtection = 0;
-        if (!VirtualProtect(address, sizeof(*address), PAGE_READWRITE, &oldProtection)) return false;
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(address), replacement);
+        if (!VirtualProtect(address, sizeof(*address), PAGE_READWRITE, &oldProtection))
+        {
+            FreeLibrary(owner);
+            return false;
+        }
+        const auto prior = InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(address),
+            replacement, reinterpret_cast<void*>(original));
         DWORD ignored = 0;
         VirtualProtect(address, sizeof(*address), oldProtection, &ignored);
-        if (g_inputImportPatchCount < _countof(g_inputImportPatches))
+        if (prior != reinterpret_cast<void*>(original))
         {
-            g_inputImportPatches[g_inputImportPatchCount++] = { address, original };
+            FreeLibrary(owner);
+            return false;
         }
+        g_inputImportPatches[g_inputImportPatchCount++] = { address, original, replacement, oldProtection, owner };
         return true;
     }
 
@@ -2739,7 +2778,7 @@ namespace
 
     bool STDMETHODCALLTYPE FilteredGameInputGetMouseState(IGameInputReading* reading, GameInputMouseState* state)
     {
-        MouseReadingCallback callback;
+        InputCallback callback;
         if (g_originalGameInputGetMouseState == nullptr) return false;
         const bool result = g_originalGameInputGetMouseState(reading, state);
         if (result && state != nullptr) NoteGameInputMouseRead(reading);
@@ -2748,7 +2787,7 @@ namespace
 
     bool STDMETHODCALLTYPE FilteredGameInputV2GetMouseState(void* reading, GameInputMouseStateV2Compat* state)
     {
-        MouseReadingCallback callback;
+        InputCallback callback;
         if (g_originalGameInputV2GetMouseState == nullptr) return false;
         const bool result = g_originalGameInputV2GetMouseState(reading, state);
         if (result && state != nullptr)
@@ -2800,6 +2839,7 @@ namespace
     uint32_t STDMETHODCALLTYPE FilteredGameInputGetKeyState(IGameInputReading* reading,
         uint32_t stateArrayCount, GameInputKeyState* stateArray)
     {
+        InputCallback callback;
         if (g_originalGameInputGetKeyState == nullptr) return 0;
         if (MenuCapturesGameCall(reinterpret_cast<uintptr_t>(_ReturnAddress()))) return 0;
         const uint32_t validCount = g_originalGameInputGetKeyState(reading, stateArrayCount, stateArray);
@@ -2809,6 +2849,7 @@ namespace
     uint32_t STDMETHODCALLTYPE FilteredGameInputV2GetKeyState(void* reading,
         uint32_t stateArrayCount, GameInputKeyState* stateArray)
     {
+        InputCallback callback;
         if (g_originalGameInputV2GetKeyState == nullptr) return 0;
         if (MenuCapturesGameCall(reinterpret_cast<uintptr_t>(_ReturnAddress()))) return 0;
         static volatile LONG calledLogged = 0;
@@ -2831,6 +2872,7 @@ namespace
 
     SHORT WINAPI FilteredGetAsyncKeyState(int virtualKey)
     {
+        InputCallback callback;
         if (g_originalGetAsyncKeyState == nullptr) return 0;
         if (MenuCapturesGameCall(reinterpret_cast<uintptr_t>(_ReturnAddress()))) return 0;
         if (virtualKey == g_liveZoomKey.load() && ShouldHideZoomKeyFromGame(virtualKey))
@@ -2845,6 +2887,7 @@ namespace
 
     SHORT WINAPI FilteredGetKeyState(int virtualKey)
     {
+        InputCallback callback;
         if (g_originalGetKeyState == nullptr) return 0;
         if (MenuCapturesGameCall(reinterpret_cast<uintptr_t>(_ReturnAddress()))) return 0;
         if (virtualKey == g_liveZoomKey.load() && ShouldHideZoomKeyFromGame(virtualKey))
@@ -2859,6 +2902,7 @@ namespace
 
     BOOL WINAPI FilteredGetKeyboardState(PBYTE state)
     {
+        InputCallback callback;
         if (g_originalGetKeyboardState == nullptr) return FALSE;
         const BOOL result = g_originalGetKeyboardState(state);
         if (result && state && MenuCapturesGameCall(reinterpret_cast<uintptr_t>(_ReturnAddress())))
@@ -2886,43 +2930,20 @@ namespace
         if (initialization == MH_OK) g_minHookInitializedByUs = true;
         if (initialization != MH_OK && initialization != MH_ERROR_ALREADY_INITIALIZED) return;
 
-        struct ApiHook
+        const auto install = [&](InputHook& hook, const char* name, auto detour, auto& original,
+            const char* installedEvent, const char* failedEvent)
         {
-            const char* name;
-            void* detour;
-            void** original;
-            void** target;
-            const char* installedEvent;
-            const char* failedEvent;
+            if (hook.entry.target) return;
+            void* target = reinterpret_cast<void*>(GetProcAddress(user32, name));
+            if (!target) return;
+            LogZoomStatus(hook.Install(target, reinterpret_cast<void*>(detour), original) ? installedEvent : failedEvent);
         };
-        ApiHook hooks[] = {
-            { "GetAsyncKeyState", reinterpret_cast<void*>(&FilteredGetAsyncKeyState),
-                reinterpret_cast<void**>(&g_originalGetAsyncKeyState), &g_getAsyncKeyStateTarget,
-                "getasynckeystate-hooked", "getasynckeystate-hook-failed" },
-            { "GetKeyState", reinterpret_cast<void*>(&FilteredGetKeyState),
-                reinterpret_cast<void**>(&g_originalGetKeyState), &g_getKeyStateTarget,
-                "getkeystate-hooked", "getkeystate-hook-failed" },
-            { "GetKeyboardState", reinterpret_cast<void*>(&FilteredGetKeyboardState),
-                reinterpret_cast<void**>(&g_originalGetKeyboardState), &g_getKeyboardStateTarget,
-                "getkeyboardstate-hooked", "getkeyboardstate-hook-failed" }
-        };
-        for (ApiHook& hook : hooks)
-        {
-            if (*hook.target != nullptr) continue;
-            void* target = reinterpret_cast<void*>(GetProcAddress(user32, hook.name));
-            if (target == nullptr) continue;
-            const MH_STATUS created = MH_CreateHook(target, hook.detour, hook.original);
-            if (created == MH_OK && MH_EnableHook(target) == MH_OK)
-            {
-                *hook.target = target;
-                LogZoomStatus(hook.installedEvent);
-            }
-            else
-            {
-                if (created == MH_OK) MH_RemoveHook(target);
-                LogZoomStatus(hook.failedEvent);
-            }
-        }
+        install(g_asyncKey, "GetAsyncKeyState", &FilteredGetAsyncKeyState, g_originalGetAsyncKeyState,
+            "getasynckeystate-hooked", "getasynckeystate-hook-failed");
+        install(g_keyState, "GetKeyState", &FilteredGetKeyState, g_originalGetKeyState,
+            "getkeystate-hooked", "getkeystate-hook-failed");
+        install(g_keyboardState, "GetKeyboardState", &FilteredGetKeyboardState, g_originalGetKeyboardState,
+            "getkeyboardstate-hooked", "getkeyboardstate-hook-failed");
     }
 
     bool PatchGameInputReading(IGameInputReading* reading, bool allowV0)
@@ -2950,26 +2971,15 @@ namespace
                 }
             }
             void* v2KeyTarget = v2Vtable[kGameInputV2GetKeyStateVtableIndex];
-            if (v2KeyTarget != nullptr && g_gameInputV2KeyStateTarget == nullptr)
+            if (v2KeyTarget != nullptr && !g_keysV2.entry.target)
             {
                 const MH_STATUS initialization = MH_Initialize();
                 if (initialization == MH_OK) g_minHookInitializedByUs = true;
                 if (initialization == MH_OK || initialization == MH_ERROR_ALREADY_INITIALIZED)
                 {
-                    const MH_STATUS created = MH_CreateHook(v2KeyTarget,
-                        reinterpret_cast<void*>(&FilteredGameInputV2GetKeyState),
-                        reinterpret_cast<void**>(&g_originalGameInputV2GetKeyState));
-                    if (created == MH_OK && MH_EnableHook(v2KeyTarget) == MH_OK)
-                    {
-                        g_gameInputV2KeyStateTarget = v2KeyTarget;
-                        LogZoomStatus("gameinput-v2-keyboard-hooked");
-                    }
-                    else
-                    {
-                        if (created == MH_OK) MH_RemoveHook(v2KeyTarget);
-                        g_originalGameInputV2GetKeyState = nullptr;
-                        LogZoomStatus("gameinput-v2-keyboard-hook-failed");
-                    }
+                    const bool ready = g_keysV2.Install(v2KeyTarget,
+                        reinterpret_cast<void*>(&FilteredGameInputV2GetKeyState), g_originalGameInputV2GetKeyState);
+                    LogZoomStatus(ready ? "gameinput-v2-keyboard-hooked" : "gameinput-v2-keyboard-hook-failed");
                 }
                 else
                 {
@@ -2978,9 +2988,9 @@ namespace
             }
             static_cast<IUnknown*>(v2Reading)->Release();
             if (!allowV0 ||
-                (g_mouseReadingV2.Ready() && g_gameInputV2KeyStateTarget != nullptr))
+                (g_mouseReadingV2.Ready() && g_keysV2.Ready()))
             {
-                return g_mouseReadingV2.Ready() || g_gameInputV2KeyStateTarget != nullptr;
+                return g_mouseReadingV2.Ready() || g_keysV2.Ready();
             }
         }
         else
@@ -3011,32 +3021,28 @@ namespace
         }
 
         void* keyTarget = vtable[kGameInputV0GetKeyStateVtableIndex];
-        if (keyTarget != nullptr && g_gameInputKeyStateTarget == nullptr)
+        if (keyTarget != nullptr && !g_keysV0.entry.target)
         {
-            const MH_STATUS created = MH_CreateHook(keyTarget,
-                reinterpret_cast<void*>(&FilteredGameInputGetKeyState),
-                reinterpret_cast<void**>(&g_originalGameInputGetKeyState));
-            if (created == MH_OK && MH_EnableHook(keyTarget) == MH_OK)
-            {
-                g_gameInputKeyStateTarget = keyTarget;
-                LogZoomStatus("gameinput-keyboard-hooked");
-            }
-            else
-            {
-                if (created == MH_OK) MH_RemoveHook(keyTarget);
-                g_originalGameInputGetKeyState = nullptr;
-                LogZoomStatus("gameinput-keyboard-hook-failed");
-            }
+            const bool ready = g_keysV0.Install(keyTarget,
+                reinterpret_cast<void*>(&FilteredGameInputGetKeyState), g_originalGameInputGetKeyState);
+            LogZoomStatus(ready ? "gameinput-keyboard-hooked" : "gameinput-keyboard-hook-failed");
         }
-        return g_mouseReadingV0.Ready() || g_gameInputKeyStateTarget != nullptr;
+        return g_mouseReadingV0.Ready() || g_keysV0.Ready();
+    }
+
+    bool GameInputReady(bool allowV0)
+    {
+        // A compatibility DLL can provide V0 readings while the game is
+        // still starting. Menu readiness specifically needs the V2 keyboard.
+        return (g_mouseReadingV2.Ready() && g_keysV2.Ready()) ||
+            (allowV0 && g_mouseReadingV0.Ready() && g_keysV0.Ready());
     }
 
     bool InstallGameInputApiHooks()
     {
         InstallNativeMouseWheelHooks();
         InstallKeyboardStateApiHooks();
-        if ((g_mouseReadingV0.Ready() || g_mouseReadingV2.Ready()) &&
-            (g_gameInputKeyStateTarget != nullptr || g_gameInputV2KeyStateTarget != nullptr)) return false;
+        if (GameInputReady(false)) return false;
 
         HMODULE modules[] = { GetModuleHandleW(L"GameInput.dll"), GetModuleHandleW(L"GameInputRedist.dll") };
         auto tryModules = [&](bool allowV0)
@@ -3068,11 +3074,7 @@ namespace
                     keyboardReading->Release();
                 }
                 gameInput->Release();
-                const bool mouseHooked = g_mouseReadingV0.Ready() ||
-                    g_mouseReadingV2.Ready();
-                const bool keyboardHooked = g_gameInputKeyStateTarget != nullptr ||
-                    g_gameInputV2KeyStateTarget != nullptr;
-                if (mouseHooked && keyboardHooked) return true;
+                if (GameInputReady(allowV0)) return true;
             }
             return false;
         };
@@ -3080,19 +3082,22 @@ namespace
         // Bedrock GDK uses GameInput V2. Try V2 across all loaded runtimes
         // before accepting a legacy V0 reading from a compatibility DLL.
         if (tryModules(false)) return true;
-        return tryModules(true);
+        return !GameInputReady(true) && tryModules(true);
     }
 
-    bool RestoreMouseReadingHooks(HMODULE module, SIZE_T moduleSize)
+    bool RestoreInputHooks(HMODULE module, SIZE_T moduleSize)
     {
-        const bool disabledV0 = g_mouseReadingV0.Disable();
-        const bool disabledV2 = g_mouseReadingV2.Disable();
-        if (!disabledV0 || !disabledV2 || InterlockedCompareExchange(&g_mouseReadingCallbacks, 0, 0))
-            return false;
-        if (!g_mouseReadingV0.entry.target && !g_mouseReadingV2.entry.target) return true;
-        MEMORY_BASIC_INFORMATION regions[2]{};
+        // Disable every entry before draining. An in-flight GameInput or
+        // Win32 call may still be returning to us from outside the module.
+        InputHook* hooks[]{&g_mouseReadingV0, &g_mouseReadingV2, &g_keysV0, &g_keysV2,
+            &g_rawData, &g_rawBuffer, &g_asyncKey, &g_keyState, &g_keyboardState};
+        bool disabled = true;
+        for (auto* hook : hooks)
+            if (!hook->Disable()) disabled = false;
+        if (!disabled || InterlockedCompareExchange(&g_inputCallbacks, 0, 0)) return false;
+        MEMORY_BASIC_INFORMATION regions[std::size(hooks)]{};
         size_t count = 0;
-        for (const auto* hook : {&g_mouseReadingV0, &g_mouseReadingV2})
+        for (const auto* hook : hooks)
         {
             if (!hook->entry.target) continue;
             auto& memory = regions[count++];
@@ -3101,67 +3106,40 @@ namespace
         }
         {
             // Cover the relay, entry and epilogue outside the counted scope.
-            // Check both versions before freeing either trampoline.
+            // Check every region before freeing any trampoline.
             nametag::FrozenThreads frozen;
             if (!frozen.Freeze() || !frozen.Outside(reinterpret_cast<uintptr_t>(module), moduleSize) ||
-                InterlockedCompareExchange(&g_mouseReadingCallbacks, 0, 0)) return false;
+                InterlockedCompareExchange(&g_inputCallbacks, 0, 0)) return false;
             for (size_t i = 0; i < count; ++i)
                 if (!frozen.Outside(reinterpret_cast<uintptr_t>(regions[i].BaseAddress), regions[i].RegionSize))
                     return false;
         }
-        return g_mouseReadingV0.Remove(g_originalGameInputGetMouseState) &&
+        return g_asyncKey.Remove(g_originalGetAsyncKeyState) &&
+            g_keyState.Remove(g_originalGetKeyState) && g_keyboardState.Remove(g_originalGetKeyboardState) &&
+            g_rawData.Remove(g_originalGetRawInputData) && g_rawBuffer.Remove(g_originalGetRawInputBuffer) &&
+            g_keysV0.Remove(g_originalGameInputGetKeyState) && g_keysV2.Remove(g_originalGameInputV2GetKeyState) &&
+            g_mouseReadingV0.Remove(g_originalGameInputGetMouseState) &&
             g_mouseReadingV2.Remove(g_originalGameInputV2GetMouseState);
     }
 
-    void RestoreGameInputHooks()
+    bool RestoreInputImports()
     {
-        for (unsigned int index = g_inputImportPatchCount; index > 0; --index)
+        while (g_inputImportPatchCount)
         {
-            ImportAddressPatch& patch = g_inputImportPatches[index - 1];
-            if (patch.slot != nullptr)
-            {
-                DWORD oldProtection = 0;
-                if (VirtualProtect(patch.slot, sizeof(uintptr_t), PAGE_READWRITE, &oldProtection))
-                {
-                    const uintptr_t current = *patch.slot;
-                    if (current == reinterpret_cast<uintptr_t>(&FilteredGetRawInputData) ||
-                        current == reinterpret_cast<uintptr_t>(&FilteredGetRawInputBuffer))
-                    {
-                        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(patch.slot),
-                            reinterpret_cast<void*>(patch.original));
-                    }
-                    DWORD ignored = 0;
-                    VirtualProtect(patch.slot, sizeof(uintptr_t), oldProtection, &ignored);
-                }
-            }
+            auto& patch = g_inputImportPatches[g_inputImportPatchCount - 1];
+            DWORD previous = 0;
+            if (!VirtualProtect(patch.slot, sizeof(uintptr_t), PAGE_READWRITE, &previous)) return false;
+            if (!patch.protection) patch.protection = previous;
+            const auto prior = InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(patch.slot),
+                reinterpret_cast<void*>(patch.original), patch.replacement);
+            DWORD ignored = 0;
+            if (!VirtualProtect(patch.slot, sizeof(uintptr_t), patch.protection, &ignored) ||
+                (prior != patch.replacement && prior != reinterpret_cast<void*>(patch.original))) return false;
+            FreeLibrary(patch.owner);
             patch = {};
+            --g_inputImportPatchCount;
         }
-        g_inputImportPatchCount = 0;
-
-        for (void* target : { g_gameInputKeyStateTarget, g_gameInputV2KeyStateTarget,
-            g_rawInputDataTarget, g_rawInputBufferTarget, g_getAsyncKeyStateTarget,
-            g_getKeyStateTarget, g_getKeyboardStateTarget })
-        {
-            if (target != nullptr)
-            {
-                MH_DisableHook(target);
-                MH_RemoveHook(target);
-            }
-        }
-        g_gameInputKeyStateTarget = nullptr;
-        g_gameInputV2KeyStateTarget = nullptr;
-        g_rawInputDataTarget = nullptr;
-        g_rawInputBufferTarget = nullptr;
-        g_getAsyncKeyStateTarget = nullptr;
-        g_getKeyStateTarget = nullptr;
-        g_getKeyboardStateTarget = nullptr;
-        g_originalGameInputGetKeyState = nullptr;
-        g_originalGameInputV2GetKeyState = nullptr;
-        g_originalGetRawInputData = nullptr;
-        g_originalGetRawInputBuffer = nullptr;
-        g_originalGetAsyncKeyState = nullptr;
-        g_originalGetKeyState = nullptr;
-        g_originalGetKeyboardState = nullptr;
+        return true;
     }
 
     unsigned int PatchRawInputImports(HMODULE module)
@@ -3182,43 +3160,16 @@ namespace
             auto* descriptor = reinterpret_cast<PIMAGE_IMPORT_DESCRIPTOR>(base + imports.VirtualAddress);
             for (; descriptor->Name != 0 && descriptor->FirstThunk != 0; ++descriptor)
             {
-                auto* names = descriptor->OriginalFirstThunk != 0 ?
-                    reinterpret_cast<PIMAGE_THUNK_DATA64>(base + descriptor->OriginalFirstThunk) : nullptr;
                 auto* addresses = reinterpret_cast<PIMAGE_THUNK_DATA64>(base + descriptor->FirstThunk);
                 for (SIZE_T index = 0; addresses[index].u1.Function != 0; ++index)
                 {
-                    if (names == nullptr)
-                    {
-                        const uintptr_t importedAddress = static_cast<uintptr_t>(addresses[index].u1.Function);
-                        if (importedAddress == reinterpret_cast<uintptr_t>(g_originalGetRawInputData) &&
-                            ReplaceImportAddress(reinterpret_cast<uintptr_t*>(&addresses[index].u1.Function),
-                                reinterpret_cast<void*>(&FilteredGetRawInputData)))
-                        {
-                            ++patched;
-                        }
-                        else if (importedAddress == reinterpret_cast<uintptr_t>(g_originalGetRawInputBuffer) &&
-                            ReplaceImportAddress(reinterpret_cast<uintptr_t*>(&addresses[index].u1.Function),
-                                reinterpret_cast<void*>(&FilteredGetRawInputBuffer)))
-                        {
-                            ++patched;
-                        }
-                        continue;
-                    }
-                    if (IMAGE_SNAP_BY_ORDINAL64(names[index].u1.Ordinal)) continue;
-                    auto* importName = reinterpret_cast<PIMAGE_IMPORT_BY_NAME>(base + names[index].u1.AddressOfData);
-                    const char* functionName = reinterpret_cast<const char*>(importName->Name);
-                    if (std::strcmp(functionName, "GetRawInputData") == 0 &&
-                        ReplaceImportAddress(reinterpret_cast<uintptr_t*>(&addresses[index].u1.Function),
-                            reinterpret_cast<void*>(&FilteredGetRawInputData)))
-                    {
+                    auto* slot = reinterpret_cast<uintptr_t*>(&addresses[index].u1.Function);
+                    if (!g_rawData.entry.target && ReplaceImportAddress(slot, reinterpret_cast<uintptr_t>(
+                        g_originalGetRawInputData), reinterpret_cast<void*>(&FilteredGetRawInputData)))
                         ++patched;
-                    }
-                    else if (std::strcmp(functionName, "GetRawInputBuffer") == 0 &&
-                        ReplaceImportAddress(reinterpret_cast<uintptr_t*>(&addresses[index].u1.Function),
-                            reinterpret_cast<void*>(&FilteredGetRawInputBuffer)))
-                    {
+                    else if (!g_rawBuffer.entry.target && ReplaceImportAddress(slot, reinterpret_cast<uintptr_t>(
+                        g_originalGetRawInputBuffer), reinterpret_cast<void*>(&FilteredGetRawInputBuffer)))
                         ++patched;
-                    }
                 }
             }
         }
@@ -3233,7 +3184,7 @@ namespace
     {
         // Inline API hooks also cover imports in modules loaded later. Once
         // both are installed, repeated module snapshots add no coverage.
-        if (g_rawInputDataTarget != nullptr && g_rawInputBufferTarget != nullptr) return 0;
+        if (g_rawData.Ready() && g_rawBuffer.Ready()) return 0;
         HMODULE user32 = GetModuleHandleW(L"user32.dll");
         if (user32 == nullptr) return 0;
         void* rawInputData = reinterpret_cast<void*>(GetProcAddress(user32, "GetRawInputData"));
@@ -3249,43 +3200,27 @@ namespace
         }
 
         bool inlineHookAdded = false;
-        if (g_rawInputDataTarget == nullptr)
+        if (!g_rawData.entry.target && !g_originalGetRawInputData)
         {
-            const MH_STATUS created = MH_CreateHook(rawInputData,
-                reinterpret_cast<void*>(&FilteredGetRawInputData),
-                reinterpret_cast<void**>(&g_originalGetRawInputData));
-            if (created == MH_OK && MH_EnableHook(rawInputData) == MH_OK)
-            {
-                g_rawInputDataTarget = rawInputData;
-                inlineHookAdded = true;
-            }
-            else
-            {
-                if (created == MH_OK) MH_RemoveHook(rawInputData);
-                g_originalGetRawInputData = nullptr;
-                LogZoomStatus("raw-input-data-inline-hook-failed");
-            }
+            inlineHookAdded = g_rawData.Install(rawInputData,
+                reinterpret_cast<void*>(&FilteredGetRawInputData), g_originalGetRawInputData);
+            if (!inlineHookAdded) LogZoomStatus("raw-input-data-inline-hook-failed");
         }
-        if (g_rawInputBufferTarget == nullptr)
+        if (!g_rawBuffer.entry.target && !g_originalGetRawInputBuffer)
         {
-            const MH_STATUS created = MH_CreateHook(rawInputBuffer,
-                reinterpret_cast<void*>(&FilteredGetRawInputBuffer),
-                reinterpret_cast<void**>(&g_originalGetRawInputBuffer));
-            if (created == MH_OK && MH_EnableHook(rawInputBuffer) == MH_OK)
-            {
-                g_rawInputBufferTarget = rawInputBuffer;
-                inlineHookAdded = true;
-            }
-            else
-            {
-                if (created == MH_OK) MH_RemoveHook(rawInputBuffer);
-                g_originalGetRawInputBuffer = nullptr;
-                LogZoomStatus("raw-input-buffer-inline-hook-failed");
-            }
+            const bool added = g_rawBuffer.Install(rawInputBuffer,
+                reinterpret_cast<void*>(&FilteredGetRawInputBuffer), g_originalGetRawInputBuffer);
+            if (!added) LogZoomStatus("raw-input-buffer-inline-hook-failed");
+            inlineHookAdded |= added;
         }
         if (inlineHookAdded) LogZoomStatus("raw-input-inline-hooked");
-        if (g_rawInputDataTarget != nullptr && g_rawInputBufferTarget != nullptr)
+        if (g_rawData.Ready() && g_rawBuffer.Ready())
             return inlineHookAdded ? 1u : 0u;
+
+        // Import fallbacks need a stable callable original for the entire
+        // session, even when the corresponding inline hook was unavailable.
+        if (!g_rawData.entry.target) g_originalGetRawInputData = reinterpret_cast<GetRawInputDataFunction>(rawInputData);
+        if (!g_rawBuffer.entry.target) g_originalGetRawInputBuffer = reinterpret_cast<GetRawInputBufferFunction>(rawInputBuffer);
 
         HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
             GetCurrentProcessId());
@@ -3367,6 +3302,7 @@ namespace
 
     LRESULT CALLBACK GameInputMessageHookProc(int code, WPARAM removeFlag, LPARAM data)
     {
+        InputCallback callback;
         if (code >= 0 && removeFlag == PM_REMOVE && data != 0)
         {
             MenuInput input;
@@ -3607,6 +3543,7 @@ namespace
     void BeginZoomRestoreTransition(double releasedAt = ZoomTimeMs())
     {
         if (!g_zoom.active || g_zoom.restoring || g_zoomRestorePending) return;
+        g_captureZoomWheel.store(false);
         StartZoomTransition(g_zoom, g_zoom.originalValue, releasedAt, ZoomTransition::Restore);
     }
 
@@ -3617,7 +3554,7 @@ namespace
         ClearZoomWheelInput();
         // The game's async key filter can hide a Zoom key that went down
         // while the keyboard hook was absent. Only use this to require release.
-        const auto readKey = g_getAsyncKeyStateTarget && g_originalGetAsyncKeyState
+        const auto readKey = g_asyncKey.entry.target && g_originalGetAsyncKeyState
             ? g_originalGetAsyncKeyState : GetAsyncKeyState;
         if (readKey(g_zoomConfig.zoomKey) & 0x8000) InterlockedExchange(&g_zoomKeyDown, 1);
         ObserveShortcut(g_zoomConfig.zoomKey, IsZoomKeyDown(), false);
@@ -3636,7 +3573,7 @@ namespace
         }
         g_zoomKeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, ZoomKeyboardHookProc, g_module, 0);
         if (g_zoomKeyboardHook)
-            ResetMenuInputAfterHookInstall(g_getAsyncKeyStateTarget && g_originalGetAsyncKeyState
+            ResetMenuInputAfterHookInstall(g_asyncKey.entry.target && g_originalGetAsyncKeyState
                 ? g_originalGetAsyncKeyState : GetAsyncKeyState);
         if (g_zoomKeyboardHook) LogZoomStatus(previous ? "keyboard-hook-reinstalled" : "zoom-keyboard-hooked");
         else LogZoomStatus("zoom-keyboard-hook-failed", true);
@@ -3678,6 +3615,7 @@ namespace
             }
             if (!CompareExchangeFloat(valueAddress, g_zoom.displayedValue, nextValue))
             {
+                g_captureZoomWheel.store(false);
                 g_zoomRestorePending = true;
                 return;
             }
@@ -5424,6 +5362,8 @@ namespace
         bool Publish(bool closing)
         {
             if (!g_menuPainter.Ready() || (!closing && Acquire() != Claim::Owned)) return false;
+            // Generate the normalized mask on the worker, outside Present.
+            if (!closing) NoticePixels::StartupMask();
             auto notice = std::make_shared<NoticePixels>();
             Gdiplus::Bitmap canvas(notice->width, notice->height, notice->width * 4,
                 PixelFormat32bppPARGB, notice->bgra);
@@ -5466,9 +5406,17 @@ namespace
                 const auto current = std::atomic_load(&menupresent::noticePixels);
                 Observe(current);
                 const double elapsed = double(now) - animation.start;
-                if ((animation.announced && elapsed >= animation.Duration()) ||
-                    (!animation.announced && (!ready || (current && current->failed.load() && elapsed >= 250))))
+                const auto full = current ? current->firstFull.load() : 0;
+                if (full && elapsed >= animation.Duration() &&
+                    double(now - full) >= animation.Duration() - Notification::kSlideMs)
                     Withdraw(now);
+                else if (!full && (!ready || (current && current->failed.load() && elapsed >= 250)))
+                {
+                    // A leading sliver is not a displayed message. Retry once
+                    // readiness returns and release the cross-copy gate now.
+                    animation.announced = false;
+                    Withdraw(now);
+                }
                 return;
             }
             if (ready && !animation.announced && now >= retryAt) TryPublish(false);
@@ -5994,7 +5942,7 @@ namespace
                 lastGameInputHookScanAt = loopTime;
             }
             g_menuInputReady.store(menuReady && g_nativeMouseHookStates[0].replacementVerified &&
-                g_nativeMouseHookStates[1].replacementVerified && g_gameInputV2KeyStateTarget != nullptr &&
+                g_nativeMouseHookStates[1].replacementVerified && g_keysV2.Ready() &&
                 g_zoomKeyboardHook != nullptr && !g_gameInputHooks.empty() &&
                 g_gameInputHooks.front().threadId == GetWindowThreadProcessId(gameWindow, nullptr));
             if (!stopWhenRestored)
@@ -6028,7 +5976,8 @@ namespace
         g_menuInputReady.store(false);
         if (g_zoomKeyboardHook != nullptr)
         {
-            UnhookWindowsHookEx(g_zoomKeyboardHook);
+            while (!UnhookWindowsHookEx(g_zoomKeyboardHook) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
+                WaitForWorkerInput(workerTimer, 16);
             g_zoomKeyboardHook = nullptr;
         }
         g_fpsCounter.BeginShutdown();
@@ -6054,7 +6003,8 @@ namespace
         for (const GameInputHook& hook : g_gameInputHooks)
         {
             while (!g_menuPointer.ReadyToUnhook(hook.threadId)) waitForRestoration();
-            if (hook.handle != nullptr) UnhookWindowsHookEx(hook.handle);
+            while (hook.handle && !UnhookWindowsHookEx(hook.handle) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
+                waitForRestoration();
         }
         g_gameInputHooks.clear();
         RestoreDelay fpsRestore;
@@ -6076,12 +6026,11 @@ namespace
         }
         while (!removeMenuHooks()) waitForRestoration();
         if (hadCameraRelay) LogZoomStatus("camera-rotation-hook-restored");
-        while (!RestoreMouseReadingHooks(g_module, moduleSize))
+        while (!RestoreInputImports() || !RestoreInputHooks(g_module, moduleSize))
         {
-            inputRestore.Report("gameinput-mouse-restore-pending");
+            inputRestore.Report("gameinput-restore-pending");
             waitForRestoration();
         }
-        RestoreGameInputHooks();
         InterlockedExchange(&g_zoomKeyDown, 0);
         g_trackedGameWindow = nullptr;
         ClearZoomWheelInput();
@@ -6098,7 +6047,12 @@ namespace
         if (graphicsReady) LogZoomStatus("client-menu-dxgi-hooks-restored");
         if (g_minHookInitializedByUs)
         {
-            MH_Uninitialize();
+            while (true)
+            {
+                const auto status = MH_Uninitialize();
+                if (status == MH_OK || status == MH_ERROR_NOT_INITIALIZED) break;
+                waitForRestoration();
+            }
             g_minHookInitializedByUs = false;
         }
 
@@ -6143,6 +6097,7 @@ static DWORD InitializeGameMod()
     InterlockedExchange(&g_nativeMouseCallbacks, 0);
     std::fill(std::begin(g_nativeMouseHookStates), std::end(g_nativeMouseHookStates), NativeMouseHookState{});
     g_zoom = {};
+    g_captureZoomWheel.store(false);
     g_zoomConfig = {};
     g_zoomRestorePending = false;
     g_fovPointerConfig = {};

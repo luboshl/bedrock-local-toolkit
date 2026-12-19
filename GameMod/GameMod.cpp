@@ -333,17 +333,20 @@ namespace
         HWND window = nullptr;
         double pressedAt = 0.0;
         std::optional<double> releasedAfterMs;
+        std::optional<double> previousReleaseAt;
 
         void Observe(HWND gameWindow, bool down, bool allowed, double now)
         {
-            if (!allowed) *this = {};
-            else if (down) *this = {gameWindow, now, std::nullopt};
-            else if (window == gameWindow) releasedAfterMs = now - pressedAt;
-            else *this = {};
+            if (!allowed || (!down && window != gameWindow)) *this = {};
+            if (down)
+            {
+                if (allowed) *this = {gameWindow, now, std::nullopt, previousReleaseAt};
+            }
+            else if (window) releasedAfterMs = now - pressedAt;
+            else previousReleaseAt = now;
         }
     };
     ZoomPress g_pendingZoomPress;
-    std::optional<double> g_pendingZoomReleaseAt;
     bool g_pendingDetach = false; // Written by the keyboard hook on the owning worker.
     struct GameInputHook
     {
@@ -3129,22 +3132,29 @@ namespace
 
     bool RestoreInputImports()
     {
-        while (g_inputImportPatchCount)
+        // Keep only pending records, in order, with their original page
+        // protection and module references intact for the next attempt.
+        unsigned int pending = 0;
+        for (unsigned int i = 0; i < g_inputImportPatchCount; ++i)
         {
-            auto& patch = g_inputImportPatches[g_inputImportPatchCount - 1];
-            DWORD previous = 0;
-            if (!VirtualProtect(patch.slot, sizeof(uintptr_t), PAGE_READWRITE, &previous)) return false;
-            if (!patch.protection) patch.protection = previous;
-            const auto prior = InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(patch.slot),
-                reinterpret_cast<void*>(patch.original), patch.replacement);
+            const auto patch = std::exchange(g_inputImportPatches[i], {});
             DWORD ignored = 0;
-            if (!VirtualProtect(patch.slot, sizeof(uintptr_t), patch.protection, &ignored) ||
-                (prior != patch.replacement && prior != reinterpret_cast<void*>(patch.original))) return false;
-            FreeLibrary(patch.owner);
-            patch = {};
-            --g_inputImportPatchCount;
+            if (VirtualProtect(patch.slot, sizeof(uintptr_t), PAGE_READWRITE, &ignored))
+            {
+                const auto original = reinterpret_cast<void*>(patch.original);
+                const auto prior = InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(patch.slot),
+                    original, patch.replacement);
+                if (VirtualProtect(patch.slot, sizeof(uintptr_t), patch.protection, &ignored) &&
+                    (prior == patch.replacement || prior == original))
+                {
+                    FreeLibrary(patch.owner);
+                    continue;
+                }
+            }
+            g_inputImportPatches[pending++] = patch;
         }
-        return true;
+        g_inputImportPatchCount = pending;
+        return pending == 0;
     }
 
     unsigned int PatchRawInputImports(HMODULE module)
@@ -3530,7 +3540,6 @@ namespace
                         (GetAsyncKeyState(VK_ESCAPE) & 0x8000) == 0;
                     const double now = ZoomTimeMs();
                     g_pendingZoomPress.Observe(g_trackedGameWindow, keyDown, allowed, now);
-                    if (keyUp) g_pendingZoomReleaseAt = now;
                     WakeZoomWorker();
                 }
                 if ((keyDown || keyUp) && !(keyUp && neededRelease) && ShouldHideZoomKeyFromGame(shortcutsAllowed))
@@ -3555,7 +3564,6 @@ namespace
     void RecoverZoomInput()
     {
         g_pendingZoomPress = {};
-        g_pendingZoomReleaseAt.reset();
         ClearZoomWheelInput();
         // The game's async key filter can hide a Zoom key that went down
         // while the keyboard hook was absent. Only use this to require release.
@@ -3651,6 +3659,33 @@ namespace
         const double releasedAt = g_zoom.transitionStartedAt + *releasedAfterMs;
         AdvanceZoomTransition(releasedAt);
         BeginZoomRestoreTransition(releasedAt);
+    }
+
+    template<typename Activate>
+    void ProcessZoomKeyEdges(HWND gameWindow, const ZoomPress& press, bool down, bool wasDown,
+        bool allowPress, bool needsRelease, Activate activate)
+    {
+        // The worker can drain up/down/up together, even with equal clock
+        // readings. Start restoring the old press before validating a restart.
+        // No intermediate frame was displayed, so keep the last written FOV.
+        const bool recordedPress = press.window == gameWindow;
+        if (recordedPress && press.previousReleaseAt) BeginZoomRestoreTransition(*press.previousReleaseAt);
+        if (allowPress && (recordedPress || (down && !wasDown)))
+        {
+            if (needsRelease)
+                SetOverlayMessage(L"Release Zoom key after leaving or refocusing the game", RGB(255, 220, 120));
+            else if (g_zoomRestorePending)
+                SetOverlayMessage(L"Zoom restore pending; no new zoom started", RGB(255, 120, 120));
+            else
+                activate(gameWindow, recordedPress ? press.pressedAt : ZoomTimeMs(), press.releasedAfterMs);
+        }
+        if (fov::ShouldRestoreZoom(down, g_zoom.active, g_zoom.restoring))
+        {
+            const double releasedAt = press.releasedAfterMs ? press.pressedAt + *press.releasedAfterMs :
+                press.previousReleaseAt.value_or(ZoomTimeMs());
+            BeginZoomRestoreTransition(releasedAt);
+            SetOverlayMessage(L"Restoring original FOV", RGB(135, 255, 170));
+        }
     }
 
     void FinishFovScan(FovScanResult result)
@@ -3993,7 +4028,6 @@ namespace
         if (changedKey)
         {
             g_pendingZoomPress = {};
-            g_pendingZoomReleaseAt.reset();
             ClearZoomWheelInput();
             // Seed the hook's held state from the same observation as the
             // release latch, so the worker keeps that latch until key-up.
@@ -5675,7 +5709,6 @@ namespace
             const bool active = gameplay && !g_menuOpen.load();
             const bool detachPressed = std::exchange(g_pendingDetach, false);
             const ZoomPress press = std::exchange(g_pendingZoomPress, {});
-            const auto releasedAt = std::exchange(g_pendingZoomReleaseAt, std::nullopt);
             if (active != shortcutsWereAllowed)
             {
                 LogZoomStatus(active ? "gameplay-shortcuts-allowed" : "screen-shortcuts-blocked");
@@ -5708,28 +5741,8 @@ namespace
                 }
                 escapeWasDown = escapeDown;
 
-                const bool recordedPress = press.window == gameWindow;
-                if ((recordedPress || (f6Down && !f6WasDown)) && !escapeDown && !stopWhenRestored)
-                {
-                    if (zoomNeedsRelease)
-                    {
-                        SetOverlayMessage(L"Release Zoom key after leaving or refocusing the game", RGB(255, 220, 120));
-                    }
-                    else if (g_zoomRestorePending)
-                    {
-                        SetOverlayMessage(L"Zoom restore pending; no new zoom started", RGB(255, 120, 120));
-                    }
-                    else
-                    {
-                        ApplyZoom(gameWindow, recordedPress ? press.pressedAt : ZoomTimeMs(), press.releasedAfterMs);
-                    }
-                }
-
-                if (fov::ShouldRestoreZoom(f6Down, g_zoom.active, g_zoom.restoring))
-                {
-                    BeginZoomRestoreTransition(releasedAt.value_or(ZoomTimeMs()));
-                    SetOverlayMessage(L"Restoring original FOV", RGB(135, 255, 170));
-                }
+                ProcessZoomKeyEdges(gameWindow, press, f6Down, f6WasDown,
+                    !escapeDown && !stopWhenRestored, zoomNeedsRelease, ApplyZoom);
                 f6WasDown = f6Down;
 
                 if (f6Down && g_zoom.active)

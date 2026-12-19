@@ -3544,17 +3544,39 @@ namespace
             "start an independent keyboard hook alongside an import fallback");
         const auto original = reinterpret_cast<GetRawInputDataFunction>(GetProcAddress(user, "GetRawInputData"));
         g_originalGetRawInputData = original;
-        static uintptr_t slot = 1;
-        Check(!ReplaceImportAddress(&slot, 2, &first) && ReplaceImportAddress(&slot, 1, &first) && slot == reinterpret_cast<uintptr_t>(&first),
-            "record the owned import before detach");
-        slot = 3;
-        Check(!restore() && slot == 3 && g_inputImportPatchCount == 1 && !g_keysV2.entry.enabled &&
-            g_keysV2.runtime && original && g_originalGetRawInputData == original,
-            "a blocked import preserves callable state while the independent keyboard hook is disabled");
-        slot = reinterpret_cast<uintptr_t>(&first);
-        Check(restore() && slot == 1 && g_inputImportPatchCount == 0 && !g_originalGetRawInputData &&
+        alignas(4096) static uintptr_t slots[4096 / sizeof(uintptr_t)]{1, 2};
+        DWORD protection = 0;
+        Check(VirtualProtect(slots, sizeof(slots), PAGE_READONLY, &protection),
+            "prepare a shared read-only import page");
+        const auto replaceSecond = [&](uintptr_t value)
+        {
+            DWORD prior = 0;
+            Check(VirtualProtect(slots, sizeof(slots), PAGE_READWRITE, &prior) && prior == PAGE_READONLY,
+                "each retry restores the original protection of the shared page");
+            slots[1] = value;
+            Check(VirtualProtect(slots, sizeof(slots), PAGE_READONLY, &prior), "restore the test page");
+        };
+        Check(!ReplaceImportAddress(slots, 2, &first) && ReplaceImportAddress(slots, 1, &first) &&
+            ReplaceImportAddress(slots + 1, 2, &second), "record independent imports on one page");
+        replaceSecond(3);
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            MEMORY_BASIC_INFORMATION memory{};
+            Check(!restore() && slots[0] == 1 && slots[1] == 3 && g_inputImportPatchCount == 1 &&
+                g_inputImportPatches[0].slot == slots + 1 && g_inputImportPatches[0].owner &&
+                !g_keysV2.entry.enabled && g_keysV2.runtime && original && g_originalGetRawInputData == original &&
+                VirtualQuery(slots, &memory, sizeof(memory)) && memory.Protect == PAGE_READONLY,
+                "a blocked import retains only its own record while other input paths are restored");
+            if (!attempt) Check(ReplaceImportAddress(slots, 1, &first),
+                "also test the blocked slot before an independent one");
+        }
+        replaceSecond(reinterpret_cast<uintptr_t>(&second));
+        Check(restore() && slots[0] == 1 && slots[1] == 2 && g_inputImportPatchCount == 0 && !g_originalGetRawInputData &&
             !g_keysV2.entry.target && !g_keysV2.runtime && MH_Uninitialize() == MH_OK,
             "retry restores the owned import and completes input teardown");
+        DWORD prior = 0;
+        Check(VirtualProtect(slots, sizeof(slots), protection, &prior) && prior == PAGE_READONLY,
+            "the last restored import leaves its page read-only");
         g_menuOpen.store(open);
     }
 
@@ -4895,6 +4917,52 @@ namespace
                 Check(std::abs(g_zoom.transitionDurationMs - 200. * (ReadCurrentFov() - 70) / 30) < .001,
                     "reactivation clears prior wheel timing");
             }
+            finish(70);
+        }
+        // Drive the same batch consumer as the worker. Substitute only the
+        // verified game context and perspective with the isolated fixture.
+        const auto window = reinterpret_cast<HWND>(1);
+        g_zoomConfig.transitionDurationMs = 500;
+        g_zoomConfig.easeOut = false;
+        for (const bool simultaneous : {false, true})
+        for (const bool tapped : {false, true})
+        {
+            begin(70, 25);
+            AdvanceZoomTransition(100);
+            const auto displayed = fixture.Value();
+            const double pressedAt = simultaneous ? 110 : 130;
+            const double releasedAt = simultaneous ? 110 : 155;
+            ZoomPress edges;
+            edges.Observe(window, false, true, 110);
+            edges.Observe(window, true, true, pressedAt);
+            if (tapped) edges.Observe(window, false, true, releasedAt);
+            int activations = 0;
+            const auto activate = [&](HWND game, double started, std::optional<double> held)
+            {
+                Check(game == window && started == pressedAt && g_zoom.restoring &&
+                    g_zoom.transitionStartedAt == 110 && fixture.Value() == displayed,
+                    "the previous release is processed before a restart without inventing a frame");
+                ++activations;
+                StartZoomPreset(25, started);
+                Check(g_zoom.transitionStartValue == displayed && g_zoom.transitionStartedAt == pressedAt &&
+                    g_zoom.transitionDurationMs == 500, "restart from the displayed FOV at the new press time");
+                FinishReleasedZoomPress(held);
+            };
+            const auto expected = zoom::motion::ProjectedFov(LogFovProjection(displayed),
+                LogFovProjection(25), (releasedAt - pressedAt) / 500.);
+            ProcessZoomKeyEdges(window, edges, !tapped, true, true, false, activate);
+            Check(activations == 1 && g_zoom.restoring == tapped && fixture.Value() == (tapped ? expected : displayed),
+                "a trailing up applies only the new tap and immediately restores");
+            if (!tapped)
+            {
+                AdvanceZoomTransition(pressedAt + 25);
+                ZoomPress release;
+                release.Observe(window, false, true, pressedAt + 30);
+                ProcessZoomKeyEdges(window, release, false, true, true, false, activate);
+            }
+            Check(activations == 1 && g_zoom.restoring &&
+                g_zoom.transitionStartedAt == (tapped ? releasedAt : pressedAt + 30),
+                "the last release owns the return clock");
             finish(70);
         }
         g_zoomConfig = previous;

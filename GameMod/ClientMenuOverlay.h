@@ -2,33 +2,130 @@
 
 #include "ClientMenuPainter.h"
 #include "ClientMenuDxgi.h"
+#include <dcomp.h>
 #include <dwmapi.h>
 #include <utility>
 
+#pragma comment(lib, "dcomp.lib")
 #pragma comment(lib, "dwmapi.lib")
 
 namespace clientmenu
 {
-    // One passive, worker-owned window. Its pixels contain only toolkit
-    // artwork. No screen capture, input hooks or foreign window ownership.
+    // One worker-owned composition target, retained across focus changes.
+    // The game buffer contains only the scene, its blur and game notices.
     class MenuOverlay
     {
+        template<typename T> using Ptr = Microsoft::WRL::ComPtr<T>;
+        HWND window_ = nullptr;
+        Ptr<IDCompositionDevice> device_;
+        Ptr<IDCompositionTarget> target_;
+        Ptr<IDCompositionVisual> visual_;
+        Ptr<IDCompositionSurface> surface_;
+        Ptr<ID2D1DeviceContext> canvas_;
+        MenuArtwork artwork_;
+        std::shared_ptr<const MenuPixels> shown_;
+        float opacity_ = 0, offset_ = 0;
+        SIZE painted_{};
+        bool dirty_ = false;
+
+        bool Initialize()
+        {
+            // Use a system window procedure. No DLL callback may outlive detach.
+            window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, L"STATIC", nullptr, WS_POPUP,
+                0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            if (!window_ || !SetLayeredWindowAttributes(window_, 0, 255, LWA_ALPHA)) return false;
+            Ptr<ID3D11Device> graphics;
+            for (auto driver : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
+                if (SUCCEEDED(D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    nullptr, 0, D3D11_SDK_VERSION, graphics.ReleaseAndGetAddressOf(), nullptr, nullptr))) break;
+            Ptr<IDXGIDevice> dxgi;
+            Ptr<ID2D1Factory1> factory;
+            Ptr<ID2D1Device> drawing;
+            return graphics && SUCCEEDED(graphics.As(&dxgi)) &&
+                SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) &&
+                SUCCEEDED(factory->CreateDevice(dxgi.Get(), &drawing)) &&
+                SUCCEEDED(drawing->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas_)) &&
+                SUCCEEDED(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&device_))) &&
+                SUCCEEDED(device_->CreateTargetForHwnd(window_, TRUE, &target_)) &&
+                SUCCEEDED(device_->CreateVisual(&visual_)) && SUCCEEDED(target_->SetRoot(visual_.Get()));
+        }
+
+        HRESULT PaintSurface(IDCompositionSurface* surface, SIZE size,
+            const std::shared_ptr<const MenuPixels>& image, float opacity, float offset)
+        {
+            HRESULT hr = artwork_.Prepare(canvas_.Get(), image);
+            if (FAILED(hr)) return hr;
+            Ptr<IDXGISurface> buffer;
+            POINT origin{};
+            hr = surface->BeginDraw(nullptr, IID_PPV_ARGS(&buffer), &origin);
+            if (FAILED(hr)) return hr;
+            Ptr<ID2D1Bitmap1> target;
+            const auto properties = D2D1::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            hr = canvas_->CreateBitmapFromDxgiSurface(buffer.Get(), &properties, &target);
+            if (SUCCEEDED(hr))
+            {
+                canvas_->SetTarget(target.Get());
+                canvas_->BeginDraw();
+                canvas_->SetTransform(D2D1::Matrix3x2F::Translation(float(origin.x), float(origin.y)));
+                canvas_->PushAxisAlignedClip(D2D1::RectF(0, 0, float(size.cx), float(size.cy)),
+                    D2D1_ANTIALIAS_MODE_ALIASED);
+                canvas_->Clear(D2D1::ColorF(0, 0.f));
+                artwork_.Draw(canvas_.Get(), D2D1::SizeU(size.cx, size.cy), image.get(), opacity, offset);
+                canvas_->PopAxisAlignedClip();
+                hr = canvas_->EndDraw();
+                canvas_->SetTarget(nullptr);
+            }
+            const auto ended = surface->EndDraw();
+            return FAILED(hr) ? hr : ended;
+        }
+
+        struct DpiScope
+        {
+            DPI_AWARENESS_CONTEXT previous;
+            explicit DpiScope(HWND game) : previous(SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(game))) {}
+            ~DpiScope() { if (previous) SetThreadDpiAwarenessContext(previous); }
+        };
+
     public:
         HWND Window() const { return window_; }
-        const auto& Artwork() const { return artwork_; }
-        void Invalidate() { size_ = {}; }
-        bool Ready() const { return size_.cx > 0 && size_.cy > 0; }
+        const auto& Artwork() const { return shown_; }
+        float Opacity() const { return opacity_; }
+        void Invalidate() { dirty_ = true; }
 
         void Park()
         {
-            if (window_) ShowWindow(window_, SW_HIDE);
+            if (window_ && IsWindowVisible(window_)) ShowWindow(window_, SW_HIDE);
         }
 
         void Hide()
         {
-            artwork_.reset();
+            shown_.reset();
+            painted_ = {};
+            dirty_ = false;
+            surface_.Reset();
+            visual_.Reset();
+            target_.Reset();
+            device_.Reset();
+            artwork_ = {};
+            canvas_.Reset();
             if (window_) DestroyWindow(std::exchange(window_, nullptr));
-            size_ = {};
+        }
+
+        static bool Bounds(HWND game, POINT& origin, SIZE& size)
+        {
+            RECT rect{};
+            DWORD cloaked = 0;
+            origin = {};
+            if (!IsWindowVisible(game) || IsIconic(game) || !GetClientRect(game, &rect) ||
+                !ClientToScreen(game, &origin) || rect.right < 120 || rect.bottom < 120 ||
+                rect.right > 8192 || rect.bottom > 8192 ||
+                FAILED(DwmGetWindowAttribute(game, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || cloaked)
+                return false;
+            size = {rect.right, rect.bottom};
+            return true;
         }
 
         static bool Paint(BYTE* pixels, int width, int height, const Painter& painter,
@@ -42,173 +139,78 @@ namespace clientmenu
             return painter.Draw(target, layout, view);
         }
 
-        template<typename Snapshot, typename Eligible>
-        bool Show(HWND game, const Painter& painter, Snapshot snapshot, float scroll,
-            bool revealSelection, Eligible eligible, int blur,
-            bool prepare = false, const std::shared_ptr<const MenuPixels>& source = {})
+        template<typename Eligible>
+        HRESULT Present(HWND game, const std::shared_ptr<const MenuPixels>& image,
+            float opacity, float offset, Eligible eligible)
         {
-            const auto context = GetWindowDpiAwarenessContext(game);
-            if (!context) return false;
-            const auto previous = SetThreadDpiAwarenessContext(context);
-            if (!previous) return false;
-            struct RestoreDpi
-            {
-                DPI_AWARENESS_CONTEXT previous;
-                ~RestoreDpi() { SetThreadDpiAwarenessContext(previous); }
-            } restore{previous};
-            RECT client{};
+            DpiScope dpi(game);
             POINT origin{};
-            DWORD cloaked = 0;
-            if (!GetClientRect(game, &client) || !ClientToScreen(game, &origin) ||
-                client.right < 120 || client.bottom < 120 || client.right > 8192 || client.bottom > 8192 ||
-                FAILED(DwmGetWindowAttribute(game, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || cloaked)
-                return false;
-            if (!window_)
+            SIZE size{};
+            if (!dpi.previous || !image || !Bounds(game, origin, size) || !eligible()) return S_FALSE;
+            if (!window_ && !Initialize())
             {
-                // Use a system window procedure so no callback can survive DLL unload.
-                window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
-                    WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"STATIC", nullptr, WS_POPUP,
-                    origin.x, origin.y, 0, 0, nullptr, nullptr, nullptr, nullptr);
-                if (!window_) return false;
+                Hide();
+                return E_NOINTERFACE;
             }
-            const SIZE size{client.right, client.bottom};
-            RECT current{};
-            if (!GetWindowRect(window_, &current)) return false;
-            if (source && (source->width != UINT(size.cx) || source->height != UINT(size.cy) ||
-                source->bgra.size() != size_t(size.cx) * size.cy * 4 || !source->background.empty())) return false;
-            if (!prepare && !ClipToCoveredArea(game, origin, size)) return false;
-            const bool repaint = (source && source != artwork_) || !artwork_ || artwork_->blur != blur ||
-                size.cx != size_.cx || size.cy != size_.cy ||
-                current.right - current.left != size.cx || current.bottom - current.top != size.cy;
-            if (repaint)
+            const bool resize = !surface_ || size.cx != painted_.cx || size.cy != painted_.cy;
+            if (resize || image != shown_ || opacity != opacity_ || offset != offset_)
             {
-                // Recreate the current page at rest, including any unfinished
-                // edit. Moving the window only changes the clipping region.
-                if (!Upload(origin, size, painter, snapshot, scroll, revealSelection, eligible, blur, source)) return false;
-                size_ = size;
-            }
-            if (prepare) return true;
-            if (repaint || current.left != origin.x || current.top != origin.y || !IsWindowVisible(window_) ||
-                !(GetWindowLongPtrW(window_, GWL_EXSTYLE) & WS_EX_TOPMOST))
-                return SetWindowPos(window_, HWND_TOPMOST, origin.x, origin.y, 0, 0,
-                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) != FALSE;
-            return true;
-        }
-
-        // Combine only visible frame bounds and honor a shaped window's
-        // holes. A fully transparent layer never covers any game pixels.
-        static bool AddCoverage(HWND other, const RECT& client, HRGN covered, HRGN part)
-        {
-            if (!IsWindowVisible(other) || IsIconic(other)) return true;
-            const auto style = GetWindowLongPtrW(other, GWL_EXSTYLE);
-            if (style & WS_EX_TRANSPARENT) return true;
-            if (style & WS_EX_LAYERED)
-            {
-                BYTE alpha = 0;
-                DWORD flags = 0;
-                if (GetLayeredWindowAttributes(other, nullptr, &alpha, &flags) &&
-                    (flags & LWA_ALPHA) && !alpha) return true;
-            }
-            DWORD cloaked = 0;
-            RECT bounds{}, overlap{}, outer{};
-            if (!GetWindowRect(other, &outer) ||
-                FAILED(DwmGetWindowAttribute(other, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || cloaked)
-                return true;
-            if (FAILED(DwmGetWindowAttribute(other, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) ||
-                IsRectEmpty(&bounds)) bounds = outer;
-            if (!IntersectRect(&overlap, &client, &bounds)) return true;
-            if (!SetRectRgn(part, overlap.left, overlap.top, overlap.right, overlap.bottom)) return false;
-            const auto shape = CreateRectRgn(0, 0, 0, 0);
-            if (!shape) return false;
-            const bool ok = GetWindowRgn(other, shape) == ERROR ||
-                (OffsetRgn(shape, outer.left, outer.top) != ERROR && CombineRgn(part, part, shape, RGN_AND) != ERROR);
-            DeleteObject(shape);
-            return ok && CombineRgn(covered, covered, part, RGN_OR) != ERROR;
-        }
-
-    private:
-        HWND window_ = nullptr;
-        SIZE size_{};
-        std::shared_ptr<const MenuPixels> artwork_;
-
-        // The game always draws the same artwork on its own surface. Only
-        // cover the parts of the client obscured by higher ordinary windows.
-        // Query window geometry only, never their pixels or input queues.
-        bool ClipToCoveredArea(HWND game, POINT origin, SIZE size)
-        {
-            const RECT client{origin.x, origin.y, origin.x + size.cx, origin.y + size.cy};
-            const auto covered = CreateRectRgn(0, 0, 0, 0);
-            const auto part = CreateRectRgn(0, 0, 0, 0);
-            bool ok = covered && part;
-            // Bound traversal even if another thread keeps reordering windows.
-            HWND other = game;
-            for (int i = 0; ok && i < 256; ++i)
-            {
-                other = GetWindow(other, GW_HWNDPREV);
-                if (!other) break;
-                DWORD process = 0;
-                if (other != window_ && GetWindowThreadProcessId(other, &process) && process != GetCurrentProcessId())
-                    ok = AddCoverage(other, client, covered, part);
-            }
-            if (ok) ok = OffsetRgn(covered, -origin.x, -origin.y) != ERROR;
-            if (ok && (GetWindowRgn(window_, part) == ERROR || !EqualRgn(part, covered)))
-            {
-                // SetWindowRgn takes ownership on success.
-                ok = SetWindowRgn(window_, covered, TRUE) != 0;
-                if (ok) { DeleteObject(part); return true; }
-            }
-            if (part) DeleteObject(part);
-            if (covered) DeleteObject(covered);
-            return ok;
-        }
-
-        template<typename Snapshot, typename Eligible>
-        bool Upload(POINT origin, SIZE size, const Painter& painter, Snapshot snapshot,
-            float scroll, bool revealSelection, Eligible eligible, int blur, std::shared_ptr<const MenuPixels> image)
-        {
-            BITMAPINFO info{};
-            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            info.bmiHeader.biWidth = size.cx;
-            info.bmiHeader.biHeight = -size.cy;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            void* buffer = nullptr;
-            const auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &buffer, nullptr, 0);
-            if (!bitmap) return false;
-            bool shown = false;
-            const auto dc = CreateCompatibleDC(nullptr);
-            if (dc)
-            {
-                const auto old = SelectObject(dc, bitmap);
-                try
+                auto next = surface_;
+                if (resize)
                 {
-                    if (old && image) std::memcpy(buffer, image->bgra.data(), image->bgra.size());
-                    else if (old && Paint(static_cast<BYTE*>(buffer), size.cx, size.cy, painter,
-                        snapshot(), scroll, revealSelection))
-                    {
-                        auto raster = std::make_shared<MenuPixels>();
-                        raster->width = size.cx;
-                        raster->height = size.cy;
-                        raster->blur = float(blur);
-                        const auto data = static_cast<BYTE*>(buffer);
-                        raster->bgra.assign(data, data + size_t(size.cx) * size.cy * 4);
-                        image = std::move(raster);
-                    }
-                    if (old && image)
-                    {
-                        POINT source{};
-                        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-                        shown = eligible() && UpdateLayeredWindow(window_, nullptr, &origin, &size, dc, &source,
-                            0, &blend, ULW_ALPHA) != FALSE;
-                        if (shown) artwork_ = std::move(image);
-                    }
+                    const auto hr = device_->CreateSurface(size.cx, size.cy, DXGI_FORMAT_B8G8R8A8_UNORM,
+                        DXGI_ALPHA_MODE_PREMULTIPLIED, next.ReleaseAndGetAddressOf());
+                    if (FAILED(hr)) return hr;
                 }
-                catch (const std::bad_alloc&) {}
-                if (old) SelectObject(dc, old);
-                DeleteDC(dc);
+                HRESULT hr = PaintSurface(next.Get(), size, image, opacity, offset);
+                if (FAILED(hr)) return hr;
+                POINT current{};
+                SIZE actual{};
+                if (!Bounds(game, current, actual) || actual.cx != size.cx || actual.cy != size.cy ||
+                    !eligible()) return S_FALSE;
+                origin = current;
+                if (resize && FAILED(hr = visual_->SetContent(next.Get()))) return hr;
+                if (FAILED(hr = device_->Commit())) return hr;
+                surface_ = std::move(next);
+                painted_ = size;
+                shown_ = image;
+                opacity_ = opacity;
+                offset_ = offset;
+                dirty_ = false;
             }
-            DeleteObject(bitmap);
-            return shown;
+            RECT old{};
+            if (!GetWindowRect(window_, &old) || old.left != origin.x || old.top != origin.y ||
+                old.right - old.left != size.cx || old.bottom - old.top != size.cy ||
+                !IsWindowVisible(window_) || !(GetWindowLongPtrW(window_, GWL_EXSTYLE) & WS_EX_TOPMOST))
+                if (!SetWindowPos(window_, HWND_TOPMOST, origin.x, origin.y, size.cx, size.cy,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW)) return E_FAIL;
+            return S_OK;
+        }
+
+        // A covered game can stop presenting. Refresh settings and client
+        // geometry without granting input or advancing the foreground clocks.
+        template<typename Snapshot, typename Eligible>
+        bool Refresh(HWND game, const Painter& painter, Snapshot snapshot, float scroll,
+            bool revealSelection, Eligible eligible, int blur)
+        {
+            DpiScope dpi(game);
+            POINT origin{};
+            SIZE size{};
+            if (!dpi.previous || !shown_ || !Bounds(game, origin, size) || !eligible()) return false;
+            if (!dirty_ && size.cx == painted_.cx && size.cy == painted_.cy && shown_->blur == blur)
+                return Present(game, shown_, opacity_, offset_, eligible) == S_OK;
+            try
+            {
+                auto raster = std::make_shared<MenuPixels>();
+                raster->width = size.cx;
+                raster->height = size.cy;
+                raster->blur = float(blur);
+                raster->bgra.resize(size_t(size.cx) * size.cy * 4);
+                if (!Paint(raster->bgra.data(), size.cx, size.cy, painter, snapshot(), scroll, revealSelection))
+                    return false;
+                return Present(game, raster, opacity_, 0, eligible) == S_OK;
+            }
+            catch (const std::bad_alloc&) { return false; }
         }
     };
 }

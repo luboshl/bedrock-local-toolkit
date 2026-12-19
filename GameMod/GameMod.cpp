@@ -2308,12 +2308,47 @@ namespace
     constexpr IID kGameInputReadingV2Iid =
         { 0x65f06483, 0xdb76, 0x40b7, { 0xb7, 0x45, 0xf5, 0x91, 0xfa, 0xe5, 0x5f, 0xc9 } };
 
-    void NoteGameInputMouseRead()
+    // Bedrock can sample a mouse throughout suspension but dispatch its
+    // cumulative wheel delta only when pointer capture resumes. Remember the
+    // newest reading already seen with the menu open. Match that exact sample
+    // on the dispatch thread, never the first new gameplay reading.
+    struct MenuWheelReading
+    {
+        std::atomic<uint64_t> latest{};
+        static inline thread_local uint64_t current = 0;
+
+        void Observe(uint64_t timestamp, bool open)
+        {
+            current = timestamp;
+            auto last = latest.load();
+            if (open)
+            {
+                while (timestamp > last && !latest.compare_exchange_weak(last, timestamp)) {}
+            }
+            else if (last && timestamp > last)
+                latest.compare_exchange_strong(last, 0);
+        }
+
+        bool Repeated() const { return current && current == latest.load(); }
+    };
+    MenuWheelReading g_menuWheelReading;
+
+    void NoteGameInputMouseRead(IUnknown* reading)
     {
         static volatile LONG calledLogged = 0;
         if (InterlockedCompareExchange(&calledLogged, 1, 0) == 0)
         {
             LogZoomStatus("gameinput-mouse-state-called");
+        }
+
+        const bool open = g_menuOpen.load();
+        if (open || g_menuWheelReading.latest.load())
+        {
+            // Use the public SDK interface even for V2 readings. Unsupported
+            // interfaces cannot identify a replay and must pass through.
+            Microsoft::WRL::ComPtr<IGameInputReading> sample;
+            if (reading) reading->QueryInterface(IID_PPV_ARGS(&sample));
+            g_menuWheelReading.Observe(sample ? sample->GetTimestamp() : 0, open);
         }
 
         // Keep each device's cumulative reading intact, including during Zoom.
@@ -2326,7 +2361,7 @@ namespace
         // Minecraft can consume a derived wheel delta after losing focus.
         // Keep it off the hotbar for the whole menu session. Only the two
         // profiled game consumers use this gate, never Windows messages.
-        return g_menuOpen.load() && screens::AllowsShortcuts();
+        return (g_menuOpen.load() || g_menuWheelReading.Repeated()) && screens::AllowsShortcuts();
     }
 
     void __fastcall FilteredNativeMouseWheel(float delta)
@@ -2599,7 +2634,7 @@ namespace
     {
         if (g_originalGameInputGetMouseState == nullptr) return false;
         const bool result = g_originalGameInputGetMouseState(reading, state);
-        if (result && state != nullptr) NoteGameInputMouseRead();
+        if (result && state != nullptr) NoteGameInputMouseRead(reading);
         return result;
     }
 
@@ -2609,7 +2644,7 @@ namespace
         const bool result = g_originalGameInputV2GetMouseState(reading, state);
         if (result && state != nullptr)
         {
-            NoteGameInputMouseRead();
+            NoteGameInputMouseRead(static_cast<IUnknown*>(reading));
         }
         return result;
     }
@@ -3386,7 +3421,7 @@ namespace
             vk == VK_LWIN || vk == VK_RWIN || (vk == VK_TAB &&
                 ((GetAsyncKeyState(VK_LMENU) | GetAsyncKeyState(VK_RMENU)) & 0x8000))) return false;
         const bool open = g_menuOpen.load();
-        if (open && !menupresent::drawing.load()) return false;
+        if (open && (!menupresent::drawing.load() || !menupresent::presentedMenu.Read().geometry)) return false;
         if (!open && (!IsMenuShortcut(vk) || !MenuHostReady())) return false;
         if (!focused || !screens::AllowsShortcuts()) return false;
         if (g_menuKeysPending.size() >= 64) return false;
@@ -4208,9 +4243,6 @@ namespace
         if (std::exchange(g_menuSuspended, false))
         {
             menupresent::resumeFrame.Cancel();
-            // Retire the popup before enabling any interactive drawing.
-            // The game keeps its own copy until new pixels are ready.
-            g_menuOverlay.Park();
             LogZoomStatus("client-menu-resumed");
         }
         g_menuDirty = true;
@@ -4241,8 +4273,6 @@ namespace
         if (shown.bitmap && shown.bitmap->state)
         {
             const auto& state = *shown.bitmap->state;
-            if (shown.offset && state.primary.view.navigation.page == g_menuNavigation.page)
-                g_pageSlide = {*shown.offset, 0, ZoomTimeMs(), 150 * std::abs(*shown.offset)};
             if (state.scrollRevision == g_menuScrollRevision &&
                 state.primary.view.navigation.page == g_menuNavigation.page)
             {
@@ -4259,6 +4289,18 @@ namespace
         // Keep the original in-game clip until this menu is dismissed. Focus
         // loss can release the OS clip before Minecraft has reestablished it.
         DropPendingMenuInput();
+        // A slide can be interrupted on its first, entirely transparent
+        // content sample. Settle the destination while retaining the last
+        // confirmed opening scale, opacity and scroll through activation.
+        if (g_pageSlide.from || shown.offset || g_switchesMoving ||
+            (g_displayedPage && g_displayedPage->view.navigation.page != g_menuNavigation.page))
+        {
+            g_pageSlide = {};
+            g_outgoingPage.reset();
+            g_switchMotion = {};
+            g_switchesMoving = false;
+            g_menuOverlay.Invalidate();
+        }
         // Forward repeats and releases to Minecraft or the newly focused app.
         // Preserve the down flags so a held key cannot become a fresh press.
         g_menuKeysCaptured.fill(false);
@@ -4269,6 +4311,7 @@ namespace
     void ClearMenuFrame()
     {
         menupresent::drawing.store(false);
+        g_menuOverlay.Hide();
         g_menuSession = menupresent::presentedMenu.Reset();
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>{});
         g_menuVisibility = {};
@@ -4315,12 +4358,11 @@ namespace
     void HideMenuOverlay()
     {
         menupresent::presentedMenu.SetPassive({});
-        g_menuOverlay.Hide();
+        g_menuOverlay.Park();
     }
 
     void DismissMenu(bool animate)
     {
-        HideMenuOverlay();
         const bool open = g_menuOpen.exchange(false);
         if (!open && !menupresent::drawing.load()) return;
         if (open) DropPendingMenuInput();
@@ -4631,54 +4673,46 @@ namespace
 
     void UpdateMenuOverlay(HWND game)
     {
-        if (!g_menuOpen.load()) return;
-        // Prepare the settled foreground image once. Uploading a full-size
-        // layered window from scratch after focus loss leaves a visible gap.
-        const bool prepare = !g_menuSuspended;
-        std::shared_ptr<const MenuPixels> source;
-        if (prepare)
-        {
-            if (g_menuOverlay.Ready() || !g_menuPainted || g_menuDrag || g_switchesMoving ||
-                g_menuScroll != g_menuScrollTarget || ZoomTimeMs() - g_menuFrameTime < 60) return;
-            source = std::atomic_load(&menupresent::pixels);
-            if (!source || !source->background.empty()) return;
-            // Keep a resting Home image across hover and press animation.
-            if (g_menuNavigation.page == Page::Home)
-                for (float scale : g_homeMotion.scale)
-                    if (scale) source.reset();
-        }
-        // A background screen check authorizes only the passive image. Never
-        // feed it into shortcut, cursor, drag or foreground recovery decisions.
+        using namespace menupresent;
+        if (!g_menuOpen.load() && !drawing.load()) return;
         const auto eligible = [&]
         {
             DWORD process = 0;
             return game && game == menupresent::window.load() && GetWindowThreadProcessId(game, &process) &&
-                process == GetCurrentProcessId() && menupresent::observing.load() &&
-                g_menuInputReady.load() && g_menuPainter.Ready() &&
-                IsWindowVisible(game) && !IsIconic(game) && screens::AllowsShortcuts();
+                process == GetCurrentProcessId() && observing.load() && g_menuInputReady.load() &&
+                g_menuPainter.Ready() && IsWindowVisible(game) && !IsIconic(game) && screens::AllowsShortcuts();
         };
-        if (!eligible())
+        POINT origin{};
+        SIZE size{};
+        if (!eligible() || !MenuOverlay::Bounds(game, origin, size))
         {
             HideMenuOverlay();
             return;
         }
-        // Activation and z-order changes arrive independently. Continue
-        // clipping until the fresh gameplay frame, even after activation.
-        if (!prepare && GetForegroundWindow() == game && !IsWindowVisible(g_menuOverlay.Window())) return;
-        const auto snapshot = []
+        if (g_menuSuspended)
         {
-            auto view = MenuView();
-            std::fill_n(view.scale, MenuBright + 1, 0.f);
-            return view;
-        };
-        if (!g_menuOverlay.Show(game, g_menuPainter, snapshot, g_menuScroll,
-            g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection),
-            [&] { return (prepare || GetForegroundWindow() != game) && eligible(); }, g_menuBlur, prepare, source))
-        {
-            HideMenuOverlay();
+            // Do not manufacture a visible opening if no foreground image
+            // was ever confirmed. Keep the old image on a transient failure.
+            if (g_menuOverlay.Artwork() &&
+                g_menuOverlay.Refresh(game, g_menuPainter, [] { return MenuView(); }, g_menuScroll,
+                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur))
+                presentedMenu.SetPassive(g_menuOverlay.Artwork(), g_menuOverlay.Opacity());
             return;
         }
-        if (!prepare) menupresent::presentedMenu.SetPassive(g_menuOverlay.Artwork());
+        const auto sample = presentedMenu.Take();
+        if (!sample.bitmap || !MenuFocused(game)) return;
+        const auto current = [&]
+        {
+            return MenuFocused(game) && eligible() && MenuOverlay::Bounds(game, origin, size) &&
+                sample.bitmap->geometry->width == size.cx && sample.bitmap->geometry->height == size.cy;
+        };
+        const auto rendered = g_menuOverlay.Present(game, sample.bitmap, sample.opacity,
+            sample.offset.value_or(0), current);
+        if (rendered == S_FALSE || !current()) return;
+        drawResult.store(rendered);
+        if (presentedMenu.Complete(sample, rendered, S_OK, true)) PostMessageW(game, WM_NULL, 0, 0);
+        if (rendered == S_OK) lastDraw.store(GetTickCount64());
+        else CloseMenu();
     }
 
     void UseMenuMouseEvent(const MenuMouseEvent& event)
@@ -4884,7 +4918,9 @@ namespace
                 }
                 else if (located) MoveSlider(point.x);
             }
-            else if (now - g_homeMotion.lastFrame >= 12)
+            // Avoid rerasterizing the full page for a stationary pointer
+            // while the first presentation is still scaling into place.
+            else if (opacity == 1 && now - g_homeMotion.lastFrame >= 12)
             {
                 const auto input = menupresent::presentedMenu.Read();
                 const int hovered = located && input.geometry && input.geometry->page == Page::Home
@@ -4946,13 +4982,6 @@ namespace
         {
             return false; // Never publish pixels without matching input geometry.
         }
-        // Home motion is local to the foreground. Preserve the cached
-        // resting tiles until their labels or enabled state change.
-        const bool sameHome = g_displayedPage && g_displayedPage->view.navigation.page == Page::Home &&
-            view.navigation.page == Page::Home &&
-            std::equal(view.enabled, view.enabled + MenuBright + 1, g_displayedPage->view.enabled) &&
-            std::equal(view.values, view.values + MenuBright + 1, g_displayedPage->view.values);
-        if (!sameHome) g_menuOverlay.Invalidate();
         CommitMenuPage({std::move(view), g_menuScroll, offset});
         g_menuFrameTime = now;
         std::atomic_store(&menupresent::pixels, std::shared_ptr<const MenuPixels>(std::move(menu)));
@@ -5283,6 +5312,7 @@ namespace
                 keyboardRepairPending = false;
                 nextKeyboardRetryAt = loopTime + 2'000;
             }
+            if (!stopWhenRestored && gameWindow) UpdateMenuOverlay(gameWindow);
             if (stopWhenRestored || !gameWindow)
             {
                 CloseMenu();
@@ -5333,7 +5363,6 @@ namespace
                 if (!g_menuOpen.load() && menupresent::drawing.load())
                     AdvanceMenuClose(ZoomTimeMs());
             }
-            UpdateMenuOverlay(gameWindow);
             const bool active = gameplay && !g_menuOpen.load();
             const bool detachPressed = std::exchange(g_pendingDetach, false);
             const ZoomPress press = std::exchange(g_pendingZoomPress, {});
@@ -5744,6 +5773,7 @@ static DWORD InitializeGameMod()
 
     InterlockedExchange(&g_stopRequested, 0);
     g_menuOpen.store(false);
+    g_menuWheelReading.latest.store(0);
     g_zoomEnabled.store(true);
     g_menuNavigation.Show(Page::Home);
     g_menuEditing = false;

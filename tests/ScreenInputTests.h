@@ -168,6 +168,12 @@ namespace
                 g_menuHasSelection && g_menuKeyboardSelection && g_menuScroll == scroll &&
                 g_menuEditing && MenuView().values[MenuSensitivity30] == L"-1._",
                 "resumption preserves the scrolled page, keyboard selection and unfinished value");
+            KBDLLHOOKSTRUCT pendingEdit{};
+            pendingEdit.vkCode = '5';
+            Check(!CaptureMenuKey(pendingEdit, true, false, true) && !CaptureMenuKey(pendingEdit, false, true, true) &&
+                g_menuKeysPending.empty(), "the previous geometry cannot receive editing input before a fresh commit");
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
             ApplyMenuKey('5', true);
             Check(g_menuEditValue == L"-1.5", "typing continues the resumed edit");
             ApplyMenuKey(VK_ESCAPE, true);
@@ -218,7 +224,7 @@ namespace
         g_menuOpen.store(true);
         Check(!menupresent::drawing && MenuSuppressesNativeWheel() && !MenuCapturesInput(),
             "suspension blocks delayed gameplay wheel consumption without capturing background input");
-        menupresent::presentedMenu.SetPassive(std::make_shared<MenuPixels>());
+        menupresent::presentedMenu.SetPassive(std::make_shared<MenuPixels>(), 1);
         Check(MenuHidesCrosshair() && !MenuCapturesInput() && !ModuleShortcutsAllowed(nullptr),
             "a passive menu with no blur hides the crosshair without enabling input");
         KBDLLHOOKSTRUCT foreignKey{};
@@ -234,6 +240,20 @@ namespace
         fixture.SetStack(fixture.global, shared.data(), 3, 4);
         g_menuOpen.store(false);
         Check(!MenuSuppressesNativeWheel(), "closing after focus loss releases the hotbar");
+        g_menuWheelReading.Observe(101, true);
+        g_menuWheelReading.Observe(77, true);
+        g_menuWheelReading.Observe(77, false);
+        Check(!MenuSuppressesNativeWheel(), "an older reading from another mouse passes through");
+        g_menuWheelReading.Observe(101, false);
+        Check(MenuSuppressesNativeWheel(), "a replay after recapture cannot scroll the hotbar");
+        fixture.SetStack(fixture.global, shared.data(), 4, 4);
+        Check(!MenuSuppressesNativeWheel(), "a replay never suppresses native screen input");
+        fixture.SetStack(fixture.global, shared.data(), 3, 4);
+        g_menuWheelReading.Observe(0, false);
+        Check(!MenuSuppressesNativeWheel(), "an unidentifiable reading cannot be suppressed");
+        g_menuWheelReading.Observe(102, false);
+        Check(!MenuSuppressesNativeWheel() && !g_menuWheelReading.latest.load(),
+            "the first new gameplay reading is immediately available");
 
         g_zoomConfig = {};
         for (const int key : {g_zoomConfig.zoomKey, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10})

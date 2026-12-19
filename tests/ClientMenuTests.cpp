@@ -451,17 +451,28 @@ void TestMenuOverlay(const Painter& painter)
     View view;
     view.navigation.Show(Page::Zoom);
     view.values[MenuSensitivity30] = L"-1._";
+    ShowWindow(game, SW_SHOWNOACTIVATE);
     int snapshots = 0, blur = 3;
     bool valid = true;
     const auto show = [&]
     {
-        return overlay.Show(game, painter, [&] { ++snapshots; return view; }, 250, false, [&] { return valid; }, blur);
+        return overlay.Refresh(game, painter, [&] { ++snapshots; return view; }, 250, false, [&] { return valid; }, blur);
     };
-    Check(show() && IsWindowVisible(overlay.Window()) && snapshots == 1, "present background menu");
+    auto image = std::make_shared<MenuPixels>();
+    image->width = 640;
+    image->height = 360;
+    image->blur = float(blur);
+    image->bgra.resize(640 * 360 * 4);
+    Check(MenuOverlay::Paint(image->bgra.data(), 640, 360, painter, view, 250, true), "prepare retained image");
+    const auto hr = overlay.Present(game, image, .47f, 0, [&] { return valid; });
+    if (hr != S_OK) std::printf("Retained menu error 0x%08lx, win32 %lu\n", hr, GetLastError());
+    Check(hr == S_OK && IsWindowVisible(overlay.Window()) && overlay.Opacity() == .47f, "present retained menu");
+    ++snapshots;
     const auto popup = overlay.Window();
     constexpr LONG_PTR styles = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
     Check((GetWindowLongPtrW(popup, GWL_EXSTYLE) & styles) == styles &&
-        GetForegroundWindow() == foreground && !GetWindow(popup, GW_OWNER),
+        GetForegroundWindow() == foreground && !GetWindow(popup, GW_OWNER) &&
+        WindowFromPoint({320, 180}) != popup,
         "the passive menu neither activates nor takes mouse input or window ownership");
     RECT rect{};
     const auto matches = [&]
@@ -487,36 +498,22 @@ void TestMenuOverlay(const Painter& painter)
     view.progress[BlurStrength] = 1;
     Check(show() && overlay.Artwork()->blur == 8 && overlay.Artwork()->bgra != previous->bgra &&
         show() && snapshots == 4, "a stationary General page refreshes its blur value and slider exactly once");
-    const auto region = CreateRectRgn(0, 0, 0, 0);
-    Check(region && GetWindowRgn(popup, region) == NULLREGION, "uncovered game pixels are never drawn twice");
-    const auto part = CreateRectRgn(0, 0, 0, 0);
-    const auto cover = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", nullptr, WS_POPUP,
-        20, 40, 300, 240, nullptr, nullptr, nullptr, nullptr);
-    const RECT client{60, 10, 500, 300};
-    const auto add = [&] { return MenuOverlay::AddCoverage(cover, client, region, part); };
-    Check(cover && part && add() && !PtInRegion(region, 125, 125), "hidden windows do not obscure a client");
-    ShowWindow(cover, SW_SHOWNOACTIVATE);
-    Check(SetWindowRgn(cover, CreateRectRgn(0, 0, 180, 160), FALSE) && add() &&
-        PtInRegion(region, 125, 125) && !PtInRegion(region, 50, 125) && !PtInRegion(region, 240, 125),
-        "only the intersection with a shaped inactive window needs popup pixels");
-    SetRectRgn(region, 0, 0, 0, 0);
-    SetWindowLongPtrW(cover, GWL_EXSTYLE, GetWindowLongPtrW(cover, GWL_EXSTYLE) | WS_EX_LAYERED);
-    Check(SetLayeredWindowAttributes(cover, 0, 0, LWA_ALPHA) && add() && !PtInRegion(region, 125, 125),
-        "transparent windows do not cause duplicate drawing");
-    DestroyWindow(cover);
-    DeleteObject(part);
-    DeleteObject(region);
+    Check(overlay.Opacity() == .47f, "passive resize and settings updates preserve the partial opening");
     const auto cached = overlay.Artwork();
-    overlay.Park();
-    Check(!IsWindowVisible(popup) && overlay.Show(game, painter, [&] { ++snapshots; return view; },
-        250, false, [&] { return valid; }, blur, true, cached) && !IsWindowVisible(popup) &&
-        show() && overlay.Artwork() == cached && snapshots == 4,
-        "reuse the hidden preloaded image across a focus switch without publishing early");
-    overlay.Hide();
-    Check(!overlay.Window() && !IsWindow(popup), "close releases the passive window");
+    int checks = 0;
+    Check(overlay.Present(game, image, 1, 0, [&] { return ++checks == 1; }) == S_FALSE &&
+        overlay.Artwork() == cached && overlay.Opacity() == .47f && IsWindowVisible(popup),
+        "losing focus before the final commit leaves the retained frame intact");
     valid = false;
-    Check(!show() && !IsWindowVisible(overlay.Window()), "a failed revalidation cannot publish a prepared bitmap");
+    Check(overlay.Present(game, image, 1, 0, [&] { return valid; }) == S_FALSE &&
+        overlay.Artwork() == cached && overlay.Opacity() == .47f && IsWindowVisible(popup),
+        "failed revalidation retains the previous presentation and opacity");
+    valid = true;
+    overlay.Park();
+    Check(!IsWindowVisible(popup) && show() && overlay.Artwork() == cached && snapshots == 4,
+        "reuse the same artwork after a native Minecraft screen");
     overlay.Hide();
+    Check(!overlay.Window() && !IsWindow(popup), "close releases the composition target and window");
     Check(AreDpiAwarenessContextsEqual(dpi, GetThreadDpiAwarenessContext()) && GetForegroundWindow() == foreground,
         "success and failure preserve the worker DPI context and foreground");
     DestroyWindow(game);

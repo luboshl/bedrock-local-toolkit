@@ -355,11 +355,19 @@ namespace
 #ifdef VISUAL_BACKGROUND_MENU
         if (scene == L"background" && t >= .25f && t <= .75f)
         {
-            // Keep the game-side menu. Composite the same pixels a second
-            // time only where an opaque test window covers the game.
+            // The game receives blur only. Then an opaque or translucent
+            // application covers part of it and the menu is added once.
             Require(MenuOverlay::Paint(menu->bgra.data(), width, height, painter, view, scroll, true),
                 "Cannot paint the background menu");
+#ifdef VISUAL_RETAINED_MENU
+            auto sceneOnly = surface.Render(menu, {}, 0, false);
+            auto plain = std::make_shared<MenuPixels>(*menu);
+            std::fill(plain->bgra.begin(), plain->bgra.end(), BYTE{});
+            Require(Differences(sceneOnly, surface.Render(plain), 0) == 0,
+                "The game buffer must not contain a second copy of the artwork");
+#else
             auto sceneOnly = surface.Render(menu);
+#endif
             for (int y = 0; y < height; ++y)
                 for (int x = 0; x < width; ++x)
                 {
@@ -367,11 +375,14 @@ namespace
                     if (t > .375f && t < .625f && x >= width / 2)
                     {
                         const BYTE shade = y < height / 10 ? 52 : 103;
-                        sceneOnly[i] = shade;
-                        sceneOnly[i + 1] = shade / 2;
-                        sceneOnly[i + 2] = 128;
+                        const int alpha = std::abs(t - .5f) < .05f ? 255 : 128;
+                        const int app[] = {shade, shade / 2, 128};
+                        for (int c = 0; c < 3; ++c)
+                            sceneOnly[i + c] = BYTE((alpha * app[c] + (255 - alpha) * sceneOnly[i + c] + 127) / 255);
                     }
+#ifndef VISUAL_RETAINED_MENU
                     else continue;
+#endif
                     const auto remaining = 255 - menu->bgra[i + 3];
                     for (int c = 0; c < 3; ++c)
                         sceneOnly[i + c] = BYTE(menu->bgra[i + c] + (remaining * sceneOnly[i + c] + 127) / 255);

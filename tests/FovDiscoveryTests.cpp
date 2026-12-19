@@ -1040,20 +1040,26 @@ namespace
                 !suspended.Complete(passive, S_OK, S_OK, false),
                 "the popup handoff retains the displayed image without stale input or recovery");
             auto passivePixels = std::make_shared<MenuPixels>();
-            suspended.SetPassive(passivePixels);
-            Check(suspended.BackgroundFrame().bitmap == passivePixels && !suspended.Read().geometry,
+            passivePixels->blur = 3;
+            suspended.SetPassive(passivePixels, confirmed.opacity);
+            Check(suspended.BackgroundFrame().bitmap == passivePixels &&
+                suspended.BackgroundFrame().opacity == confirmed.opacity && !suspended.Read().geometry,
                 "passive art has no interactive geometry");
             int attempts = 0;
             const auto retry = [&](const MenuFrame& image) -> HRESULT
             {
-                Check(image.bitmap == passivePixels, "retry uses the original stationary image even at zero blur");
+                Check(image.bitmap == passivePixels && image.opacity == .6f,
+                    "retry preserves the suspended opening scale and opacity");
                 return ++attempts == 1 ? E_FAIL : S_OK;
             };
             const auto previousResult = drawResult.load();
-            Check(suspended.DrawPassive(retry) == E_FAIL && drawResult == previousResult &&
-                suspended.HasPassive() && suspended.DrawPassive(retry) == S_OK && attempts == 2 &&
+            Check(suspended.DrawScene({}, true, false, retry) == E_FAIL && drawResult == previousResult &&
+                suspended.HasPassive() && suspended.DrawScene({}, true, false, retry) == S_OK && attempts == 2 &&
                 !suspended.Read().geometry && !suspended.FirstShown(),
                 "passive draw failure preserves foreground readiness, popup and retry");
+            Check(suspended.DrawScene({}, true, true, retry) == S_OK && attempts == 3 &&
+                !suspended.Read().geometry && suspended.HasPassive(),
+                "a startup notice still includes the held menu blur during activation");
             const auto resumed = suspended.Reset(nullptr, true);
             Check(suspended.BackgroundFrame().bitmap == passivePixels && !suspended.Read().geometry &&
                 !suspended.Complete(confirmed, S_OK, S_OK, true),
@@ -1065,9 +1071,22 @@ namespace
             Check(!suspended.Complete(first, S_OK, E_FAIL, true) && suspended.HasPassive() &&
                 !suspended.Read().geometry, "a failed return cannot grant input");
             first.serial = ++menuSerial;
-            Check(suspended.Complete(first, S_OK, S_OK, true) && !suspended.HasPassive() &&
+            Check(!suspended.Submit(first, S_OK, S_OK, false) && !suspended.Submit(first, E_FAIL, S_OK, true) &&
+                !suspended.Submit(first, S_OK, E_FAIL, true) && !suspended.Take().bitmap,
+                "only successful foreground gameplay permits a new sharp image");
+            Check(suspended.Submit(first, S_OK, S_OK, true) && !suspended.Submit(confirmed, S_OK, S_OK, true) &&
+                !suspended.Read().geometry && suspended.HasPassive(), "a queued frame cannot grant input");
+            const auto target = suspended.Take();
+            Check(suspended.Complete(target, S_OK, S_OK, true) && !suspended.HasPassive() &&
                 suspended.Read().geometry == fresh->geometry && suspended.Read().Offset() == *first.offset,
                 "only the first successful slide is visible and interactive even with the next frame delayed");
+
+            first.serial = ++menuSerial;
+            Check(suspended.Submit(first, S_OK, S_OK, true), "accept a fresh foreground frame");
+            suspended.Reset(&last);
+            Check(!suspended.Take().bitmap && !suspended.Submit(first, S_OK, S_OK, true) &&
+                !suspended.Read().geometry && suspended.Opacity() == first.opacity,
+                "suspension retires the queued game frame while retaining the last committed opacity");
 
             const auto frozen = presentation.Freeze(session);
             Check(frozen.offset == direction * .125f && presentation.Begin(900).offset == frozen.offset,
@@ -1337,9 +1356,12 @@ namespace
             menuOpacity.store(middle);
             PresentFixtureBitmap();
             const auto beforeSuspend = presentedMenu.Begin();
+            g_pageSlide = {-1, 0, start, 150};
             SuspendMenu();
+            Check(!g_pageSlide.from && !g_outgoingPage && presentedMenu.Opacity() == middle &&
+                !presentedMenu.Read().geometry, "suspension settles an empty entrance without finishing the opening");
             g_menuSuspended = false;
-            g_menuSession = presentedMenu.Reset();
+            g_menuSession = presentedMenu.Reset(nullptr, true);
             PrepareFixtureBitmap();
             presentedMenu.Complete(beforeSuspend, S_OK, S_OK, true);
             Check(!presentedMenu.FirstShown() && SampleMenuVisibility(start + 500) == middle,
@@ -1364,6 +1386,13 @@ namespace
             g_menuOpen.store(true);
             BeginMenuOpening(100);
             CommitMenuPage({MenuView(), 0, 0});
+            PrepareFixtureBitmap();
+            const auto unseen = presentedMenu.Begin();
+            Check(presentedMenu.Submit(unseen, S_OK, S_OK, true), "queue an uncommitted opening");
+            SuspendMenu();
+            Check(!presentedMenu.HasPassive() && !presentedMenu.Take().bitmap && !presentedMenu.FirstShown() &&
+                !g_menuOverlay.Artwork(), "focus loss before first artwork commit must leave the opening pending");
+            BeginMenuDrawing(nullptr);
             PrepareFixtureBitmap();
             DismissMenu(true);
             Check(!g_menuOpen && !g_menuOpeningPending && !drawing && !std::atomic_load(&pixels),
@@ -2677,6 +2706,8 @@ namespace
             Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, banner, nullptr, render.opacity)) &&
                 render.opacity == .5f, "the submitted frame retains its opening scale through composition");
             menuOpacity.store(1);
+            Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, banner, nullptr, .47f, 0, false)),
+                "startup notice and held partial blur share the verified game buffer without menu artwork");
             menu->blur = 0;
             Check(SUCCEEDED(testPainter.Draw(chain3.Get(), first.Get(), menu, banner)),
                 "render a locally blurred notice with zero menu blur");

@@ -309,6 +309,24 @@ namespace
             key('J', 'J', true) == WM_KEYUP && key('J', 'J', false) == WM_NULL,
             "Alt during a press cannot strand the repeat guard or swallow the next toggle");
 
+        constexpr LPARAM alt = 1u << 29, repeat = 1u << 30;
+        message = {nullptr, WM_SYSKEYDOWN, VK_F10, alt};
+        Check(!input.Filter(message, VK_F10, false) && !input.latched && !input.held,
+            "Alt+F10 passes through even when F10 is bound");
+        for (const bool on : {true, false})
+        {
+            message = {nullptr, WM_SYSKEYDOWN, VK_F10};
+            Check(input.Filter(message, VK_F10, false) && input.latched == on &&
+                message.message == UINT(on ? WM_KEYDOWN : WM_KEYUP) && message.wParam == VK_SHIFT,
+                "plain F10 toggles sneak in both directions");
+            message = {nullptr, WM_SYSKEYDOWN, VK_F10, repeat};
+            Check(input.Filter(message, VK_F10, false) && message.message == WM_NULL && input.latched == on,
+                "F10 autorepeat cannot toggle");
+            message = {nullptr, WM_SYSKEYUP, VK_F10};
+            Check(input.Filter(message, VK_F10, false) && !input.held && input.latched == on,
+                "F10 release retires its capture");
+        }
+
         TemporaryToolkitConfig config;
         auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         g_menuNavigation.Show(Page::Sneak);
@@ -339,6 +357,40 @@ namespace
         const auto game = CreateWindowExW(0, L"STATIC", nullptr, WS_POPUP, 0, 0, 50, 50,
             nullptr, nullptr, nullptr, nullptr);
         Check(game != nullptr, "create a local keyboard message target");
+        config.Set(L"Shortcuts", L"SafeDetach", L"F9");
+        config.Set(L"Shortcuts", L"ToggleSneak", L"F10");
+        Check(ReadZoomConfig(config.Path(), saved) && saved.sneakKey == VK_F10 && saved.exitKey == VK_F9,
+            "F10 is available after moving Safe Detach");
+
+        for (const int next : {VK_SHIFT, int('K')})
+        for (const bool shiftFirst : {true, false})
+        {
+            SneakSession session{game, GetCurrentThreadId(), 'J'};
+            const auto send = [&](UINT kind, WPARAM vk, bool shift)
+            {
+                message = {game, kind, vk, 0, session.began};
+                return session.Filter(message, shift);
+            };
+            if (shiftFirst) Check(!send(WM_KEYDOWN, VK_SHIFT, true), "native Shift starts normally");
+            Check(send(WM_KEYDOWN, 'J', shiftFirst) && send(WM_KEYUP, 'J', shiftFirst), "latch Custom");
+            if (!shiftFirst) Check(send(WM_KEYDOWN, VK_SHIFT, true), "merge Shift into Custom");
+            Check(session.Rebind(next, true) && session.trigger == WPARAM(next) &&
+                !session.input.latched && !session.input.held && session.input.physicalHold &&
+                !PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
+                "changing mode or binding clears only the latch while Shift is held");
+            message = {game, WM_KEYDOWN, WPARAM(next), 0, session.began - 1};
+            Check(!session.Filter(message, true) && !session.input.latched, "rebind rejects stale key presses");
+            message = {game, WM_KEYUP, VK_SHIFT, 0, session.began - DWORD(shiftFirst)};
+            Check(!session.Filter(message, false) && !session.input.physicalHold &&
+                send(WM_KEYDOWN, next, next == VK_SHIFT) && message.message == WM_KEYDOWN && session.input.latched,
+                "the physical release reaches the game and the next press uses the new binding");
+            Check(session.Rebind('B', true) && PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
+                "rebinding a latch without physical Shift queues its release");
+        }
+        SneakSession interrupted{game, GetCurrentThreadId(), 'J', 0, {false, true, true}};
+        Check(interrupted.Rebind(VK_SHIFT, true) && interrupted.Release() &&
+            PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_SHIFT,
+            "an interruption retires an inherited hold without waiting for physical Shift-up");
         g_sneak = {game, GetCurrentThreadId(), VK_NEXT, 0, {false, true}};
         g_sneakArmed.store(true);
         UpdateSneak(nullptr);

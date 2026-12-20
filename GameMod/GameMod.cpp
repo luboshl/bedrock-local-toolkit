@@ -3388,13 +3388,31 @@ namespace
         static constexpr LPARAM kUp = kDown | 0xc0000000u;
         bool held = false;
         bool latched = false;
+        // A combined Custom/Shift hold can outlive a binding change. Keep
+        // responsibility for cleanup until the native Shift release arrives.
+        bool physicalHold = false;
+
+        static bool IsDown(const MSG& message)
+        {
+            // Plain F10 is delivered as a system key. Bit 29 identifies Alt.
+            return message.message == WM_KEYDOWN || (message.message == WM_SYSKEYDOWN &&
+                message.wParam == VK_F10 && !(message.lParam & (1u << 29)));
+        }
 
         bool Filter(MSG& message, WPARAM trigger, bool physicalShift)
         {
-            const bool down = message.message == WM_KEYDOWN;
-            // Alt can change an ordinary press's matching release into a
-            // system key-up. Never treat a system key-down as a new press.
+            const bool down = IsDown(message);
+            // Alt can change an ordinary press's matching release into a system key-up.
             if (!down && message.message != WM_KEYUP && message.message != WM_SYSKEYUP) return false;
+            if (message.wParam == VK_SHIFT)
+            {
+                if (physicalHold && !latched)
+                {
+                    if (!down) physicalHold = false;
+                    return false;
+                }
+                if (trigger != VK_SHIFT && latched) physicalHold = down;
+            }
             if (message.wParam == trigger)
             {
                 if (down && !held)
@@ -3404,7 +3422,8 @@ namespace
                     if (message.lParam & (1u << 30)) return false;
                     held = true;
                     latched = !latched;
-                    if (trigger == VK_SHIFT || !physicalShift)
+                    physicalHold = trigger != VK_SHIFT && physicalShift;
+                    if (!physicalHold)
                     {
                         message.message = latched ? WM_KEYDOWN : WM_KEYUP;
                         message.wParam = VK_SHIFT;
@@ -3441,10 +3460,37 @@ namespace
             // live, process-local window, even if it is no longer foreground.
             trigger = 0;
             DWORD process = 0;
-            if (input.latched && game && GetWindowThreadProcessId(game, &process) == thread &&
+            if ((input.latched || input.physicalHold) && game && GetWindowThreadProcessId(game, &process) == thread &&
                 process == GetCurrentProcessId() && !PostMessageW(game, WM_KEYUP, VK_SHIFT, SneakInput::kUp))
                 return false;
             *this = {};
+            return true;
+        }
+
+        bool Eligible() const
+        {
+            return g_workerState == WorkerActive && g_menuInputReady.load() && !g_menuOpen.load() &&
+                game == g_trackedGameWindow.load() && MenuFocused(game) && screens::AllowsShortcuts();
+        }
+
+        bool Filter(MSG& message, bool physicalShift)
+        {
+            // Changing the binding retires queued presses. An older physical
+            // release can still finish the hold transferred by Rebind.
+            if (static_cast<LONG>(message.time - began) < 0 &&
+                !(input.physicalHold && message.wParam == VK_SHIFT && !SneakInput::IsDown(message)))
+                return false;
+            return input.Filter(message, trigger, physicalShift);
+        }
+
+        bool Rebind(WPARAM next, bool gameplay)
+        {
+            if (!gameplay || !trigger || !input.physicalHold) return Release();
+            // The game already has Shift down. Hand the hold back to the
+            // physical key without a release/repress pair, even in Shift mode.
+            input.held = input.latched = false;
+            trigger = next;
+            began = GetTickCount();
             return true;
         }
     } g_sneak;
@@ -3478,20 +3524,18 @@ namespace
 
     bool FilterSneakMessage(MSG& message)
     {
-        if (!g_sneakArmed.load() || (message.message != WM_KEYDOWN &&
+        if (!g_sneakArmed.load() || (!SneakInput::IsDown(message) &&
             message.message != WM_KEYUP && message.message != WM_SYSKEYUP))
             return false;
         std::lock_guard lock(g_sneakMutex);
         if (!g_sneak.trigger || g_sneak.game != message.hwnd || g_sneak.thread != GetCurrentThreadId() ||
             (message.wParam != g_sneak.trigger && message.wParam != VK_SHIFT)) return false;
-        if (g_workerState != WorkerActive || !g_menuInputReady.load() || g_menuOpen.load() ||
-            message.hwnd != g_trackedGameWindow.load() || !MenuFocused(message.hwnd) || !screens::AllowsShortcuts())
+        if (!g_sneak.Eligible())
         {
             g_sneakArmed.store(!g_sneak.Release());
             return false;
         }
-        if (static_cast<LONG>(message.time - g_sneak.began) < 0) return false;
-        return g_sneak.input.Filter(message, g_sneak.trigger, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        return g_sneak.Filter(message, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
     }
 
     LRESULT CALLBACK GameInputMessageHookProc(int code, WPARAM removeFlag, LPARAM data);
@@ -4270,7 +4314,12 @@ namespace
         // The build compatibility policy is determined once, during startup.
         next.allowUnsupportedGameVersion = g_zoomConfig.allowUnsupportedGameVersion;
         if (next.sneakKey != g_zoomConfig.sneakKey || next.customSneak != g_zoomConfig.customSneak)
-            ResetSneak();
+        {
+            std::lock_guard lock(g_sneakMutex);
+            const bool gameplay = g_sneak.input.physicalHold && g_sneak.Eligible();
+            g_sneak.Rebind(next.customSneak ? next.sneakKey : VK_SHIFT, gameplay);
+            g_sneakArmed.store(g_sneak.game != nullptr);
+        }
         const bool changedKey = next.zoomKey != g_zoomConfig.zoomKey;
         if (next.menuKey != g_zoomConfig.menuKey)
         {

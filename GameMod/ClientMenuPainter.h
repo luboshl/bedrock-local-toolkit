@@ -38,10 +38,10 @@ namespace clientmenu
             const float center = row.Y + h / 2;
             thumb = h * .44f;
             float limit = right;
-            const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov;
+            const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov || control == SneakMode;
             if (!switchOnly)
             {
-                const bool key = control == ActivationKey || control == OpenKey || control == CloseKeys || control == MainColor;
+                const bool key = control == SneakKey || control == ActivationKey || control == OpenKey || control == CloseKeys || control == MainColor;
                 const float width = h * (control == MainColor ? 4.5f : key && characters > 4 ? (std::min)(5.f, characters * .32f) : 1.4f);
                 value = {right - width, center - h * .35f, width, h * .70f};
                 limit = value.X - gap;
@@ -102,7 +102,7 @@ namespace clientmenu
         int maxScroll = 0;
         float rowHeight = 0;
         float rowPitch = 0;
-        int columns;
+        int columns, slots;
         std::vector<int> visualRows;
 
         Layout(int width, int height, const Navigation& nav, float requestedScroll = 0, float pageOffset = 0,
@@ -133,8 +133,8 @@ namespace clientmenu
             const float top = panel.Y + (home ? h * .338f + extra : h * .252f);
             if (!home)
                 title = RectF(left + diameter + gap, panel.Y + inset, inner - 2 * (diameter + gap), h * .185f);
-            const auto& controls = Controls(nav.page);
-            columns = home ? 3 : 1;
+            const auto& controls = nav.Items();
+            columns = home ? Navigation::kHomeColumns : 1;
             int count = 0;
             visualRows.resize(controls.size());
             for (size_t i = 1; i < controls.size(); ++i)
@@ -144,7 +144,7 @@ namespace clientmenu
             }
             const int rows = (count + columns - 1) / columns;
             viewport = RectF(left, top, inner, panel.GetBottom() - inset - top);
-            const int slots = home ? rows : kVisibleSettingsRows;
+            slots = home ? 2 : kVisibleSettingsRows;
             rowPitch = (viewport.Height + gap) / slots;
             rowHeight = rowPitch - gap;
             maxScroll = (std::max)(0, rows - slots) * WHEEL_DELTA;
@@ -154,7 +154,7 @@ namespace clientmenu
             const float offset = (std::min)(overflow, scroll * rowPitch / WHEEL_DELTA);
             if (maxScroll > 0)
             {
-                const float thumbWidth = (std::min)(inset * .8f, (std::max)(4.f * rasterScale, gap * .8f));
+                const float thumbWidth = (std::min)(inset * .8f, (std::max)(4.f * rasterScale, h * .016f * .8f));
                 const float thumbHeight = viewport.Height * viewport.Height / contentHeight;
                 const float thumbTop = viewport.Y + (viewport.Height - thumbHeight) * offset / overflow;
                 scrollThumb = RectF(viewport.GetRight() + (inset - thumbWidth) / 2, thumbTop, thumbWidth, thumbHeight);
@@ -176,7 +176,7 @@ namespace clientmenu
         {
             if (index == 0 || !maxScroll) return scroll;
             const int row = visualRows[index];
-            const float bottom = (std::max)(0, row + 1 - kVisibleSettingsRows) * float(WHEEL_DELTA);
+            const float bottom = (std::max)(0, row + 1 - slots) * float(WHEEL_DELTA);
             const float top = static_cast<float>((std::min)(row * WHEEL_DELTA, maxScroll));
             return std::clamp(scroll, bottom, top);
         }
@@ -201,10 +201,10 @@ namespace clientmenu
             {
                 const auto& item = items[i];
                 if (opacity <= 0) return -1;
-                const bool tile = columns == 3 && item.control != Avatar;
+                const bool tile = columns == Navigation::kHomeColumns && item.control != Avatar;
                 // Do not lose the hover or a second click during contraction.
                 const auto rect = tile && motion ? item.Scaled((std::max)(0.f, motion->scale[item.control])) : item.rect;
-                if (!tile && item.control != Avatar && !viewport.Contains(x, y)) continue;
+                if (item.control != Avatar && (!tile || maxScroll) && !viewport.Contains(x, y)) continue;
                 if (!rect.Contains(x, y)) continue;
                 if (item.control == CloseKeys) return -1;
                 if (item.control == Avatar)
@@ -231,7 +231,7 @@ namespace clientmenu
     {
         Navigation navigation;
         unsigned mainColor = kDefaultMainColor;
-        float scale[MenuBright + 1]{};
+        float scale[Settings + 1]{};
         float progress[BlurStrength + 1]{};
         std::wstring values[BlurStrength + 1];
         bool enabled[BlurStrength + 1]{};
@@ -254,9 +254,10 @@ namespace clientmenu
         bool Sample(View& view, double now, View* outgoing = nullptr)
         {
             bool moving = false;
-            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov})
+            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, SneakMode})
             {
-                const auto page = control == MenuNametagHud ? Page::Nametag : Page::Zoom;
+                const auto page = control == MenuNametagHud ? Page::Nametag :
+                    control == SneakMode ? Page::Sneak : Page::Zoom;
                 auto* layer = view.navigation.page == page ? &view : outgoing;
                 auto& position = positions[control];
                 if (!layer || layer->navigation.page != page)
@@ -449,7 +450,7 @@ namespace clientmenu
                     {
                         const auto page = view.navigation.page;
                         const auto heading = page == Page::Zoom ? MenuZoom : page == Page::Fps ? MenuFps :
-                            page == Page::Nametag ? MenuNametag : Settings;
+                            page == Page::Nametag ? MenuNametag : page == Page::Sneak ? MenuSneak : Settings;
                         GraphicsPath title;
                         title.AddString(Label(heading), -1, headingFont, FontStyleRegular,
                             layout.fontSize * 2.75f, PointF(0, 0), nullptr);
@@ -464,8 +465,9 @@ namespace clientmenu
                             SolidBrush brush(white);
                             graphics.FillPath(&brush, &title);
                         }
-                        graphics.SetClip(layout.viewport, CombineModeIntersect);
                     }
+                    if (view.navigation.page != Page::Home || layout.maxScroll)
+                        graphics.SetClip(layout.viewport, CombineModeIntersect);
                     continue;
                 }
                 if (view.navigation.page == Page::Home)
@@ -482,7 +484,8 @@ namespace clientmenu
                     centered.SetFormatFlags(StringFormatFlagsNoWrap);
                     const RectF area(0, 0, rect.Width * 4, rect.Height * 3);
                     const wchar_t* caption = item.control == MenuBright ? L"Full\nBright" :
-                        item.control == MenuDay ? L"Always\nDay" : Label(item.control);
+                        item.control == MenuDay ? L"Always\nDay" :
+                        item.control == MenuSneak ? L"Toggle\nSneak" : Label(item.control);
                     title.AddString(caption, -1, headingFont, FontStyleRegular, layout.fontSize * 2.05f,
                         area, &centered);
                     RectF ink, detailInk{};
@@ -518,7 +521,14 @@ namespace clientmenu
                 {
                     box(rect, rect.Height * .28f, controlFill);
                     const RowParts parts(rect, item.control, view.values[item.control].size());
-                    DrawSettingLabel(graphics, item.control, parts.label, layout.fontSize, accent, white);
+                    if (item.control == SneakMode)
+                    {
+                        text(Label(SneakMode), parts.label, layout.fontSize, StringAlignmentNear, white);
+                        const bool custom = view.enabled[SneakMode];
+                        text(custom ? L"Custom" : L"Shift", parts.label, layout.fontSize,
+                            StringAlignmentFar, custom ? accent : white);
+                    }
+                    else DrawSettingLabel(graphics, item.control, parts.label, layout.fontSize, accent, white);
                     if (!parts.toggle.IsEmptyArea())
                     {
                         const auto& toggle = parts.toggle;

@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'Home', 'General', 'Main-Color', 'Zoom', 'Zoom-Bottom', 'Fps', 'Nametag',
+    [ValidateSet('All', 'Home', 'Home-Scroll', 'Sneak', 'General', 'Main-Color', 'Zoom', 'Zoom-Bottom', 'Fps', 'Nametag',
         'Hover', 'Press', 'Scroll', 'Drag', 'Open', 'Open-Press', 'Close', 'Suspend', 'Background', 'Slide', 'Return', 'Switch',
         'Started', 'Closing', 'Notice-Menu', 'Hud-Open', 'Hud-Close', 'Fov-Only', 'Fps-Only', 'Hud-Large', 'Zoom-In', 'Zoom-Out', 'Zoom-Partial', 'Zoom-Deep', 'Zoom-Linear', 'Hud-Dpi', 'Zoom-Switches', 'Fps-Position')]
     [string]$Scene = 'All',

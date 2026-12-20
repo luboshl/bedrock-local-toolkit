@@ -274,6 +274,144 @@ namespace
         g_zoomConfig = previousConfig;
     }
 
+    void TestSneak()
+    {
+        const auto previous = g_zoomConfig;
+        g_zoomConfig = {};
+        g_sneakEnabled = false;
+        ResetSneak();
+        MSG message{nullptr, WM_KEYDOWN, VK_SHIFT, SneakInput::kDown};
+        Check(!FilterSneakMessage(message), "disabled sneak leaves the keyboard alone");
+        ActivateMenuControl(MenuSneak);
+        Check(MenuView().enabled[MenuSneak], "Home enables Toggle Sneak for this session");
+        SneakInput input;
+        const auto key = [&](WPARAM trigger, WPARAM vk, bool down, bool shift = false, bool repeat = false)
+        {
+            message = {nullptr, down ? UINT(WM_KEYDOWN) : UINT(WM_KEYUP), vk, repeat ? 1L << 30 : 0L};
+            input.Filter(message, trigger, shift);
+            return message.message;
+        };
+        Check(key(VK_SHIFT, VK_SHIFT, true) == WM_KEYDOWN && message.lParam == SneakInput::kDown &&
+            key(VK_SHIFT, VK_SHIFT, true, true, true) == WM_NULL &&
+            key(VK_SHIFT, VK_SHIFT, false) == WM_NULL && input.latched,
+            "first Shift latches through repeats and release");
+        Check(key(VK_SHIFT, VK_SHIFT, true) == WM_KEYUP && message.lParam == SneakInput::kUp &&
+            key(VK_SHIFT, VK_SHIFT, false) == WM_NULL && !input.latched,
+            "a second Shift press releases immediately");
+        Check(key(VK_SHIFT, VK_SHIFT, true, true, true) == WM_KEYDOWN && !input.latched &&
+            key(VK_SHIFT, VK_SHIFT, false) == WM_KEYUP, "a held key from outside gameplay cannot latch");
+
+        message = {nullptr, WM_SYSKEYDOWN, 'J'};
+        Check(!input.Filter(message, 'J', false) && !input.latched, "Alt shortcuts pass unchanged");
+        Check(key('J', 'J', true) == WM_KEYDOWN, "press a custom key before Alt");
+        message = {nullptr, WM_SYSKEYUP, 'J'};
+        Check(input.Filter(message, 'J', false) && !input.held && input.latched &&
+            key('J', 'J', true) == WM_KEYUP && key('J', 'J', false) == WM_NULL,
+            "Alt during a press cannot strand the repeat guard or swallow the next toggle");
+
+        constexpr LPARAM alt = 1u << 29, repeat = 1u << 30;
+        message = {nullptr, WM_SYSKEYDOWN, VK_F10, alt};
+        Check(!input.Filter(message, VK_F10, false) && !input.latched && !input.held,
+            "Alt+F10 passes through even when F10 is bound");
+        for (const bool on : {true, false})
+        {
+            message = {nullptr, WM_SYSKEYDOWN, VK_F10};
+            Check(input.Filter(message, VK_F10, false) && input.latched == on &&
+                message.message == UINT(on ? WM_KEYDOWN : WM_KEYUP) && message.wParam == VK_SHIFT,
+                "plain F10 toggles sneak in both directions");
+            message = {nullptr, WM_SYSKEYDOWN, VK_F10, repeat};
+            Check(input.Filter(message, VK_F10, false) && message.message == WM_NULL && input.latched == on,
+                "F10 autorepeat cannot toggle");
+            message = {nullptr, WM_SYSKEYUP, VK_F10};
+            Check(input.Filter(message, VK_F10, false) && !input.held && input.latched == on,
+                "F10 release retires its capture");
+        }
+
+        TemporaryToolkitConfig config;
+        auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        g_menuNavigation.Show(Page::Sneak);
+        ActivateMenuControl(SneakMode);
+        ActivateMenuControl(SneakKey);
+        for (int conflict : {VK_SHIFT, int('T'), int('6'), VK_F6, VK_F7, VK_F8, VK_F10})
+        {
+            EditMenuValue(SneakKey, conflict);
+            Check(g_menuEditing && g_zoomConfig.sneakKey == 'V', "reject reserved and unsupported sneak keys");
+        }
+        EditMenuValue(SneakKey, VK_NEXT);
+        ZoomConfig saved;
+        const auto view = MenuView();
+        Check(ReadZoomConfig(config.Path(), saved) && saved.customSneak && saved.sneakKey == VK_NEXT &&
+            !g_menuEditing && view.enabled[SneakMode] && view.values[SneakKey] == L"PAGEDOWN",
+            "the selected mode and supported key persist and update immediately");
+        Check(key(VK_NEXT, VK_SHIFT, true) == WM_KEYDOWN && !input.latched &&
+            key(VK_NEXT, VK_NEXT, true, true) == WM_NULL && input.latched &&
+            key(VK_NEXT, VK_NEXT, false, true) == WM_NULL && key(VK_NEXT, VK_SHIFT, false) == WM_NULL,
+            "Custom preserves a physical Shift hold after release");
+        Check(key(VK_NEXT, VK_SHIFT, true, true) == WM_NULL && key(VK_NEXT, VK_NEXT, true, true) == WM_NULL &&
+            !input.latched && key(VK_NEXT, VK_NEXT, false, true) == WM_NULL &&
+            key(VK_NEXT, VK_SHIFT, false) == WM_KEYUP, "unlatching Custom preserves physical Shift");
+        Check(key(VK_NEXT, VK_NEXT, true) == WM_KEYDOWN && message.wParam == VK_SHIFT &&
+            key(VK_NEXT, VK_NEXT, false) == WM_NULL && key(VK_NEXT, 'W', true) == WM_KEYDOWN &&
+            message.wParam == 'W' && key(VK_NEXT, VK_NEXT, true) == WM_KEYUP && message.wParam == VK_SHIFT,
+            "Custom translates only its own binding");
+        const auto game = CreateWindowExW(0, L"STATIC", nullptr, WS_POPUP, 0, 0, 50, 50,
+            nullptr, nullptr, nullptr, nullptr);
+        Check(game != nullptr, "create a local keyboard message target");
+        config.Set(L"Shortcuts", L"SafeDetach", L"F9");
+        config.Set(L"Shortcuts", L"ToggleSneak", L"F10");
+        Check(ReadZoomConfig(config.Path(), saved) && saved.sneakKey == VK_F10 && saved.exitKey == VK_F9,
+            "F10 is available after moving Safe Detach");
+
+        for (const int next : {VK_SHIFT, int('K')})
+        for (const bool shiftFirst : {true, false})
+        {
+            SneakSession session{game, GetCurrentThreadId(), 'J'};
+            const auto send = [&](UINT kind, WPARAM vk, bool shift)
+            {
+                message = {game, kind, vk, 0, session.began};
+                return session.Filter(message, shift);
+            };
+            if (shiftFirst) Check(!send(WM_KEYDOWN, VK_SHIFT, true), "native Shift starts normally");
+            Check(send(WM_KEYDOWN, 'J', shiftFirst) && send(WM_KEYUP, 'J', shiftFirst), "latch Custom");
+            if (!shiftFirst) Check(send(WM_KEYDOWN, VK_SHIFT, true), "merge Shift into Custom");
+            Check(session.Rebind(next, true) && session.trigger == WPARAM(next) &&
+                !session.input.latched && !session.input.held && session.input.physicalHold &&
+                !PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
+                "changing mode or binding clears only the latch while Shift is held");
+            message = {game, WM_KEYDOWN, WPARAM(next), 0, session.began - 1};
+            Check(!session.Filter(message, true) && !session.input.latched, "rebind rejects stale key presses");
+            message = {game, WM_KEYUP, VK_SHIFT, 0, session.began - DWORD(shiftFirst)};
+            Check(!session.Filter(message, false) && !session.input.physicalHold &&
+                send(WM_KEYDOWN, next, next == VK_SHIFT) && message.message == WM_KEYDOWN && session.input.latched,
+                "the physical release reaches the game and the next press uses the new binding");
+            Check(session.Rebind('B', true) && PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
+                "rebinding a latch without physical Shift queues its release");
+        }
+        SneakSession interrupted{game, GetCurrentThreadId(), 'J', 0, {false, true, true}};
+        Check(interrupted.Rebind(VK_SHIFT, true) && interrupted.Release() &&
+            PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_SHIFT,
+            "an interruption retires an inherited hold without waiting for physical Shift-up");
+        g_sneak = {game, GetCurrentThreadId(), VK_NEXT, 0, {false, true}};
+        g_sneakArmed.store(true);
+        UpdateSneak(nullptr);
+        Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) &&
+            message.wParam == VK_SHIFT && message.lParam == SneakInput::kUp && !g_sneakArmed,
+            "losing the gameplay window queues a release without waiting for another key event");
+        g_sneak = {game, GetCurrentThreadId() + 1, VK_NEXT, 0, {false, true}};
+        Check(ResetSneak() && !PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
+            "a replacement window owner never receives the old release");
+        DestroyWindow(game);
+        g_sneak.input.latched = true;
+        ApplyLiveZoomConfig(previous);
+        Check(!g_sneak.input.latched, "a live rebind clears the latch");
+        g_menuNavigation.Show(Page::Home);
+        g_sneak.input.latched = true;
+        ActivateMenuControl(MenuSneak);
+        Check(!g_sneak.input.latched && !g_sneakEnabled, "disabling clears the latch");
+        g_toolkitConfigPath = previousPath;
+        g_homeMotion = {};
+    }
+
     void TestMenuEditor()
     {
         TemporaryToolkitConfig config;
@@ -2222,6 +2360,49 @@ namespace
         lastDraw.store(oldLastDraw);
     }
 
+    void TestHomeScroll()
+    {
+        auto seven = Controls(Page::Home);
+        seven.insert(seven.end() - 1, Settings);
+        for (const int width : {480, 960, 1920})
+        {
+            ClearMenuFrame();
+            g_menuSize = {width, width * 9 / 16};
+            g_menuOpen.store(true);
+            g_menuNavigation = {Page::Home, 1, seven};
+            g_menuHasSelection = true;
+            SetMenuScroll(0);
+            menuOpacity.store(1);
+            const auto view = FixtureInput(0, 1);
+            const auto& layout = view.geometry->layout;
+            const auto& avatar = layout.items[0].rect;
+            UseFixtureMouse({MenuMouseEvent::Wheel, width / 2, int(avatar.Y + avatar.Height / 2), -WHEEL_DELTA});
+            Check(!g_menuScrollTarget && g_menuHasSelection, "the fixed avatar ignores Home wheel events");
+            UseFixtureMouse({MenuMouseEvent::Wheel, width / 2, int(layout.viewport.Y + 2), -2 * WHEEL_DELTA});
+            const double start = g_menuScrollPaintedAt;
+            Check(!g_menuHasSelection && g_menuScrollTarget == WHEEL_DELTA && !g_menuScroll &&
+                AdvanceMenuScroll(start + 24) && g_menuScroll > 0 && g_menuScroll < WHEEL_DELTA,
+                "Home eases from the current position and retires a stale selection");
+            Check(AdvanceMenuScroll(start + 500) && g_menuScroll == WHEEL_DELTA,
+                "Home motion settles at the bounded last row");
+            const auto bottom = FixtureInput(0, 1);
+            const auto& last = bottom.geometry->layout.Find(MenuSneak)->rect;
+            const POINT pointer{int(last.X + last.Width / 2), int(last.Y + last.Height / 2)};
+            g_homeMotion = {};
+            Check(AdvanceHomeMotion(bottom, &pointer, width, g_menuSize.cy, 20) &&
+                g_homeMotion.scale[MenuSneak] > 0, "the seventh visible tile receives hover feedback");
+            SetMenuScroll(0);
+            UseMenuMouseEvent({MenuMouseEvent::Left, pointer.x, pointer.y, 0, bottom});
+            Check(g_sneakEnabled && g_menuNavigation.Selected() == MenuSneak,
+                "queued press activates the seventh tile from the displayed frame");
+            ActivateMenuControl(MenuSneak);
+            CloseMenu();
+        }
+        g_menuNavigation = {};
+        g_homeMotion = {};
+        SetMenuScroll(0);
+    }
+
     void TestSuspendedMenuScroll()
     {
         using namespace menupresent;
@@ -2760,7 +2941,7 @@ namespace
         enum class Timing { Together, Separate, Prepared, PresentedAfterQueue };
         for (const int width : {640, 1280, 1920})
         for (const auto timing : {Timing::Together, Timing::Separate, Timing::Prepared, Timing::PresentedAfterQueue})
-        for (const auto target : {MenuZoom, MenuNametag, MenuFps, Avatar})
+        for (const auto target : {MenuZoom, MenuNametag, MenuFps, MenuSneak, Avatar})
         {
             ClearMenuFrame();
             g_menuSize = {width, width * 9 / 16};
@@ -2789,7 +2970,7 @@ namespace
             if (timing == Timing::PresentedAfterQueue) PresentFixtureBitmap();
             DrainMenuMouse();
             const auto expected = target == Avatar ? Page::General : target == MenuZoom ? Page::Zoom :
-                target == MenuNametag ? Page::Nametag : Page::Fps;
+                target == MenuNametag ? Page::Nametag : target == MenuSneak ? Page::Sneak : Page::Fps;
             Check(g_menuNavigation.page == expected && !g_pendingNavigation && g_pageSlide.from == 1 &&
                 OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
                 !g_menuHasSelection && !g_menuDrag && !g_menuEditing && g_menuBlur == blur && g_zoomEnabled == zoom,
@@ -5371,6 +5552,7 @@ int wmain(int argc, wchar_t** argv)
         TestToolkitConfig();
         TestMenuIniEdit();
         TestMenuHookRecovery();
+        TestSneak();
         TestMenuEditor();
         TestMenuShortcutBeforeRefresh();
         TestMenuKeyboardInput();
@@ -5407,6 +5589,7 @@ int wmain(int argc, wchar_t** argv)
         TestIdleMenuOverlay();
         g_menuPainter.Stop();
         TestMenuCommitFocusLoss();
+        TestHomeScroll();
         TestSuspendedMenuScroll();
         TestPresentedMenuOpening();
         TestPresentedMenuClose();

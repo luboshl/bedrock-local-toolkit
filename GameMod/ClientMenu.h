@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 #include <cmath>
@@ -156,17 +157,18 @@ namespace clientmenu
         }
     };
 
-    enum class Page { Home, General, Zoom, Nametag, Fps };
+    enum class Page { Home, General, Zoom, Nametag, Fps, Sneak };
     enum Control {
-        Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, Settings,
+        Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
         MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize, MenuFpsX, MenuFpsY,
-        OpenKey, CloseKeys, MainColor, BlurStrength
+        OpenKey, CloseKeys, MainColor, SneakMode, SneakKey, BlurStrength
     };
 
     inline const std::vector<Control>& Controls(Page page)
     {
-        static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright};
+        static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak};
+        static const std::vector<Control> sneak{Avatar, SneakMode, SneakKey};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov,
             MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
             MenuSensitivity100, MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov};
@@ -179,6 +181,7 @@ namespace clientmenu
         case Page::Zoom: return zoom;
         case Page::Nametag: return nametag;
         case Page::Fps: return fps;
+        case Page::Sneak: return sneak;
         default: return general;
         }
     }
@@ -198,7 +201,7 @@ namespace clientmenu
 
     struct HomeMotion
     {
-        float scale[MenuBright + 1]{};
+        float scale[Settings + 1]{};
         int pressed = -1;
         double releaseAt = 0;
         double lastFrame = 0;
@@ -214,7 +217,7 @@ namespace clientmenu
             // The last committed tile may still be scaled even when the
             // worker has already prepared a neutral replacement.
             bool redraw = pressed >= 0;
-            for (int i = MenuZoom; i <= MenuBright; ++i)
+            for (int i = MenuZoom; i <= Settings; ++i)
                 redraw |= scale[i] != 0 || (displayed && displayed->scale[i] != 0);
             *this = {};
             return redraw;
@@ -227,7 +230,7 @@ namespace clientmenu
             lastFrame = now;
             if (now >= releaseAt) pressed = -1;
             bool changed = false;
-            for (int i = MenuZoom; i <= MenuBright; ++i)
+            for (int i = MenuZoom; i <= Settings; ++i)
             {
                 const float target = i == pressed ? -.03f : i == hovered ? .065f : 0;
                 const float delta = target - scale[i];
@@ -243,7 +246,10 @@ namespace clientmenu
     {
         Page page = Page::Home;
         int index = 1;
-        Control Selected() const { return Controls(page)[index]; }
+        static constexpr int kHomeColumns = 3;
+        std::reference_wrapper<const std::vector<Control>> home = Controls(Page::Home);
+        const std::vector<Control>& Items() const { return page == Page::Home ? home.get() : Controls(page); }
+        Control Selected() const { return Items()[index]; }
 
         void Show(Page next)
         {
@@ -258,6 +264,7 @@ namespace clientmenu
             case MenuZoom: Show(Page::Zoom); return true;
             case MenuNametag: Show(Page::Nametag); return true;
             case MenuFps: Show(Page::Fps); return true;
+            case MenuSneak: Show(Page::Sneak); return true;
             case Avatar: if (page == Page::Home) { Show(Page::General); return true; } return false;
             default: return false;
             }
@@ -265,12 +272,12 @@ namespace clientmenu
 
         void Move(int horizontal, int vertical)
         {
-            const int last = static_cast<int>(Controls(page).size()) - 1;
+            const int last = static_cast<int>(Items().size()) - 1;
             if (page == Page::Home && vertical)
             {
-                if (index == 0) index = vertical > 0 ? 1 : 4;
-                else if (vertical > 0) index = index <= 2 ? index + 3 : 0;
-                else index = index > 3 ? index - 3 : 0;
+                if (index == 0) index = vertical > 0 ? 1 : 1 + (last - 1) / kHomeColumns * kHomeColumns;
+                else if (vertical > 0) index = index + kHomeColumns <= last ? index + kHomeColumns : 0;
+                else index = (std::max)(0, index - kHomeColumns);
             }
             else
             {
@@ -284,11 +291,11 @@ namespace clientmenu
     inline const wchar_t* Label(Control control)
     {
         static constexpr const wchar_t* labels[] = {
-            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Settings",
+            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Toggle Sneak", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV",
             L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
             L"100 FOV Sensitivity", L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
-            L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Main Color", L"Background blur"
+            L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Main Color", L"Mode", L"Sneak Key", L"Background blur"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

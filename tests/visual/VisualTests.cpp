@@ -136,6 +136,9 @@ namespace
         number(MenuFpsY, 0, 0, 100);
 #endif
         number(BlurStrength, blur, 0, kMaxBlur);
+#ifdef VISUAL_MAIN_COLOR
+        view.values[MainColor] = ColorLabel(view.mainColor);
+#endif
         return view;
     }
 
@@ -209,12 +212,13 @@ namespace
         {
             return ProjectedFov(LogFovProjection(from), LogFovProjection(to), scene == L"zoom-linear" ? progress : KeyCurve(progress).progress);
         };
-        // Each gallery sequence spans the same 300 ms, so early releases
-        // visibly settle sooner than a complete return from the preset.
+        // Each gallery sequence spans the same 300 ms.
         const double elapsed = t * kDefaultOutMs;
         const bool entering = scene == L"zoom-in" || scene == L"zoom-linear";
         const float start = entering ? normal : scene == L"zoom-deep" ? 5.f : scene == L"zoom-partial" ? projection(normal, preset, .2) : preset;
-#ifdef VISUAL_ZOOM_SETTINGS
+#ifdef VISUAL_MAIN_COLOR
+        const double duration = entering ? kDefaultInMs : kDefaultOutMs;
+#elif defined(VISUAL_ZOOM_SETTINGS)
         const double duration = entering ? kDefaultInMs : ReleaseDuration(normal, start, preset, 5, kDefaultInMs, kDefaultOutMs);
 #else
         const double duration = entering ? kDefaultInMs : kDefaultOutMs * ReleaseFraction(normal, start, preset);
@@ -251,7 +255,7 @@ namespace
         menu->bgra = to.Empty();
         Require(MenuOverlay::Paint(menu->bgra.data(), to.width, to.height, painter, home, 0, false),
             "Cannot paint resized Home");
-        for (const int elapsed : {80, 300, 5390})
+        for (const double elapsed : {80., 300., 600., notice->animation.Duration() - Notification::kSlideMs / 2})
         {
             const double time = notice->animation.start + elapsed;
             NoticeSample held;
@@ -320,7 +324,7 @@ namespace
 #else
             const auto general = Settings;
 #endif
-            const auto tile = scene == L"general" ? general : scene == L"fps" || scene == L"fps-position" ? MenuFps :
+            const auto tile = scene == L"general" || scene == L"main-color" ? general : scene == L"fps" || scene == L"fps-position" ? MenuFps :
                 scene == L"nametag" || scene == L"switch" ? MenuNametag : MenuZoom;
             auto nav = home.navigation;
             nav.index = hit(start, tile);
@@ -329,6 +333,13 @@ namespace
         }
 
         auto view = page == Page::Home ? home : SampleView(page, blur);
+#ifdef VISUAL_MAIN_COLOR
+        if (scene == L"main-color")
+        {
+            view.mainColor = 0xff8800;
+            view.values[MainColor] = ColorLabel(view.mainColor);
+        }
+#endif
         float scroll = 0;
         if (scene == L"scroll" || scene == L"zoom-bottom" || scene == L"zoom-switches" || scene == L"suspend" || scene == L"background")
         {
@@ -456,7 +467,16 @@ namespace
             notice->animation.kind = kind;
             // Keep the frame within the fully visible hold. The compositor
             // reads the wall clock, so do not claim deterministic slide timing.
-            notice->animation.start = double(GetTickCount64()) - 300;
+            notice->animation.start = double(GetTickCount64()) - 600;
+#ifdef VISUAL_MAIN_COLOR
+            // Sample both animation phases in the same order as the game.
+            if (scene != L"notice-menu")
+            {
+                const double elapsed = t <= .5 ? 2 * t * Notification::kSlideMs :
+                    notice->animation.Duration() - 2 * (1 - t) * Notification::kSlideMs;
+                return surface.Render({}, notice, 0, true, nullptr, notice->animation.start + elapsed);
+            }
+#endif
             auto standalone = surface.Render({}, notice);
             if (scene != L"notice-menu") return standalone;
             menu->blur = 0;
@@ -471,7 +491,7 @@ namespace
             CheckNoticeResize({640, 360}, {480, 720}, painter, home, notice);
             CheckNoticeResize({640, 360}, {320, 960}, painter, home, notice);
             CheckNoticeResize({320, 960}, {640, 360}, painter, home, notice);
-            for (const int elapsed : {130, 300})
+            for (const int elapsed : {130, 330, 600})
             {
                 const double time = notice->animation.start + elapsed;
                 menuOpacity.store(elapsed == 130 ? .85f : 1.f);
@@ -483,7 +503,7 @@ namespace
                 const auto standaloneReference = surface.Render({}, notice, 0, true, nullptr, time);
                 // The transparent intermediate rounds both color and alpha
                 // before desktop blending, including partial entrance opacity.
-                const int tolerance = elapsed == 130 ? 3 : 2;
+                const int tolerance = elapsed == 600 ? 2 : 3;
                 Require(Differences(alone, standaloneReference, tolerance) == 0,
                     "The standalone surface lost sharp banner pixels");
                 // Delay the next worker update across five game presentations.
@@ -498,7 +518,7 @@ namespace
                     // During entry the game's moving mask can change even
                     // while the sharp pixels are held. Compare the aligned
                     // entrance and every frame during the stationary hold.
-                    if (elapsed == 300 || !frame)
+                    if (elapsed == 600 || !frame)
                         Require(Differences(together, reference, tolerance) == 0,
                             "Home obscured or duplicated the retained notice");
                     else
@@ -636,6 +656,9 @@ int wmain(int argc, wchar_t** argv)
 #endif
         for (auto scene : {L"zoom-deep", L"zoom-linear", L"hud-dpi", L"zoom-switches", L"suspend"}) scenes.emplace_back(scene);
 #endif
+#ifdef VISUAL_MAIN_COLOR
+        scenes.emplace_back(L"main-color");
+#endif
         const bool privateFont = AddFontResourceExW(argv[11], FR_PRIVATE, nullptr) != 0;
 #endif
         Require(request == L"all" || std::find(scenes.begin(), scenes.end(), request) != scenes.end(),
@@ -650,7 +673,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"open-press" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)
@@ -669,7 +692,11 @@ int wmain(int argc, wchar_t** argv)
                 // Near the end of the fade, 8-bit output can legitimately round
                 // every channel back to the background before the final sample.
 #ifdef VISUAL_NOTICES
-                const float opacity = menuOpacity.load();
+                float opacity = menuOpacity.load();
+#ifdef VISUAL_MAIN_COLOR
+                if (scene == L"started" || scene == L"closing")
+                    opacity = Notification::Arrival(2 * (std::min)(t, 1 - t));
+#endif
                 if (!hud && scene != L"fov-only" && scene != L"fps-only" && scene != L"hud-large" && scene != L"hud-dpi" && opacity == 0) Require(changed == 0, "Closed menu changed the background");
                 if (opacity >= .02f)
 #endif

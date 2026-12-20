@@ -30,13 +30,13 @@ namespace clientmenu
         bool dirty_ = false;
         bool standalone_ = false;
 
-        bool Initialize(HWND game)
+        HRESULT Initialize(HWND game, decltype(&DCompositionCreateDevice) createDevice)
         {
             // Use a system window procedure. No DLL callback may outlive detach.
             window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
                 WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, L"STATIC", nullptr, WS_POPUP,
                 0, 0, 0, 0, game, nullptr, nullptr, nullptr);
-            if (!window_ || !SetLayeredWindowAttributes(window_, 0, 255, LWA_ALPHA)) return false;
+            if (!window_ || !SetLayeredWindowAttributes(window_, 0, 255, LWA_ALPHA)) return E_FAIL;
             Ptr<ID3D11Device> graphics;
             for (auto driver : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
                 if (SUCCEEDED(D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -44,13 +44,15 @@ namespace clientmenu
             Ptr<IDXGIDevice> dxgi;
             Ptr<ID2D1Factory1> factory;
             Ptr<ID2D1Device> drawing;
-            return graphics && SUCCEEDED(graphics.As(&dxgi)) &&
-                SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) &&
-                SUCCEEDED(factory->CreateDevice(dxgi.Get(), &drawing)) &&
-                SUCCEEDED(drawing->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas_)) &&
-                SUCCEEDED(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&device_))) &&
-                SUCCEEDED(device_->CreateTargetForHwnd(window_, TRUE, &target_)) &&
-                SUCCEEDED(device_->CreateVisual(&visual_)) && SUCCEEDED(target_->SetRoot(visual_.Get()));
+            HRESULT hr = E_NOINTERFACE;
+            if (!graphics || FAILED(hr = graphics.As(&dxgi)) ||
+                FAILED(hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) ||
+                FAILED(hr = factory->CreateDevice(dxgi.Get(), &drawing)) ||
+                FAILED(hr = drawing->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas_)) ||
+                FAILED(hr = createDevice(dxgi.Get(), IID_PPV_ARGS(&device_))) ||
+                FAILED(hr = device_->CreateTargetForHwnd(window_, TRUE, &target_)) ||
+                FAILED(hr = device_->CreateVisual(&visual_))) return hr;
+            return target_->SetRoot(visual_.Get());
         }
 
         HRESULT PaintSurface(IDCompositionSurface* surface, SIZE size,
@@ -96,6 +98,7 @@ namespace clientmenu
         HWND Window() const { return window_; }
         const auto& Artwork() const { return shown_; }
         bool VisibleMenu() const { return shown_ && !standalone_ && IsWindowVisible(window_); }
+        bool HasSurface() const { return surface_ != nullptr; }
         bool HasNotice() const { return notice_.pixels != nullptr; }
         float Opacity() const { return opacity_; }
         void Invalidate() { dirty_ = true; }
@@ -119,6 +122,54 @@ namespace clientmenu
             artwork_ = {};
             canvas_.Reset();
             if (window_) DestroyWindow(std::exchange(window_, nullptr));
+        }
+
+        bool Prepared(HWND game) const
+        {
+            return game && window_ && device_ && GetWindow(window_, GW_OWNER) == game;
+        }
+
+        HRESULT Prepare(HWND game, decltype(&DCompositionCreateDevice) createDevice = DCompositionCreateDevice)
+        {
+            if (Prepared(game)) return S_OK;
+            Hide();
+            DWORD process = 0;
+            if (!game || !GetWindowThreadProcessId(game, &process) || process != GetCurrentProcessId())
+                return S_FALSE;
+            DpiScope dpi(game);
+            // Exercise the real worker-owned target and surface without showing
+            // a popup, sampling the desktop or waiting for focus or gameplay.
+            Ptr<IDCompositionSurface> probe;
+            HRESULT hr = E_NOINTERFACE;
+            if (dpi.previous && SUCCEEDED(hr = Initialize(game, createDevice)) &&
+                SUCCEEDED(hr = device_->CreateSurface(1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
+                    DXGI_ALPHA_MODE_PREMULTIPLIED, &probe)) &&
+                SUCCEEDED(hr = PaintSurface(probe.Get(), {1, 1}, {}, 0, 0, {})) &&
+                SUCCEEDED(hr = visual_->SetContent(probe.Get())) &&
+                SUCCEEDED(hr = device_->Commit()) && Prepared(game))
+                return S_OK;
+            Hide();
+            return FAILED(hr) ? hr : S_FALSE;
+        }
+
+        void Clear()
+        {
+            if (!shown_ && !notice_.pixels) return;
+            Park();
+            // Release full-size content while idle. Keep the hidden target
+            // that passed the startup check for the next notice or menu.
+            if (FAILED(visual_->SetContent(nullptr)) || FAILED(device_->Commit()))
+            {
+                Hide();
+                return;
+            }
+            shown_.reset();
+            standalone_ = false;
+            notice_ = {};
+            painted_ = {};
+            dirty_ = false;
+            surface_.Reset();
+            artwork_ = {};
         }
 
         static bool Bounds(HWND game, POINT& origin, SIZE& size)
@@ -150,16 +201,22 @@ namespace clientmenu
         HRESULT Present(HWND game, const std::shared_ptr<const MenuPixels>& image,
             float opacity, float offset, Eligible eligible, const NoticeSample& notice = {}, bool parkMenu = false)
         {
+            const auto result = TryPresent(game, image, opacity, offset, eligible, notice, parkMenu);
+            if (FAILED(result)) Hide();
+            return result;
+        }
+
+    private:
+        template<typename Eligible>
+        HRESULT TryPresent(HWND game, const std::shared_ptr<const MenuPixels>& image,
+            float opacity, float offset, Eligible eligible, const NoticeSample& notice, bool parkMenu)
+        {
             DpiScope dpi(game);
             POINT origin{};
             SIZE size{};
             if (!dpi.previous || (!image && !notice.pixels) || !Bounds(game, origin, size) || !eligible()) return S_FALSE;
-            if (window_ && GetWindow(window_, GW_OWNER) != game) Hide();
-            if (!window_ && !Initialize(game))
-            {
-                Hide();
-                return E_NOINTERFACE;
-            }
+            const HRESULT prepared = Prepare(game);
+            if (prepared != S_OK) return prepared;
             const bool resize = !surface_ || size.cx != painted_.cx || size.cy != painted_.cy;
             const bool change = image ? standalone_ || image != shown_ || opacity != opacity_ || offset != offset_
                                       : !standalone_;
@@ -215,6 +272,7 @@ namespace clientmenu
             return S_OK;
         }
 
+    public:
         template<typename Eligible>
         HRESULT SyncVisible(HWND game, const NoticeSample& notice, Eligible eligible)
         {

@@ -20,34 +20,6 @@ internal static class StartupErrorNotice
     [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern nint GetWindowLongPtrW(nint window, int index);
     [DllImport("user32.dll")] private static extern nint SetWindowLongPtrW(nint window, int index, nint value);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern int GetPackagePathByFullName(string package, ref uint length, StringBuilder path);
-
-    private static Typeface TitleFont()
-    {
-        // Never resolve a font relative to a process that failed verification.
-        // The supported package may still be installed if module loading failed.
-        var path = new StringBuilder(32768);
-        var length = (uint)path.Capacity;
-        if (GetPackagePathByFullName(GameModuleLauncher.ExpectedPackageFullName, ref length, path) == 0)
-        {
-            var file = Path.Combine(path.ToString(), @"data\resource_packs\vanilla\font\minecraft-ten.ttf");
-            try
-            {
-                if (File.Exists(file))
-                {
-                    var family = new FontFamily(new Uri(file).AbsoluteUri + "#Minecraft Ten");
-                    var font = new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-                    if (font.TryGetGlyphTypeface(out _)) return font;
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Incomplete installations may be the reason we are showing ERROR.
-            }
-        }
-        return new Typeface("Minecraftia, Segoe UI Bold");
-    }
 
     private static NoticeLayout Layout(nint game, Matrix toDip, double progress)
     {
@@ -62,7 +34,7 @@ internal static class StartupErrorNotice
             SystemParameters.PrimaryScreenHeight / toDip.M22, toDip.M11, toDip.M22, progress);
     }
 
-    internal static async Task ShowAsync(nint game)
+    internal static async Task ShowAsync(nint game, bool oldVersion)
     {
         // The WPF dispatcher owns the claim across the entire animation.
         // Keep the dispatcher responsive while an in-game banner finishes.
@@ -74,11 +46,11 @@ internal static class StartupErrorNotice
                 throw new TimeoutException("The startup notice could not be displayed in time.");
             await Task.Delay(20);
         }
-        try { await ShowClaimedAsync(game); }
+        try { await ShowClaimedAsync(game, oldVersion); }
         finally { gate.ReleaseMutex(); }
     }
 
-    private static async Task ShowClaimedAsync(nint game)
+    private static async Task ShowClaimedAsync(nint game, bool oldVersion)
     {
         var window = new Window
         {
@@ -96,7 +68,16 @@ internal static class StartupErrorNotice
                 throw new InvalidOperationException("Could not make the error notice click-through.");
 
             var source = HwndSource.FromHwnd(handle);
-            var viewport = new NoticeArtwork(TitleFont(), VisualTreeHelper.GetDpi(window).PixelsPerDip);
+            string? color = null;
+            try { color = IniDocument.Load(Path.Combine(AppContext.BaseDirectory, "bedrock-toolkit.ini")).Get("ClientMenu", "MainColor"); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
+            {
+                // A missing or unreadable configuration still gets the default banner.
+            }
+            var font = NoticeArtwork.TitleFont(new Typeface("Minecraftia"),
+                GamePackages.MojanglesFiles(GameModuleLauncher.PackageFamily));
+            var viewport = new NoticeArtwork(font, VisualTreeHelper.GetDpi(window).PixelsPerDip,
+                NoticeArtwork.Accent(color), oldVersion);
             window.Content = viewport;
             var presentation = new NoticePresentation();
             // Rendering precedes composition. Confirm the first readable
@@ -126,15 +107,14 @@ internal static class StartupErrorNotice
                 if (cleared) { finished.TrySetResult(); return; }
                 if (!watch.IsRunning) watch.Start();
                 var elapsed = watch.Elapsed.TotalMilliseconds;
-                var t = Math.Clamp(Math.Min(elapsed, 5440 - elapsed) / 220, 0, 1);
-                var progress = 1 - Math.Pow(1 - t, 3);
+                var progress = Math.Clamp(Math.Min(elapsed, 5880 - elapsed) / 440, 0, 1);
                 Position(progress);
-                cleared = elapsed >= 5440;
+                cleared = elapsed >= 5880;
             }
             await Dispatcher.Yield(DispatcherPriority.Loaded);
             CompositionTarget.Rendering += Render;
             // Release the cross-copy gate even if composition stops.
-            try { await Task.WhenAny(finished.Task, Task.Delay(5750)); }
+            try { await Task.WhenAny(finished.Task, Task.Delay(6300)); }
             finally { CompositionTarget.Rendering -= Render; }
             // A stalled dispatcher can also jump directly to the transparent
             // endpoint and finish normally without displaying the message.

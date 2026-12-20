@@ -15,6 +15,7 @@
     <RootNamespace>MinecraftClient.Launcher</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../GameMod/menu-avatar.bmp" LogicalName="NoticeAvatar.bmp" />
     <Resource Include="Toolkit.ico" />
   </ItemGroup>
 </Project>

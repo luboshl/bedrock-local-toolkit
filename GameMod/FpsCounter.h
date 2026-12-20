@@ -248,7 +248,7 @@ namespace fpscounter
     {
         if (labels.empty()) return false;
         HGDIOBJ oldFont = SelectObject(dc, font);
-        const LONG margin = Dip(8, dpi), padding = Dip(12, dpi), vertical = Dip(6, dpi);
+        const LONG margin = Dip(8, dpi), padding = Dip(8, dpi), vertical = Dip(4, dpi);
         const bool both = !labels.fov.empty() && !labels.fps.empty();
         SIZE fps{}, fov{};
         const auto measure = [&](const std::wstring& text, SIZE& extent)
@@ -284,32 +284,31 @@ namespace fpscounter
             const auto render = [&]()
             {
                 const LONG fpsOffset = both ? rows : 0;
-                if (!PatBlt(dc, 0, 0, width, height, BLACKNESS) ||
-                    (!labels.fov.empty() && !TextOutW(dc, padding, vertical, labels.fov.data(), int(labels.fov.size()))) ||
-                    !GdiFlush()) return false;
+                if (!PatBlt(dc, 0, 0, width, height, BLACKNESS)) return false;
                 RECT fovInk{}, fpsInk{};
-                if (!labels.fov.empty()) fovInk = InkBounds(pixels, width, rows);
-                LONG fpsX = margin, fpsY = vertical;
-                if (!labels.fps.empty())
+                LONG fpsX = padding, fpsY = vertical, fovX = padding, fovY = vertical;
+                // Both counters use the native FPS glyph raster, DrawText
+                // metrics and symmetric padding at the configured size.
+                const auto paint = [&](const std::wstring& label, LONG offset, RECT& ink, LONG& x, LONG& y)
                 {
-                    // v1.5.12 measured a native pixel font with DrawText,
-                    // added 8/6 units and centered the ink in that extent.
-                    // Keep the FOV raster and independent anchor unchanged.
+                    if (label.empty()) return true;
                     const auto previous = SelectObject(dc, fpsFont);
                     RECT extent{};
                     constexpr UINT flags = DT_NOPREFIX | DT_LEFT;
-                    const bool measured = DrawTextW(dc, labels.fps.c_str(), -1, &extent, flags | DT_CALCRECT) != 0;
-                    OffsetRect(&extent, margin, fpsOffset + vertical);
-                    const bool painted = measured && DrawTextW(dc, labels.fps.c_str(), -1, &extent, flags) != 0;
+                    const bool measured = DrawTextW(dc, label.c_str(), -1, &extent, flags | DT_CALCRECT) != 0;
+                    OffsetRect(&extent, padding, offset + vertical);
+                    const bool painted = measured && DrawTextW(dc, label.c_str(), -1, &extent, flags) != 0;
                     SelectObject(dc, previous);
                     if (!painted || !GdiFlush()) return false;
-                    fpsInk = InkBounds(pixels + fpsOffset * width, width, rows);
-                    OffsetRect(&fpsInk, 0, fpsOffset);
-                    fpsX += (extent.right - extent.left - (fpsInk.right - fpsInk.left)) / 2;
-                    fpsY += (extent.bottom - extent.top - (fpsInk.bottom - fpsInk.top)) / 2;
-                }
-                if ((!labels.fov.empty() && IsRectEmpty(&fovInk)) ||
-                    (!labels.fps.empty() && IsRectEmpty(&fpsInk))) return false;
+                    ink = InkBounds(pixels + offset * width, width, rows);
+                    if (IsRectEmpty(&ink)) return false;
+                    OffsetRect(&ink, 0, offset);
+                    x += (extent.right - extent.left - (ink.right - ink.left)) / 2;
+                    y += (extent.bottom - extent.top - (ink.bottom - ink.top)) / 2;
+                    return true;
+                };
+                if (!paint(labels.fov, 0, fovInk, fovX, fovY) ||
+                    !paint(labels.fps, fpsOffset, fpsInk, fpsX, fpsY)) return false;
 
                 // Use the configured size whenever the actual pair fits. A
                 // raised FPS panel can use the full width above the FOV panel.
@@ -322,27 +321,34 @@ namespace fpscounter
                 for (int samples = kSamples; samples <= limit; ++samples)
                 {
                     // Only a constrained viewport needs a shared reduction.
-                    // Redraw FPS once at the FOV sampling rate in that case.
-                    if (samples == kSamples + 1 && !labels.fps.empty())
+                    if (samples == kSamples + 1)
                     {
-                        if (!PatBlt(dc, 0, fpsOffset, width, rows, BLACKNESS) ||
-                            !TextOutW(dc, margin, fpsOffset + vertical, labels.fps.data(), int(labels.fps.size())) ||
-                            !GdiFlush()) return false;
-                        fpsInk = InkBounds(pixels + fpsOffset * width, width, rows);
-                        if (IsRectEmpty(&fpsInk)) return false;
-                        OffsetRect(&fpsInk, 0, fpsOffset);
+                        if (!PatBlt(dc, 0, 0, width, height, BLACKNESS)) return false;
+                        const auto mask = [&](const std::wstring& label, LONG offset, RECT& ink)
+                        {
+                            if (label.empty()) return true;
+                            if (!TextOutW(dc, padding, offset + vertical, label.data(), int(label.size())) ||
+                                !GdiFlush()) return false;
+                            ink = InkBounds(pixels + offset * width, width, rows);
+                            if (IsRectEmpty(&ink)) return false;
+                            OffsetRect(&ink, 0, offset);
+                            return true;
+                        };
+                        if (!mask(labels.fov, 0, fovInk) || !mask(labels.fps, fpsOffset, fpsInk)) return false;
+                        fpsX = fovX = padding;
+                        fpsY = fovY = vertical;
                     }
-                    const int fpsSamples = samples == kSamples ? 1 : samples;
-                    auto right = PanelSize(fovInk, samples, padding, vertical);
-                    auto left = PanelSize(fpsInk, fpsSamples, fpsX, fpsY);
+                    const int scale = samples == kSamples ? 1 : samples;
+                    auto right = PanelSize(fovInk, scale, fovX, fovY);
+                    auto left = PanelSize(fpsInk, scale, fpsX, fpsY);
                     const auto fovPanel = PanelRect(client, right.cx, right.cy, dpi, {100, 0});
                     const auto fpsPanel = PanelRect(client, left.cx, left.cy, dpi, position, both ? &fovPanel : nullptr);
                     if ((!labels.fov.empty() && !fits(fovPanel)) || (!labels.fps.empty() && !fits(fpsPanel)) ||
                         (both && fpsPanel.bottom + margin > fovPanel.top && fpsPanel.right + margin > fovPanel.left))
                         continue;
-                    return (labels.fov.empty() || (CenterText(pixels, width, rows, right, padding, samples, vertical, fovInk) &&
+                    return (labels.fov.empty() || (CenterText(pixels, width, rows, right, fovX, scale, fovY, fovInk) &&
                         present(fovPanel, right, pixels, width, true))) &&
-                        (labels.fps.empty() || (CenterText(pixels, width, rows, left, fpsX, fpsSamples, fpsY, fpsInk) &&
+                        (labels.fps.empty() || (CenterText(pixels, width, rows, left, fpsX, scale, fpsY, fpsInk) &&
                         present(fpsPanel, left, pixels, width, false)));
                 }
                 return false;

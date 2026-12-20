@@ -25,56 +25,36 @@ namespace zoom::motion
         double slope;
     };
 
-    // Strength 5 preserves the original key and wheel curves. At higher
-    // strengths more travel happens early, followed by a longer settling tail.
-    inline Sample EaseCurve(double t, double exponent, double slope = 0)
-    {
-        const double tail = std::pow(1 - t, exponent - 1);
-        return {1 - tail * (1 - t) * (1 + (exponent - slope) * t),
-            tail * (slope + (exponent + 1) * (exponent - slope) * t)};
-    }
-
+    // Integrate a gently declining speed, followed by a steeper linear
+    // deceleration to rest. Normalize the area to preserve the input clock.
     inline Sample KeyCurve(double t, double strength = 5)
     {
-        if (strength != 5) return EaseCurve(t, 2.5 + .5 * strength);
-        // Original v1.5.14 key motion, with no general power evaluation.
+        const double amount = (std::clamp(strength, 1., 10.) - 1) / 9;
+        const double bias = .5 * amount;
+        const double tail = .015 + .235 * amount;
+        const double area = 1 - .5 * tail * (1 - bias);
+        if (t <= 1 - tail)
+            return {t * (1 + bias * (1 - t)) / area, (1 + bias * (1 - 2 * t)) / area};
+        const double speed = (1 - t) * (1 - bias + 2 * bias * tail) / (tail * area);
+        return {1 - .5 * speed * (1 - t), speed};
+    }
+
+    // Retargeting a held preset through the INI keeps the original fixed
+    // curve. It is independent of the selected key and wheel interpolation.
+    inline Sample LivePresetCurve(double t)
+    {
         const double remaining = 1 - t;
         const double fourth = remaining * remaining * remaining * remaining;
         return {1 - fourth * remaining * (1 + 5 * t), 30 * t * fourth};
     }
 
-    inline double WheelExponent(double strength)
+    // Wheel bursts always retain the original velocity-aware cubic tail.
+    inline Sample WheelCurve(double t, double slope)
     {
-        // Terminal acceleration decays as (1 - t)^(exponent - 2).
-        // Keep the weakest curve above two and preserve strength 5 and up.
-        return 3 + (strength - 5) * (strength < 5 ? .125 : .25);
-    }
-
-    inline Sample WheelCurve(double t, double strength, double slope)
-    {
-        if (strength != 5) return EaseCurve(t, WheelExponent(strength), slope);
         const double remaining = 1 - t;
         return {
             1 - remaining * remaining * remaining * (1 + (3 - slope) * t),
             remaining * remaining * (slope + (12 - 4 * slope) * t)
         };
-    }
-
-    inline double ReleaseDuration(float original, float current, float preset, float minimum,
-        double inMs, double outMs, bool afterWheel = false)
-    {
-        if (original == current) return 0;
-        // A wheel retarget must never replace the perspective preset as the
-        // reference for the release. Interpolate in degrees, not projection.
-        // With a wider preset the same FOV can occur on entry or after a
-        // wheel adjustment. Only the former gets partial-press timing.
-        if (current < preset && preset > minimum && (afterWheel || current < original))
-        {
-            const double depth = std::clamp(double(preset - current) / (preset - minimum), 0., 1.);
-            return inMs + (outMs - inMs) * depth;
-        }
-        // Partial presses (including wider presets) travel only part of the way.
-        const double full = std::abs(original - preset);
-        return full ? inMs * (std::min)(1., std::abs(original - current) / full) : inMs;
     }
 }

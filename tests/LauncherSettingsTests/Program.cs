@@ -6,6 +6,7 @@ var directory = Directory.CreateTempSubdirectory();
 try
 {
     TestFreshStartup();
+    await TestGameWindowWait();
 #if WINDOWS
     NoticeArtworkTests.Run();
 #endif
@@ -61,6 +62,10 @@ try
         active.Set();
         Check(ModuleStartup.Active(Environment.ProcessId), "a completed session is ready for reuse");
         active.Reset();
+        var retired = Task.Run(async () => { await Task.Delay(50); active.Dispose(); });
+        Check(!ModuleStartup.Active(Environment.ProcessId, 1000), "a retired worker cannot confirm startup");
+        await retired;
+        Check(!ModuleStartup.HasSession(Environment.ProcessId), "the launcher releases a retired worker's marker");
     }
 
     using var held = new ManualResetEventSlim();
@@ -85,18 +90,18 @@ try
     foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0, 2.5 })
     {
         var banner = NoticeLayout.At(-960, 50, 960, 540, 1 / scale, 1 / scale, 1);
-        Check(Math.Abs(banner.Height * scale / 1.32 - 36.72) < .001 &&
+        Check(Math.Abs(banner.Height * scale / 1.32 - 72.9) < .001 &&
               Math.Abs((banner.Left + banner.Width / 2) * scale + 480) < .001 &&
-              Math.Abs(banner.Top * scale - (50 + .24 * 36.72)) < .001,
+              Math.Abs(banner.Top * scale - (50 + .08 * 72.9)) < .001,
             "ERROR matches the native 960x540 panel and top-center anchor at each DPI");
         foreach (var progress in new[] { 0, .005, .25, .6, .84, .85, 1, .7, .1, 0 })
         {
             var moved = NoticeLayout.At(70, -90, 640, 360, 1 / scale, 1 / scale, progress);
-            var artworkY = (-1.32 + 1.56 * progress) * 36;
-            Check(Math.Abs(moved.Width * scale / 4.32 - 36) < .001 &&
+            var artworkY = (-1.32 + 1.4 * NoticeLayout.Arrival(progress)) * 48.6;
+            Check(Math.Abs(moved.Width * scale / 3.06 - 48.6) < .001 &&
                   Math.Abs((moved.Left + moved.Width / 2) * scale - 390) < .001 &&
                   Math.Abs(moved.Top * scale - (-90 + Math.Max(0, artworkY))) < .001 &&
-                  Math.Abs(moved.Height * scale - 1.32 * 36) < .001 &&
+                  Math.Abs(moved.Height * scale - 1.32 * 48.6) < .001 &&
                   Math.Abs((moved.Top + moved.ArtworkTop) * scale - (-90 + artworkY)) < .001,
                 "ERROR slides both ways in a fixed-height viewport inside the moved client");
         }
@@ -246,7 +251,9 @@ try
     foreach (var result in new uint[] { 1, 2, 3, 99 })
         Check(StartupRejection(result).Message.Contains("did not confirm startup"),
             "unconfirmed startup is never reported as a build rejection");
-    foreach (var failure in new Exception[] { rejectedBuild, new FileNotFoundException("Missing module"),
+    Check(StartupRejection(1).Message.Contains("DirectComposition"),
+        "an unconfirmed worker points to the required menu compositor");
+    foreach (var failure in new Exception[] { rejectedBuild, StartupRejection(1), new FileNotFoundException("Missing module"),
         new InvalidOperationException("Unsupported package"), new TimeoutException("Initialization timeout") })
     {
         var entries = new List<string>();
@@ -272,6 +279,83 @@ finally
 
 static SettingField Find(IEnumerable<SettingField> fields, string key) => fields.Single(field => field.Key == key);
 
+static async Task TestGameWindowWait()
+{
+    GameProcess closing = new(1, 0), starting = new(2, 0), replacement = new(3, 300);
+    var activations = new List<int>();
+    var elapsed = TimeSpan.Zero;
+    Task<GameProcess> Wait(Func<int, GameProcess[]> snapshot, CancellationToken token = default)
+    {
+        var poll = 0;
+        elapsed = TimeSpan.Zero;
+        activations.Clear();
+        return GameWindowWait.WaitAsync(() => snapshot(++poll), () =>
+        {
+            activations.Add(poll);
+            return starting.Id;
+        }, _ => { }, token, () => elapsed, (interval, cancellation) =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            elapsed += interval;
+            return Task.CompletedTask;
+        });
+    }
+
+    var game = await Wait(poll => poll switch
+    {
+        1 or 2 => [closing],
+        3 or 4 => [],
+        5 => [starting],
+        6 => [],
+        _ => [replacement]
+    });
+    Check(game == replacement && activations.SequenceEqual([3]),
+        "overlapping restart activates once after the closing process exits and accepts its replacement");
+    game = await Wait(poll => poll switch { 1 or 3 or 4 => [], 2 => [starting], _ => [replacement] });
+    Check(game == replacement && activations.SequenceEqual([1]),
+        "cold start never reactivates during a gap between the initial process and the game window");
+    game = await Wait(poll => poll == 1 ? [starting] : [starting, replacement]);
+    Check(game == replacement && activations.Count == 0,
+        "a running session can open a single window without another activation");
+    game = await Wait(_ => [replacement]);
+    Check(game == replacement && activations.Count == 0, "reuse an existing window immediately");
+    try
+    {
+        await Wait(_ => [replacement, new GameProcess(4, 400)]);
+        throw new Exception("multiple Minecraft windows accepted");
+    }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("More than one"))
+    {
+        Check(activations.Count == 0, "ambiguous windows never activate another instance");
+    }
+
+    using var cancel = new CancellationTokenSource();
+    try
+    {
+        await Wait(poll =>
+        {
+            if (poll == 1) return [closing];
+            cancel.Cancel();
+            return [];
+        }, cancel.Token);
+        throw new Exception("cancelled restart continued");
+    }
+    catch (OperationCanceledException ex) when (ex.CancellationToken == cancel.Token)
+    {
+        Check(activations.Count == 0, "cancellation during the final process check prevents activation");
+    }
+    try
+    {
+        await Wait(poll => poll < 359 ? [closing] : []);
+        throw new Exception("missing game window did not time out");
+    }
+    catch (TimeoutException)
+    {
+        Check(elapsed == TimeSpan.FromSeconds(90) && activations.SequenceEqual([359]),
+            "late activation and process replacement share the original 90-second deadline");
+    }
+}
+
 static async Task TestNoticePresentation()
 {
     var failure = new InvalidOperationException("Unsupported package");
@@ -282,7 +366,7 @@ static async Task TestNoticePresentation()
         ([0, .5, 0], true, true),            // Only part of the word appeared.
         ([0, 0], true, true),                // Jump directly to the endpoint.
         ([0, 1], false, true),               // A readable frame was only scheduled.
-        ([0, .65], true, false),             // Stall after the label became visible.
+        ([0, 1, .65], true, false),             // Stall after the label became visible.
         ([0, .7, 1, .25, 0], true, false)    // Ordinary dismissal.
     })
     {

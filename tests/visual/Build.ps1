@@ -21,6 +21,9 @@ if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticePixels\b' -Quiet) {
     $options += '/DVISUAL_NOTICES'
 }
+if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bkDefaultMainColor\b' -Quiet) {
+    $options += '/DVISUAL_MAIN_COLOR'
+}
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuFpsX\b' -Quiet) {
     $options += '/DVISUAL_PAGE_LAYERS'
     if (Select-String -LiteralPath (Join-Path $Module 'FpsCounter.h') -Pattern 'HFONT fpsFont' -Quiet) {

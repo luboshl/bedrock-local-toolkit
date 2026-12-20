@@ -19,7 +19,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             await StartupFailure.ReportAsync(ex, LauncherLog.Write,
-                () => StartupErrorNotice.ShowAsync(GameStartup.GameWindow),
+                () => StartupErrorNotice.ShowAsync(GameStartup.GameWindow, ex is UnsupportedBuildException),
                 message => MessageBox.Show(message, "Bedrock Local Toolkit", MessageBoxButton.OK, MessageBoxImage.Error));
             Shutdown(1);
         }

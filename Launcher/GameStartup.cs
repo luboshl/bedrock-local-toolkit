@@ -6,7 +6,6 @@ namespace MinecraftClient.Launcher;
 internal static class GameStartup
 {
     private const string GameAppId = GameModuleLauncher.PackageFamily + "!Game";
-    private static readonly TimeSpan GameWait = TimeSpan.FromSeconds(90);
     internal static nint GameWindow { get; private set; }
 
     internal static Task RunAsync(CancellationToken cancellationToken = default) =>
@@ -23,51 +22,43 @@ internal static class GameStartup
             if (!settings.Validate())
                 LauncherLog.Write("Invalid feature settings in bedrock-toolkit.ini. Startup will use the module's validated defaults where required.");
 
-            Trace("Looking for Minecraft for Windows…");
-            var reused = HasRunningGame();
-            if (!reused)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                Trace("Starting Minecraft for Windows…");
-                Trace($"Windows accepted Minecraft activation (initial PID {ActivateGame()}).");
-            }
-
             Trace("Waiting for the Minecraft window (up to 90 seconds)…");
-            var processId = await WaitForGameWindowAsync(cancellationToken).ConfigureAwait(false);
-            using (var game = Process.GetProcessById(processId))
-                GameWindow = game.MainWindowHandle;
-            Trace(reused ? "Checking the existing Minecraft session…" : "Checking the new Minecraft session…");
+            var timer = Stopwatch.StartNew();
+            var game = await GameWindowWait.WaitAsync(FindGameProcesses, ActivateGame, Trace,
+                cancellationToken, () => timer.Elapsed, Task.Delay).ConfigureAwait(false);
+            GameWindow = game.Window;
             if (settings.AllowUnsupportedVersion)
                 Trace("Experimental compatibility enabled. Feature validation remains mandatory.");
 
             Trace("Verifying the game and starting the toolkit module…");
-            GameModuleLauncher.Start(processId, settings.AllowUnsupportedVersion, Trace, cancellationToken);
+            GameModuleLauncher.Start(game.Id, settings.AllowUnsupportedVersion, Trace, cancellationToken);
         }, cancellationToken);
 
-    private static bool HasRunningGame() => FindGameProcesses(needsWindow: false).Length > 0;
-
-    private static int[] FindGameProcesses(bool needsWindow)
+    private static IReadOnlyList<GameProcess> FindGameProcesses()
     {
         using var launcher = Process.GetCurrentProcess();
         var processes = Process.GetProcessesByName(GameModuleLauncher.ProcessName);
         try
         {
             var sessionId = launcher.SessionId;
-            var candidates = new List<int>();
+            var candidates = new List<GameProcess>();
             foreach (var process in processes)
             {
                 try
                 {
-                    if (!process.HasExited && process.SessionId == sessionId &&
-                        (!needsWindow || process.MainWindowHandle != IntPtr.Zero))
-                        candidates.Add(process.Id);
+                    // Windows can publish the exit code several seconds before
+                    // the process handle is signaled. Activation during teardown
+                    // can succeed without actually creating a replacement game.
+                    if (process.SessionId != sessionId || process.WaitForExit(0)) continue;
+                    var window = process.HasExited ? IntPtr.Zero : process.MainWindowHandle;
+                    candidates.Add(new GameProcess(process.Id, window));
                 }
-                catch (InvalidOperationException) when (process.HasExited)
+                catch (InvalidOperationException) when (process.WaitForExit(0))
                 {
                     // The process exited while Windows was enumerating its session or window.
                 }
             }
-            return candidates.ToArray();
+            return candidates;
         }
         finally
         {
@@ -81,7 +72,7 @@ internal static class GameStartup
         const int errorInsufficientBuffer = 122;
         uint packages = 0;
         uint length = 0;
-        var result = GetPackagesByPackageFamily(GameModuleLauncher.PackageFamily, ref packages, IntPtr.Zero,
+        var result = GamePackages.GetPackagesByPackageFamily(GameModuleLauncher.PackageFamily, ref packages, null,
             ref length, IntPtr.Zero);
         if (result == 0 && packages == 0)
             throw new InvalidOperationException("Minecraft for Windows is missing. Install or re-register it from Microsoft Store or the Xbox app, then open the toolkit again.");
@@ -105,28 +96,6 @@ internal static class GameStartup
             Marshal.ReleaseComObject(manager);
         }
     }
-
-    private static async Task<int> WaitForGameWindowAsync(CancellationToken cancellationToken)
-    {
-        var elapsed = Stopwatch.StartNew();
-        do
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            // Minecraft may replace its initial activation process before opening its window.
-            var candidates = FindGameProcesses(needsWindow: true);
-            if (candidates.Length > 1)
-                throw new InvalidOperationException("More than one Minecraft for Windows window is open. Save and close extra sessions, then open the toolkit again.");
-            if (candidates.Length == 1)
-                return candidates[0];
-            await Task.Delay(250, cancellationToken).ConfigureAwait(false);
-        } while (elapsed.Elapsed < GameWait);
-
-        throw new TimeoutException("Minecraft for Windows did not open a window within 90 seconds. Check for a game or sign-in prompt, then open the toolkit again.");
-    }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetPackagesByPackageFamily(string packageFamilyName, ref uint count,
-        IntPtr packageFullNames, ref uint bufferLength, IntPtr buffer);
 
     [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
     private class ApplicationActivationManager;

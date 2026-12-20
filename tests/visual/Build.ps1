@@ -20,6 +20,13 @@ if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuSneak\b' -Quiet) {
     $options += '/DVISUAL_SNEAK'
 }
+if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern 'kNoticeSpan' -Quiet) {
+    $options += '/DVISUAL_NOTICE_WIDTH'
+}
+if ((Test-Path -LiteralPath (Join-Path $Module 'ZoomMotion.h')) -and
+    (Select-String -LiteralPath (Join-Path $Module 'ZoomMotion.h') -Pattern 'KeyCurve\(double t, double strength' -Quiet)) {
+    $options += '/DVISUAL_EASE_STRENGTH'
+}
 # Older checkouts expose the three-argument compositor without notification support.
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticePixels\b' -Quiet) {
     $options += '/DVISUAL_NOTICES'

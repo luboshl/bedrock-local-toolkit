@@ -146,7 +146,7 @@ namespace
     bool IsZoomMotion(const std::wstring& scene)
     {
         return scene == L"zoom-in" || scene == L"zoom-out" || scene == L"zoom-partial" ||
-            scene == L"zoom-deep" || scene == L"zoom-linear";
+            scene == L"zoom-deep" || scene == L"zoom-linear" || scene == L"zoom-gentle" || scene == L"zoom-strong";
     }
 
     // Reuse the production DIB raster and blend factor without creating a popup.
@@ -210,11 +210,17 @@ namespace
         constexpr float normal = 70, preset = 25;
         const auto projection = [&](float from, float to, double progress)
         {
-            return ProjectedFov(LogFovProjection(from), LogFovProjection(to), scene == L"zoom-linear" ? progress : KeyCurve(progress).progress);
+            double fraction = scene == L"zoom-linear" ? progress : KeyCurve(progress).progress;
+#ifdef VISUAL_EASE_STRENGTH
+            if (scene == L"zoom-gentle" || scene == L"zoom-strong")
+                fraction = KeyCurve(progress, scene == L"zoom-gentle" ? 1 : 10).progress;
+#endif
+            return ProjectedFov(LogFovProjection(from), LogFovProjection(to), fraction);
         };
         // Each gallery sequence spans the same 300 ms.
         const double elapsed = t * kDefaultOutMs;
-        const bool entering = scene == L"zoom-in" || scene == L"zoom-linear";
+        const bool entering = scene == L"zoom-in" || scene == L"zoom-linear" ||
+            scene == L"zoom-gentle" || scene == L"zoom-strong";
         const float start = entering ? normal : scene == L"zoom-deep" ? 5.f : scene == L"zoom-partial" ? projection(normal, preset, .2) : preset;
 #ifdef VISUAL_MAIN_COLOR
         const double duration = entering ? kDefaultInMs : kDefaultOutMs;
@@ -495,7 +501,11 @@ namespace
             {
                 Gdiplus::Bitmap banner(notice->width, notice->height, notice->width * 4,
                     PixelFormat32bppPARGB, notice->bgra);
+#ifdef VISUAL_NOTICE_WIDTH
+                Require(painter.DrawNotice(banner, kind, kDefaultMainColor, &notice->textWidth), "Cannot paint notification");
+#else
                 Require(painter.DrawNotice(banner, kind), "Cannot paint notification");
+#endif
             }
             notice->animation.kind = kind;
             // Keep the frame within the fully visible hold. The compositor
@@ -686,6 +696,9 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_BACKGROUND_MENU
         scenes.emplace_back(L"background");
 #endif
+#endif
+#ifdef VISUAL_EASE_STRENGTH
+        for (auto scene : {L"zoom-gentle", L"zoom-strong"}) scenes.emplace_back(scene);
 #endif
         for (auto scene : {L"zoom-deep", L"zoom-linear", L"hud-dpi", L"zoom-switches", L"suspend"}) scenes.emplace_back(scene);
 #endif

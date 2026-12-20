@@ -24,7 +24,7 @@ internal sealed class NoticeArtwork : Canvas
         Height = 160, RadiusX = 80, RadiusY = 80, Fill = new SolidColorBrush(Color.FromArgb(184, 0, 0, 0))
     };
     private readonly Ellipse avatar = new() { Height = 160, Width = 160 };
-    private readonly Canvas text = new() { Width = 300, Height = 160, CacheMode = new BitmapCache() };
+    private readonly Canvas text = new() { Height = 160, CacheMode = new BitmapCache() };
     private readonly RectangleGeometry reveal = new();
 
     internal static Typeface TitleFont(Typeface preferred, IEnumerable<string> registeredFiles)
@@ -50,14 +50,14 @@ internal sealed class NoticeArtwork : Canvas
 
     internal static Color Accent(string? raw) =>
         raw is { Length: 7 } && raw[0] == '#' && raw.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0
-            ? (Color)ColorConverter.ConvertFromString(raw) : Color.FromRgb(0, 204, 255);
+            ? (Color)ColorConverter.ConvertFromString(raw) : Color.FromRgb(0, 186, 255);
 
     internal NoticeArtwork(Typeface font, double pixelsPerDip, Color accent, bool oldVersion)
     {
         ClipToBounds = true;
         artwork.RenderTransform = slide;
         Children.Add(artwork);
-        var canvas = new Canvas { Width = 612, Height = 264 };
+        var canvas = new Canvas { Width = NoticeLayout.Span, Height = 264 };
         artwork.Child = canvas;
         foreach (var element in new FrameworkElement[] { panel, inset, avatar, text })
         {
@@ -75,8 +75,9 @@ internal sealed class NoticeArtwork : Canvas
         var brand = Shape("SkyDon");
         var client = Shape("Client");
         var status = Shape(oldVersion ? "OLD Version" : "ERROR");
-        var scale = Math.Min(56 / Math.Max(brand.Bounds.Height, client.Bounds.Height),
-            300 / Math.Max(brand.Bounds.Width + 42 + client.Bounds.Width, status.Bounds.Width));
+        var scale = 56 / Math.Max(brand.Bounds.Height, client.Bounds.Height);
+        text.Width = Math.Ceiling(scale * Math.Max(brand.Bounds.Width + 42 + client.Bounds.Width, status.Bounds.Width));
+        inset.Clip = new RectangleGeometry(new Rect(80, 0, NoticeLayout.Span, 160));
         void Add(Geometry glyph, Brush fill, double left, double center)
         {
             var bounds = glyph.Bounds;
@@ -85,9 +86,9 @@ internal sealed class NoticeArtwork : Canvas
             text.Children.Add(new System.Windows.Shapes.Path { Data = glyph, Fill = fill });
         }
         var clientLeft = (brand.Bounds.Width + 42) * scale;
-        Add(brand, new SolidColorBrush(accent), 0, 51);
-        Add(client, Brushes.White, clientLeft, 51);
-        Add(status, Brushes.Red, 0, 109);
+        Add(brand, new SolidColorBrush(accent), 0, 43);
+        Add(client, Brushes.White, clientLeft, 43);
+        Add(status, Brushes.Red, 0, 117);
     }
 
     internal void Position(NoticeLayout layout, double progress)
@@ -97,15 +98,15 @@ internal sealed class NoticeArtwork : Canvas
         slide.Y = layout.ArtworkTop;
         artwork.Opacity = NoticeLayout.Arrival(progress);
         var expansion = NoticeLayout.Expansion(progress);
-        var extra = 348 * expansion;
+        var extra = (text.Width + 48) * expansion;
         panel.Width = 200 + extra;
         inset.Width = 160 + extra;
-        var left = (612 - panel.Width) / 2;
+        var left = (NoticeLayout.Span - panel.Width) / 2;
         SetLeft(panel, left);
         SetLeft(inset, left + 20);
         SetLeft(avatar, left + 20);
         SetLeft(text, left + 188);
-        reveal.Rect = new Rect(0, 0, Math.Clamp(extra - 48, 0, 300), 160);
+        reveal.Rect = new Rect(0, 0, Math.Clamp(extra - 48, 0, text.Width), 160);
         text.Opacity = expansion;
     }
 }

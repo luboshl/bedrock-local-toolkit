@@ -8,10 +8,11 @@
 
 namespace clientmenu
 {
-    constexpr int kDefaultBlur = 3;
+    constexpr int kDefaultBlur = 4;
+    constexpr int kNoticeBlur = 3;
     constexpr int kMaxBlur = 8;
 
-    constexpr unsigned kDefaultMainColor = 0x00CCFF;
+    constexpr unsigned kDefaultMainColor = 0x00BAFF;
 
     inline std::wstring ColorLabel(unsigned rgb)
     {
@@ -102,10 +103,16 @@ namespace clientmenu
         return std::to_wstring(DurationUnits(ms));
     }
 
+    // The full atlas capsule reserves enough width for both lines of the
+    // longest status. All states share one height, even on narrow clients.
+    constexpr int kNoticeSpan = 1024;
+    constexpr int kNoticeAvatar = kNoticeSpan + 8;
+    constexpr int kNoticeText = kNoticeAvatar + 180;
+    constexpr int kNoticeTextLimit = kNoticeSpan - 264 - 48;
+
     inline float StartupHeight(float width, float height)
     {
-        // The capsule is 2.74 heights wide with a 0.16-height glow on each side.
-        return (std::min)(height * .135f, width * .92f / 3.06f);
+        return (std::min)(height * .135f, width * .92f * 200 / kNoticeSpan);
     }
 
     enum class Notice { None, Started, Closing };

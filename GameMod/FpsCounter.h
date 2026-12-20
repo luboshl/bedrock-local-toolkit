@@ -160,12 +160,13 @@ namespace fpscounter
         return (alpha << 24) | (uint32_t(coverage) * 0x010101);
     }
 
-    inline RECT InkBounds(const uint32_t* pixels, LONG width, LONG height)
+    inline RECT InkBounds(const uint32_t* pixels, LONG width, LONG height, LONG stride = 0)
     {
+        if (!stride) stride = width;
         RECT ink{width, height, 0, 0};
         for (LONG y = 0; y < height; ++y)
             for (LONG x = 0; x < width; ++x)
-                if (pixels[y * width + x] & 0xFF)
+                if (pixels[y * stride + x] & 0xFF)
                 {
                     ink.left = (std::min)(ink.left, x);
                     ink.top = (std::min)(ink.top, y);
@@ -190,8 +191,8 @@ namespace fpscounter
         const LONG inkHeight = ink.bottom - ink.top;
         if (vertical < 0) vertical = padding;
         panel = PanelSize(ink, samples, padding, vertical);
-        const LONG w = panel.cx - 2 * padding;
-        const LONG h = panel.cy - 2 * vertical;
+        LONG w = panel.cx - 2 * padding;
+        LONG h = panel.cy - 2 * vertical;
         if (panel.cx > width || panel.cy > height) return false;
         // Reduce into the top-left corner before shifting the smaller mask
         // down and right. No output overwrites an unread source pixel.
@@ -207,6 +208,18 @@ namespace fpscounter
                 pixels[y * width + x] = Pixel(samples == 1 ? BYTE(total) :
                     BYTE(total * 2 >= 255u * samples * samples ? 255 : 0));
             }
+        if (samples > 1)
+        {
+            // Thresholding a constrained raster can erase an outer column
+            // or row. Crop that empty fringe before applying the same inset.
+            const RECT visible = InkBounds(pixels, w, h, width);
+            if (IsRectEmpty(&visible)) return false;
+            w = visible.right - visible.left;
+            h = visible.bottom - visible.top;
+            panel = PanelSize(visible, 1, padding, vertical);
+            for (LONG y = 0; y < h; ++y)
+                std::memmove(pixels + y * width, pixels + (y + visible.top) * width + visible.left, w * sizeof(*pixels));
+        }
         for (LONG y = h; y-- > 0;)
             std::memmove(pixels + (vertical + y) * width + padding, pixels + y * width, w * sizeof(*pixels));
 
@@ -248,7 +261,7 @@ namespace fpscounter
     {
         if (labels.empty()) return false;
         HGDIOBJ oldFont = SelectObject(dc, font);
-        const LONG margin = Dip(8, dpi), padding = Dip(8, dpi), vertical = Dip(4, dpi);
+        const LONG margin = Dip(8, dpi), padding = Dip(8, dpi), vertical = padding;
         const bool both = !labels.fov.empty() && !labels.fps.empty();
         SIZE fps{}, fov{};
         const auto measure = [&](const std::wstring& text, SIZE& extent)
@@ -304,7 +317,9 @@ namespace fpscounter
                     if (IsRectEmpty(&ink)) return false;
                     OffsetRect(&ink, 0, offset);
                     x += (extent.right - extent.left - (ink.right - ink.left)) / 2;
-                    y += (extent.bottom - extent.top - (ink.bottom - ink.top)) / 2;
+                    // Preserve the horizontal bearing. Ignore the font's
+                    // line spacing and mirror the actual inset vertically.
+                    y = x;
                     return true;
                 };
                 if (!paint(labels.fov, 0, fovInk, fovX, fovY) ||
@@ -346,10 +361,17 @@ namespace fpscounter
                     if ((!labels.fov.empty() && !fits(fovPanel)) || (!labels.fps.empty() && !fits(fpsPanel)) ||
                         (both && fpsPanel.bottom + margin > fovPanel.top && fpsPanel.right + margin > fovPanel.left))
                         continue;
-                    return (labels.fov.empty() || (CenterText(pixels, width, rows, right, fovX, scale, fovY, fovInk) &&
-                        present(fovPanel, right, pixels, width, true))) &&
-                        (labels.fps.empty() || (CenterText(pixels, width, rows, left, fpsX, scale, fpsY, fpsInk) &&
-                        present(fpsPanel, left, pixels, width, false)));
+                    RECT reserved{};
+                    if (!labels.fov.empty())
+                    {
+                        if (!CenterText(pixels, width, rows, right, fovX, scale, fovY, fovInk)) return false;
+                        reserved = PanelRect(client, right.cx, right.cy, dpi, {100, 0});
+                        if (!present(reserved, right, pixels, width, true)) return false;
+                    }
+                    if (labels.fps.empty()) return true;
+                    if (!CenterText(pixels, width, rows, left, fpsX, scale, fpsY, fpsInk)) return false;
+                    return present(PanelRect(client, left.cx, left.cy, dpi, position, both ? &reserved : nullptr),
+                        left, pixels, width, false);
                 }
                 return false;
             };

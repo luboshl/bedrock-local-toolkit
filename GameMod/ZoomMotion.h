@@ -25,14 +25,31 @@ namespace zoom::motion
         double slope;
     };
 
-    // Integrate a gently declining speed, followed by a steeper linear
-    // deceleration to rest. Normalize the area to preserve the input clock.
+    // Start at the linear speed for every strength. A gentle run-up over
+    // the first 60% pays for the deceleration over the remaining 40%.
+    // Integrating the two linear speed segments gives unit area at every
+    // strength. Sample the tail backwards to land exactly on the target.
     inline Sample KeyCurve(double t, double strength = 5)
     {
-        const double amount = (std::clamp(strength, 1., 10.) - 1) / 9;
-        const double bias = .5 * amount;
-        const double tail = .015 + .235 * amount;
-        const double area = 1 - .5 * tail * (1 - bias);
+        constexpr double tail = .4, start = 1 - tail;
+        const double amount = .04 + .96 * (std::clamp(strength, 1., 10.) - 1) / 9;
+        if (t <= start)
+        {
+            const double gain = amount * tail * t / start;
+            return {t * (1 + gain / 2), 1 + gain};
+        }
+        const double remaining = 1 - t;
+        const double gain = amount * (1 + tail) * remaining / tail;
+        return {1 - remaining * (1 - amount + gain / 2), 1 - amount + gain};
+    }
+
+    // Interrupted gameplay retains its fixed restoration profile, independently
+    // of changes to key easing.
+    inline Sample ForcedRestoreCurve(double t)
+    {
+        constexpr double bias = .5 * 4 / 9;
+        constexpr double tail = .015 + .235 * 4 / 9;
+        constexpr double area = 1 - .5 * tail * (1 - bias);
         if (t <= 1 - tail)
             return {t * (1 + bias * (1 - t)) / area, (1 + bias * (1 - 2 * t)) / area};
         const double speed = (1 - t) * (1 - bias + 2 * bias * tail) / (tail * area);

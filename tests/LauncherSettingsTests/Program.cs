@@ -98,7 +98,7 @@ try
         {
             var moved = NoticeLayout.At(70, -90, 640, 360, 1 / scale, 1 / scale, progress);
             var artworkY = (-1.32 + 1.4 * NoticeLayout.Arrival(progress)) * 48.6;
-            Check(Math.Abs(moved.Width * scale / 3.06 - 48.6) < .001 &&
+            Check(Math.Abs(moved.Width * scale / NoticeLayout.Aspect - 48.6) < .001 &&
                   Math.Abs((moved.Left + moved.Width / 2) * scale - 390) < .001 &&
                   Math.Abs(moved.Top * scale - (-90 + Math.Max(0, artworkY))) < .001 &&
                   Math.Abs(moved.Height * scale - 1.32 * 48.6) < .001 &&

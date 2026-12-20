@@ -52,7 +52,12 @@ namespace clientmenu
                     limit = start - thumb / 2 - h * .035f;
                 }
             }
-            if (switchOnly || RowSwitch(control) != control)
+            if (control == SneakMode)
+            {
+                toggle = {right - h * 4.5f, center - h * .35f, h * 4.5f, h * .70f};
+                limit = toggle.X - gap;
+            }
+            else if (switchOnly || RowSwitch(control) != control)
             {
                 toggle = {limit - h * 1.55f, center - h * .35f, h * 1.55f, h * .70f};
                 limit = toggle.X - gap;
@@ -216,6 +221,7 @@ namespace clientmenu
                 if (!tile && item.control != Avatar)
                 {
                     const RowParts parts(rect, item.control);
+                    if (item.control == SneakMode && !parts.toggle.Contains(x, y)) return -1;
                     if (RowSwitch(item.control) != item.control && parts.toggle.Contains(x, y))
                         return item.index - 1;
                     if (!parts.track.IsEmptyArea() && !parts.OnSlider(x, y) && !parts.OnValue(x, y))
@@ -318,20 +324,25 @@ namespace clientmenu
 
         // Upload the capsule, portrait and lettering once as a single atlas.
         // Animation samples three independent regions without stretching the ink.
-        bool DrawNotice(Gdiplus::Bitmap& target, Notice kind, unsigned mainColor = kDefaultMainColor) const
+        bool DrawNotice(Gdiplus::Bitmap& target, Notice kind, unsigned mainColor = kDefaultMainColor,
+            float* textWidth = nullptr) const
         {
             using namespace Gdiplus;
             if (!family_ || !family_->IsAvailable() || !avatar_) return false;
-            const RectF panel(32, 32, 548, 200);
+            const RectF panel(32, 32, kNoticeSpan - 64, 200);
             if (!PaintPanel(target, panel, panel.Height / 2, false, .395f)) return false;
             Graphics graphics(&target);
             graphics.SetSmoothingMode(SmoothingModeAntiAlias);
             GraphicsPath inner;
-            Rounded(inner, RectF(52, 52, 508, 160), 80);
+            Rounded(inner, RectF(52, 52, kNoticeSpan - 104, 160), 80);
+            // Do not stack a second antialiased black arc under the left
+            // silhouette. The portrait owns that edge throughout expansion.
+            graphics.SetClip(Rect(132, 52, kNoticeSpan - 132, 160));
             SolidBrush fill(Color(184, 0, 0, 0));
             graphics.FillPath(&fill, &inner);
-            DrawAvatar(graphics, RectF(620, 52, 160, 160));
-            if (!DrawBrand(graphics, kind, mainColor)) return false;
+            graphics.ResetClip();
+            DrawAvatar(graphics, RectF(kNoticeAvatar, 52, 160, 160));
+            if (!DrawBrand(graphics, kind, mainColor, textWidth)) return false;
             graphics.Flush(FlushIntentionSync);
             return graphics.GetLastStatus() == Ok;
         }
@@ -378,7 +389,7 @@ namespace clientmenu
             graphics.FillEllipse(&portrait, rect);
         }
 
-        bool DrawBrand(Gdiplus::Graphics& graphics, Notice kind, unsigned mainColor) const
+        bool DrawBrand(Gdiplus::Graphics& graphics, Notice kind, unsigned mainColor, float* textWidth) const
         {
             using namespace Gdiplus;
             GraphicsPath brand, client, closing;
@@ -393,7 +404,10 @@ namespace clientmenu
                 (status && !shape(closing, L"Closing...", c))) return false;
             const float gap = 42;
             const float width = status ? (std::max)(a.Width + gap + b.Width, c.Width) : (std::max)(a.Width, b.Width);
-            const float scale = (std::min)(56.f / (std::max)(a.Height, b.Height), 300.f / width);
+            const float scale = 56.f / (std::max)(a.Height, b.Height);
+            const float span = (std::max)(300.f, std::ceil(width * scale));
+            if (span > kNoticeTextLimit) return false;
+            if (textWidth) *textWidth = span;
             const auto ink = [&](GraphicsPath& label, RectF bounds, float left, float center, Color color)
             {
                 Matrix position(scale, 0, 0, scale, left - bounds.X * scale,
@@ -403,10 +417,9 @@ namespace clientmenu
                 return graphics.FillPath(&brush, &label) == Ok;
             };
             const Color white(255, 255, 255, 255);
-            const float top = status ? 103.f : 95.f;
-            return ink(brand, a, 800, top, Color(0xff000000u | mainColor)) &&
-                ink(client, b, status ? 800 + (a.Width + gap) * scale : 800, status ? top : 169.f, white) &&
-                (!status || ink(closing, c, 800, 161, white));
+            return ink(brand, a, kNoticeText, 95, Color(0xff000000u | mainColor)) &&
+                ink(client, b, status ? kNoticeText + (a.Width + gap) * scale : kNoticeText, status ? 95.f : 169.f, white) &&
+                (!status || ink(closing, c, kNoticeText, 169, white));
         }
 
         void DrawPage(Gdiplus::Graphics& graphics, const Layout& layout, const View& view, float radius) const
@@ -524,11 +537,19 @@ namespace clientmenu
                     if (item.control == SneakMode)
                     {
                         text(Label(SneakMode), parts.label, layout.fontSize, StringAlignmentNear, white);
-                        const bool custom = view.enabled[SneakMode];
-                        text(custom ? L"Custom" : L"Shift", parts.label, layout.fontSize,
-                            StringAlignmentFar, custom ? accent : white);
+                        auto option = parts.toggle;
+                        box(option, option.Height * .27f, Color(alpha(36),255,255,255));
+                        option.Width /= 2;
+                        const float t = view.switchPosition[SneakMode].value_or(view.enabled[SneakMode] ? 1.f : 0.f);
+                        auto active = option;
+                        active.X += (1 - t) * option.Width;
+                        box(active, active.Height * .27f, Color(alpha(65),255,255,255));
+                        text(L"Custom", option, layout.fontSize, StringAlignmentCenter, view.enabled[SneakMode] ? accent : white);
+                        option.X += option.Width;
+                        text(L"OFF", option, layout.fontSize, StringAlignmentCenter, view.enabled[SneakMode] ? white : accent);
+                        continue;
                     }
-                    else DrawSettingLabel(graphics, item.control, parts.label, layout.fontSize, accent, white);
+                    DrawSettingLabel(graphics, item.control, parts.label, layout.fontSize, accent, white);
                     if (!parts.toggle.IsEmptyArea())
                     {
                         const auto& toggle = parts.toggle;

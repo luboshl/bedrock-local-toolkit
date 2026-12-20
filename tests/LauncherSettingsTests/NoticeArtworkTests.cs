@@ -37,7 +37,7 @@ internal static class NoticeArtworkTests
         Console.WriteLine($"Notice font fallback resolved {Path.GetFileName(glyph.FontUri.LocalPath)}.");
 
         if (NoticeArtwork.Accent("#ff8800") != Color.FromRgb(255,136,0) ||
-            NoticeArtwork.Accent("#00k000") != Color.FromRgb(0,204,255))
+            NoticeArtwork.Accent("#00k000") != Color.FromRgb(0,186,255))
             throw new InvalidOperationException("HEX validation failed");
         foreach (var oldVersion in new[] { false, true })
         foreach (var (width, height) in new[] { (960,540), (640,360), (320,720), (1920,1080) })
@@ -68,7 +68,7 @@ internal static class NoticeArtworkTests
                     var x = i / 4 % w;
                     left = Math.Min(left, x);
                     right = Math.Max(right, x);
-                    if (x < w * .38) continue;
+                    if (x < left + 168 * h / 264) continue;
                     var b = pixels[i];
                     var g = pixels[i + 1];
                     var r = pixels[i + 2];
@@ -78,7 +78,7 @@ internal static class NoticeArtworkTests
                 }
                 if (progress == 0 && right >= 0 || progress > 0 &&
                     (right - left < priorWidth - 2 || Math.Abs(left + right - w) > 4) ||
-                    progress == 1 && (red == 0 || white == 0 || orange == 0 || right - left < .77 * w))
+                    progress == 1 && (red == 0 || white == 0 || orange == 0 || right - left < .55 * w))
                     throw new InvalidOperationException($"Banner {width}x{height} {dpi} {progress} {oldVersion} bounds {left}..{right} ink {red}/{white}/{orange}");
                 priorWidth = right - left;
             }

@@ -157,9 +157,7 @@ void TestLayout()
         {1080, 1080}, {1280, 720}, {2560, 1080}})
     {
         const float banner = StartupHeight(float(width), float(height));
-        const float oldHeight = (std::min)(height * .09f, width * .28f);
-        Check(banner >= oldHeight && 3.06f * banner <= width * .92f + .001f &&
-            (height > 2 * width || std::abs(banner - oldHeight * 1.5f) < .001f),
+        Check(std::abs(banner - (std::min)(height * .135f, width * .92f / 5.12f)) < .001f,
             "startup grows by half when space allows and its glow fits narrow clients");
         const Layout home(width, height, Navigation{});
         const auto avatar = home.Find(Avatar)->rect;
@@ -221,7 +219,9 @@ void TestLayout()
                 ((std::min)(rect.GetBottom(), compact.viewport.GetBottom()) - (std::max)(rect.Y, compact.viewport.Y)) / 2;
             const RowParts parts(rect, item.control);
             const bool numeric = page != Page::Home && !header && !parts.track.IsEmptyArea();
-            const auto& hit = numeric ? parts.value : rect;
+            const auto& hit = numeric ? parts.value : item.control == SneakMode ? parts.toggle : rect;
+            if (item.control == SneakMode)
+                Check(compact.Hit(parts.label.X + 1, y) < 0, "the mode label cannot change the active binding");
             const int index = compact.Hit(hit.X + hit.Width / 2, header ? rect.Y + rect.Height / 2 : y);
             if (numeric)
             {
@@ -393,6 +393,9 @@ void TestHudFit(HDC dc)
                 auto& image = right ? result.fovPixels : result.fpsPixels;
                 for (LONG y = 0; y < size.cy; ++y)
                     image.insert(image.end(), pixels + y * pitch, pixels + y * pitch + size.cx);
+                const auto ink = fpscounter::InkBounds(image.data(), size.cx, size.cy);
+                Check(ink.left == ink.top && ink.left == size.cx - ink.right && ink.top == size.cy - ink.bottom,
+                    "HUD backgrounds preserve equal padding around the painted glyphs");
                 Check(std::find(image.begin(), image.end(), fpscounter::Pixel(255)) != image.end(), "visible HUD ink");
                 return true;
             }, dpi, position), "render narrow HUD");
@@ -669,21 +672,29 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                     (640 - offset * page.panel.Width * .05f)) < .001f, "60 Hz Settings and Home entrances mirror each other");
         }
     }
+    int brandPixels = 0;
     for (const auto kind : {Notice::Started, Notice::Closing})
     {
         Gdiplus::Bitmap banner(NoticePixels::width, NoticePixels::height, PixelFormat32bppPARGB);
-        Check(painter.DrawNotice(banner, kind, 0xff8800), "rasterize a status notification");
+        float span = 0;
+        Check(painter.DrawNotice(banner, kind, 0xff8800, &span) &&
+            (kind == Notice::Started ? span == 300 : span > 300), "expand the capsule to fit Closing");
+        Gdiplus::Color edge;
+        banner.GetPixel(53, 132, &edge);
+        Check(edge.GetA() == 32, "no black inset under the left avatar edge");
         int orange = 0, white = 0;
         for (int y = 52; y < 212; ++y)
-            for (int x = 800; x < 1100; ++x)
+            for (int x = kNoticeText; x < kNoticeText + span; ++x)
             {
                 Gdiplus::Color pixel;
                 banner.GetPixel(x, y, &pixel);
                 if (pixel.GetValue() == 0xffff8800) ++orange;
                 if (pixel.GetValue() == 0xffffffff) ++white;
-                Check(pixel.GetValue() != 0xff00ccff, "the notice uses the active accent");
+                Check(pixel.GetValue() != 0xff00baff, "the notice uses the active accent");
             }
-        Check(orange && white, "both branding colors fit the text region");
+        Check(orange && white && (!brandPixels || orange == brandPixels),
+            "both branding colors fit and the brand keeps identical glyphs");
+        brandPixels = orange;
     }
     for (const auto [width, height] : {std::pair{320, 200}, {480, 320}, {320, 720}, {1280, 320}})
     {
@@ -763,7 +774,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 {
                     return pixel(track.X + track.Width * fraction, track.Y + track.Height / 2);
                 };
-                Check(at(.2f) == 0xff00ccff && at(.8f) == 0xffa1a1a1 && at(.5f) == 0xffffffff,
+                Check(at(.2f) == 0xff00baff && at(.8f) == 0xffa1a1a1 && at(.5f) == 0xffffffff,
                     "opaque cyan progress, white thumb and grey remaining track");
                 const auto& thumb = layout.scrollThumb;
                 Check(pixel(thumb.X + thumb.Width / 2, thumb.Y + thumb.Height / 2) == 0xffffffff &&
@@ -783,7 +794,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                             {
                                 const auto color = pixel(float(i), float(j));
                                 if (color == 0xffffffff) firstWhite = (std::min)(firstWhite, i);
-                                if (color == 0xff00ccff) firstCyan = (std::min)(firstCyan, i);
+                                if (color == 0xff00baff) firstCyan = (std::min)(firstCyan, i);
                             }
                         Check(firstWhite < width && firstCyan < width &&
                             (firstWhite < firstCyan) == (item.control == MenuTransition || item.control == MenuZoomOutDuration),
@@ -821,7 +832,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 Check(painter.Draw(bitmap, layout, view), "draw enabled Nametag switch");
                 bitmap.GetPixel(x, y, &left);
                 bitmap.GetPixel(other, y, &right);
-                Check(left.GetValue() == 0xff00ccff && right.GetValue() == 0xffffffff,
+                Check(left.GetValue() == 0xff00baff && right.GetValue() == 0xffffffff,
                     "ON indicator on the right over cyan");
             }
             if (page == Page::Home && *titlePath) CheckTitles(layout, width, pixels);

@@ -108,10 +108,10 @@ internal static class NoticeTest
 
         var w = area.Right - area.Left;
         var h = area.Bottom - area.Top;
-        var size = capsule ? Math.Min(h * .135, w * .92 / 3.06) : Math.Min(Math.Max(36, h * .068), Math.Min(h * .14, w * .18));
+        var size = capsule ? Math.Min(h * .135, w * .92 / 5.12) : Math.Min(Math.Max(36, h * .068), Math.Min(h * .14, w * .18));
         var dx = (panel.Left + panel.Right - area.Left - area.Right) / 2.0;
         var dy = panel.Top - area.Top - (capsule ? .08 : .24) * size;
-        var dw = panel.Right - panel.Left - (capsule ? 3.06 : 4.32) * size;
+        var dw = panel.Right - panel.Left - (capsule ? 5.12 : 4.32) * size;
         var dh = panel.Bottom - panel.Top - 1.32 * size;
         Console.WriteLine($"{w}x{h} pixel errors: center={dx:F2}, top={dy:F2}, width={dw:F2}, height={dh:F2}");
         if (new[] { dx, dy, dw, dh }.Any(delta => Math.Abs(delta) > 2))

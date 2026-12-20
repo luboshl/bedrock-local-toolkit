@@ -4338,6 +4338,63 @@ namespace
         void Value(float value) { std::memcpy(memory + 1048, &value, 4); }
     };
 
+    void TestReadinessLossWhileZooming()
+    {
+        Fixture fixture;
+        g_workerActive = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        MenuStartup startup{10000};
+        Check(g_workerActive && ClaimWorker() == 1 &&
+            startup.Poll(0, true, true, false, [] { return S_OK; }) && startup.confirmed &&
+            startup.Poll(100, true, true, false, [] { return E_ACCESSDENIED; }) && !startup.confirmed,
+            "losing an active compositor starts its retry period");
+
+        const auto previousConfig = g_zoomConfig;
+        g_zoomConfig = {};
+        g_zoomConfig.transitionDurationMs = 200;
+        g_zoomConfig.zoomOutDurationMs = 300;
+        Check(CompareExchangeFloat(fixture.target.pattern, 30, kZoomMinimumFov), "own the test minimum");
+        g_zoom = {fixture.target, 70, true};
+        g_zoom.displayedValue = 70;
+        g_zoomRestorePending = false;
+        InterlockedExchange(&g_zoomKeyDown, 1);
+        StartZoomPreset(25, 0);
+        AdvanceZoomTransition(80);
+        g_pendingZoomPress.Observe(reinterpret_cast<HWND>(1), true, true, 80);
+        QueueZoomWheel(WHEEL_DELTA + 60);
+        Check(g_zoom.transitionActive && fixture.Value() < 70 && g_captureZoomWheel.load() &&
+            g_pendingZoomWheel.steps == 1 && g_zoomWheelRemainder == 60,
+            "Zoom is moving with a held key, a queued notch and partial wheel travel");
+        Check(!startup.Poll(10100, true, true, false, [] { return E_ACCESSDENIED; }) &&
+            g_workerState == WorkerClosing && g_zoom.restoring && g_zoom.transition == ZoomTransition::ForcedRestore &&
+            !g_captureZoomWheel.load() && !g_pendingZoomPress.window && !g_pendingZoomWheel.steps && !g_zoomWheelRemainder,
+            "a compositor timeout immediately retires Zoom input and starts forced restoration");
+
+        const double start = g_zoom.transitionStartedAt;
+        auto next = g_zoomConfig;
+        next.firstPersonFov = next.thirdPersonFov = 10;
+        for (int elapsed = 25; elapsed <= 300; elapsed += 25)
+        {
+            QueueZoomWheel(WHEEL_DELTA + 60);
+            g_pendingSettings = LiveSettings{next, {}, 0, g_settingsRevision.load()};
+            ApplyPendingSettings();
+            Check(!g_pendingZoomWheel.steps && !g_zoomWheelRemainder && !g_pendingSettings &&
+                g_zoomConfig.firstPersonFov != 10 && g_zoom.transitionStartedAt == start &&
+                g_zoom.transitionTargetValue == 70, "late wheel and settings updates cannot retarget shutdown");
+            AdvanceZoomTransition(start + elapsed);
+        }
+        float values[5]{};
+        Check(IsZoomKeyDown() && !g_zoom.transitionActive && RestoreGameplayFeatures() &&
+            !g_zoom.active && !g_zoomRestorePending && ReadFovPattern(fixture.target.pattern, values) &&
+            values[0] == 30 && values[1] == 110 && values[2] == 70 &&
+            fullbright::stopping && alwaysday::stopping && nametag::stopping,
+            "the owned FOV and bounds settle and feature teardown completes before key release");
+        InterlockedExchange(&g_zoomKeyDown, 0);
+        g_zoomConfig = previousConfig;
+        g_zoom = {};
+        CloseHandle(std::exchange(g_workerActive, nullptr));
+        InterlockedExchange(&g_workerState, WorkerIdle);
+    }
+
     void TestWindowLossWithPendingZoom()
     {
         Fixture fixture;
@@ -5548,6 +5605,7 @@ int wmain(int argc, wchar_t** argv)
         Check(!fov::ShouldRestoreZoom(true, true, false), "held Zoom key does not restore");
         Check(!fov::ShouldRestoreZoom(false, false, false), "inactive Zoom does not restore");
         Check(!fov::ShouldRestoreZoom(false, true, true), "already restoring Zoom does not restart restoration");
+        TestReadinessLossWhileZooming();
         TestWindowLossWithPendingZoom();
         // This unpackaged test executable fails native build validation before
         // any worker starts. Exercise the result without invoking the DLL export.

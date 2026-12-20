@@ -580,11 +580,7 @@ namespace
         return previous == WorkerIdle ? 1 : previous == WorkerActive ? 2 : 3;
     }
 
-    void MarkWorkerClosing()
-    {
-        if (g_workerActive) ResetEvent(g_workerActive);
-        InterlockedExchange(&g_workerState, WorkerClosing);
-    }
+    void MarkWorkerClosing();
 
     struct MenuStartup
     {
@@ -2277,6 +2273,8 @@ namespace
     void QueueZoomWheel(SHORT delta)
     {
         std::unique_lock lock(g_zoomWheelMutex);
+        // A callback can have passed the capture check before shutdown drained the queue.
+        if (InterlockedCompareExchange(&g_workerState, 0, 0) == WorkerClosing) return;
         if (g_blockedWheelDirection * delta > 0) return;
         // Discard only unfinished travel on reversal. Complete notches keep
         // their order and completion time, even across worker drains.
@@ -3645,7 +3643,7 @@ namespace
                 {
                     LogZoomStatus(keyDown ? "zoom-key-down" : "zoom-key-up");
                 }
-                if (stateChanged)
+                if (stateChanged && g_workerState != WorkerClosing)
                 {
                     const bool allowed = shortcutsAllowed && !neededRelease &&
                         (GetAsyncKeyState(VK_ESCAPE) & 0x8000) == 0;
@@ -3677,6 +3675,18 @@ namespace
         // Esc, leaving gameplay, rebinding and detach are independent of
         // the user's Zoom key curve, even if the Zoom key is still held.
         BeginZoomRestoreTransition(now, ZoomTransition::ForcedRestore);
+    }
+
+    void MarkWorkerClosing()
+    {
+        if (g_workerActive) ResetEvent(g_workerActive);
+        InterlockedExchange(&g_workerState, WorkerClosing);
+        // Readiness can expire in foreground gameplay with Zoom still held.
+        // Every shutdown path must settle the current view without waiting for key-up.
+        g_captureZoomWheel.store(false);
+        g_pendingZoomPress = {};
+        ClearZoomWheelInput();
+        CancelZoom();
     }
 
     void RecoverZoomInput()
@@ -4181,7 +4191,7 @@ namespace
             if (!lock.owns_lock()) return;
             settings = std::exchange(g_pendingSettings, std::nullopt);
         }
-        if (!settings || settings->revision != g_settingsRevision.load()) return;
+        if (g_workerState == WorkerClosing || !settings || settings->revision != g_settingsRevision.load()) return;
         if (settings->zoom) ApplyLiveZoomConfig(*settings->zoom);
         g_menuFpsEnabled = settings->fps.enabled;
         g_menuFpsSize = settings->fps.fontSize;
@@ -5909,7 +5919,7 @@ namespace
                 ObserveShortcut(key, key == g_zoomConfig.zoomKey ? IsZoomKeyDown() :
                     (GetAsyncKeyState(key) & 0x8000) != 0, active);
 
-            if (active)
+            if (active && !stopWhenRestored)
             {
                 const bool f6Down = IsZoomKeyDown();
                 if (ShortcutNeedsRelease(g_zoomConfig.zoomKey)) zoomNeedsRelease = true;
@@ -5932,7 +5942,7 @@ namespace
                 escapeWasDown = escapeDown;
 
                 ProcessZoomKeyEdges(gameWindow, press, f6Down, f6WasDown,
-                    !escapeDown && !stopWhenRestored, zoomNeedsRelease, ApplyZoom);
+                    !escapeDown, zoomNeedsRelease, ApplyZoom);
                 f6WasDown = f6Down;
 
                 if (f6Down && g_zoom.active)
@@ -5945,7 +5955,7 @@ namespace
                 }
 
                 const bool brightDown = (GetAsyncKeyState(g_zoomConfig.fullBrightKey) & 0x8000) != 0;
-                if (brightDown && !brightWasDown && !stopWhenRestored &&
+                if (brightDown && !brightWasDown &&
                     !ShortcutNeedsRelease(g_zoomConfig.fullBrightKey) && ModuleShortcutsAllowed(gameWindow))
                 {
                     const bool toggled = fullbright::Toggle();
@@ -5955,7 +5965,7 @@ namespace
                 }
                 brightWasDown = brightDown;
                 const bool dayDown = (GetAsyncKeyState(g_zoomConfig.alwaysDayKey) & 0x8000) != 0;
-                if (dayDown && !dayWasDown && !stopWhenRestored &&
+                if (dayDown && !dayWasDown &&
                     !ShortcutNeedsRelease(g_zoomConfig.alwaysDayKey) && ModuleShortcutsAllowed(gameWindow))
                 {
                     const bool toggled = alwaysday::Toggle();
@@ -5965,7 +5975,7 @@ namespace
                 }
                 dayWasDown = dayDown;
                 const bool f7Down = (GetAsyncKeyState(g_zoomConfig.nametagKey) & 0x8000) != 0;
-                if (f7Down && !f7WasDown && !stopWhenRestored &&
+                if (f7Down && !f7WasDown &&
                     !ShortcutNeedsRelease(g_zoomConfig.nametagKey) && ModuleShortcutsAllowed(gameWindow))
                 {
                     const bool toggled = nametag::Toggle();
@@ -5980,20 +5990,17 @@ namespace
                     ModuleShortcutsAllowed(gameWindow))
                 {
                     MarkWorkerClosing();
-                    if (!stopWhenRestored && menuReady && g_menuPainter.Ready() &&
+                    if (menuReady && g_menuPainter.Ready() &&
                         FreshPresentation(GetTickCount64(), menupresent::lastFrame.load()))
                         notification.TryPublish(true);
                     stopWhenRestored = true;
                     if (g_zoom.active)
-                    {
-                        CancelZoom();
                         SetOverlayMessage(L"Restoring FOV before module exit", RGB(255, 220, 120));
-                    }
                 }
                 detachWasDown = detachDown;
 
             }
-            else
+            else if (!stopWhenRestored)
             {
                 ClearZoomWheelInput();
                 const bool f6Down = IsZoomKeyDown();

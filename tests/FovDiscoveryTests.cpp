@@ -398,6 +398,35 @@ namespace
         const auto game = CreateWindowExW(0, L"STATIC", nullptr, WS_POPUP, 0, 0, 50, 50,
             nullptr, nullptr, nullptr, nullptr);
         Check(game != nullptr, "create a local keyboard message target");
+        const auto worker = InterlockedExchange(&g_workerState, WorkerActive);
+        const auto hooks = std::exchange(g_gameInputHooks, std::vector<GameInputHook>{{GetCurrentThreadId(), nullptr}});
+        g_zoomConfig.customSneak = false;
+        UpdateSneak(game);
+        PollSneakBinding([] { return VK_SHIFT; });
+        UpdateSneak(game);
+        Check(g_sneakArmed && g_sneak.trigger == VK_SHIFT, "fresh settings arm the original native binding");
+        PollSneakBinding([&]
+        {
+            UpdateSneak(nullptr);
+            UpdateSneak(game);
+            return VK_SHIFT; // A read already in flight when settings were saved.
+        });
+        UpdateSneak(game);
+        message = {game, WM_KEYDOWN, VK_SHIFT};
+        Check(!g_sneakArmed && !FilterSneakMessage(message) && message.message == WM_KEYDOWN,
+            "after gameplay resumes the cached key and any stale read pass through");
+        PollSneakBinding([] { return VK_CONTROL; });
+        UpdateSneak(game);
+        message = {game, WM_KEYDOWN, VK_CONTROL, 0, g_sneak.began};
+        Check(g_sneakArmed && g_sneak.trigger == VK_CONTROL && g_sneak.Filter(message, true) &&
+            message.wParam == VK_CONTROL && message.message == WM_KEYDOWN && g_sneak.input.latched,
+            "the first eligible press after a refresh toggles the new Ctrl binding");
+        UpdateSneak(nullptr);
+        Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_CONTROL,
+            "suspension releases the freshly selected binding");
+        g_zoomConfig.customSneak = true;
+        g_gameInputHooks = hooks;
+        InterlockedExchange(&g_workerState, worker);
         config.Set(L"Shortcuts", L"SafeDetach", L"F9");
         config.Set(L"Shortcuts", L"ToggleSneak", L"F10");
         Check(ReadZoomConfig(config.Path(), saved) && saved.sneakKey == VK_F10 && saved.exitKey == VK_F9,
@@ -2736,20 +2765,44 @@ namespace
         const RowParts color(general.Find(MainColor)->rect, MainColor);
         UseFixtureMouse({MenuMouseEvent::Left, int(color.value.X + 8), int(color.value.Y + 8)});
         Check(g_menuEditing && g_menuNavigation.Selected() == MainColor, "the color chip starts editing");
-        for (int key : std::wstring(L"FF88Z")) ApplyMenuKey(key, true);
+        const auto typed = [&](int vk, bool shift, wchar_t symbol)
+        {
+            KBDLLHOOKSTRUCT press{};
+            press.vkCode = DWORD(vk);
+            press.scanCode = 4;
+            const auto layout = reinterpret_cast<HKL>(1);
+            const auto actual = ColorCharacter(press, layout, shift,
+                [&](UINT key, UINT scan, const BYTE* state, wchar_t* buffer, int, UINT flags, HKL inputLayout)
+                {
+                    Check(key == press.vkCode && scan == press.scanCode && inputLayout == layout &&
+                        bool(state[VK_SHIFT] & 0x80) == shift && flags == 4,
+                        "translate with the captured layout and modifier without changing keyboard state");
+                    buffer[0] = symbol;
+                    return 1;
+                });
+            ApplyMenuKey(vk, true, {}, false, actual);
+        };
+        typed('3', true, L'#');
+        typed('4', true, L'$');
+        typed('3', false, L'\u0161');
+        Check(g_menuEditValue == L"#", "a prefix and non-HEX symbols cannot inject virtual-key digits");
+        typed('3', true, L'3');
+        Check(g_menuEditValue == L"#3", "a layout with shifted digits accepts Shift+3 as a digit");
+        ApplyMenuKey(VK_BACK, true);
+        for (wchar_t c : std::wstring(L"ff88Z")) typed(int(std::towupper(c)), false, c);
         ApplyMenuKey(VK_RETURN, true);
         Check(g_menuEditing && g_mainColor == 0xaabbcc && LoadMainColor(config.Path()) == 0xaabbcc,
             "short or malformed input cannot change the active or saved color");
-        ApplyMenuKey(VK_NUMPAD0, true);
-        ApplyMenuKey('0', true);
+        typed(VK_NUMPAD0, false, L'0');
+        typed('0', false, L'0');
         Check(g_menuEditing && MenuView().mainColor == 0xff8800 && LoadMainColor(config.Path()) == 0xff8800,
             "six typed digits update and save the accent without waiting for Enter");
-        EditMenuValue(MainColor, 'V', true, false, [] { return std::wstring(L"#00BaFF"); });
+        EditMenuValue(MainColor, 'V', true, 0, [] { return std::wstring(L"#00BaFF"); });
         Check(g_menuEditValue == L"#00BAFF" && MenuView().mainColor == 0x00baff &&
             LoadMainColor(config.Path()) == 0x00baff, "Ctrl+V replaces existing digits and immediately updates the accent");
         for (const auto invalid : {L"#12", L"###1234", L"#11223X", L"11223344", L"#123456x", L""})
             Check(!PasteMenuColor(invalid) && g_menuEditValue == L"#00BAFF", "invalid paste leaves the value intact");
-        EditMenuValue(MainColor, 'V', true, false, [] { return std::wstring(L"FF8800"); });
+        EditMenuValue(MainColor, 'V', true, 0, [] { return std::wstring(L"FF8800"); });
         ApplyMenuKey(VK_RETURN, true);
         Check(!g_menuEditing && MenuView().mainColor == 0xff8800 && LoadMainColor(config.Path()) == 0xff8800,
             "confirmation changes the live accent and saves the HEX value");

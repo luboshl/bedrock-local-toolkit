@@ -20,7 +20,10 @@ if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuSneak\b' -Quiet) {
     $options += '/DVISUAL_SNEAK'
 }
-if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern 'kNoticeSpan' -Quiet) {
+if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern 'struct NoticeWidths' -Quiet) {
+    $options += '/DVISUAL_MEASURED_NOTICES'
+}
+elseif (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern 'kNoticeSpan' -Quiet) {
     $options += '/DVISUAL_NOTICE_WIDTH'
 }
 if ((Test-Path -LiteralPath (Join-Path $Module 'ZoomMotion.h')) -and

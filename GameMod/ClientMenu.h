@@ -103,16 +103,23 @@ namespace clientmenu
         return std::to_wstring(DurationUnits(ms));
     }
 
-    // The full atlas capsule reserves enough width for both lines of the
-    // longest status. All states share one height, even on narrow clients.
+    // The atlas is storage only. The measured longest status sets the
+    // common scale and the current label sets the animated capsule width.
     constexpr int kNoticeSpan = 1024;
     constexpr int kNoticeAvatar = kNoticeSpan + 8;
     constexpr int kNoticeText = kNoticeAvatar + 180;
     constexpr int kNoticeTextLimit = kNoticeSpan - 264 - 48;
 
-    inline float StartupHeight(float width, float height)
+    struct NoticeWidths
     {
-        return (std::min)(height * .135f, width * .92f * 200 / kNoticeSpan);
+        float label = 300;
+        float widest = 300;
+    };
+
+    inline float StartupHeight(float width, float height, float widest = 300)
+    {
+        // 200 for the circle, 48 for the gap and end padding, 64 for glow.
+        return (std::min)(height * .135f, width * .92f * 200 / (312 + widest));
     }
 
     enum class Notice { None, Started, Closing };

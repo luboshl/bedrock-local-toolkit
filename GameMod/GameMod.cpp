@@ -556,7 +556,8 @@ namespace
     struct QueuedMenuKey
     {
         int key;
-        bool control = false, shift = false;
+        bool control = false;
+        wchar_t character = 0;
         MenuInput input;
 
         QueuedMenuKey(int value) : key(value)
@@ -3505,9 +3506,35 @@ namespace
         }
     } g_sneak;
 
+    // A settings screen can save a new layout immediately before returning
+    // to gameplay. A poll that started before that return cannot arm input.
+    struct SneakBindingRefresh
+    {
+        HWND game = nullptr;
+        DWORD thread = 0;
+        std::atomic<uint64_t> generation{0};
+        bool ready = false;
+    } g_sneakRefresh;
+
+    template<typename Read>
+    void PollSneakBinding(Read read)
+    {
+        const auto generation = g_sneakRefresh.generation.load();
+        const int key = read(); // Never perform file IO under the input lock.
+        std::lock_guard lock(g_sneakMutex);
+        if (generation != g_sneakRefresh.generation.load()) return;
+        const int previous = g_nativeSneakKey.exchange(key);
+        if (g_sneakRefresh.game && (!g_sneakRefresh.ready || previous != key))
+        {
+            g_sneakRefresh.ready = true;
+            WakeZoomWorker();
+        }
+    }
+
     bool ResetSneak()
     {
         std::lock_guard lock(g_sneakMutex);
+        g_sneakRefresh.game = nullptr;
         const bool released = g_sneak.Release();
         g_sneakArmed.store(!released);
         return released;
@@ -3524,16 +3551,28 @@ namespace
 
     void UpdateSneak(HWND game)
     {
-        const int native = g_nativeSneakKey.load();
-        if (!game || !g_sneakEnabled || g_gameInputHooks.empty() || g_workerState != WorkerActive ||
-            !SneakBindingAvailable(native, g_zoomConfig))
+        if (!game || !g_sneakEnabled || g_gameInputHooks.empty() || g_workerState != WorkerActive)
         {
-            if (g_sneakArmed.load()) ResetSneak();
+            ResetSneak();
             return;
         }
         const DWORD owner = g_gameInputHooks.front().threadId;
-        const WPARAM trigger = g_zoomConfig.customSneak ? g_zoomConfig.sneakKey : native;
         std::lock_guard lock(g_sneakMutex);
+        if (g_sneakRefresh.game != game || g_sneakRefresh.thread != owner)
+        {
+            g_sneakRefresh.game = game;
+            g_sneakRefresh.thread = owner;
+            g_sneakRefresh.ready = false;
+            ++g_sneakRefresh.generation;
+            g_fpsCounter.RequestSettingsPoll();
+        }
+        const int native = g_nativeSneakKey.load();
+        if (!g_sneakRefresh.ready || !SneakBindingAvailable(native, g_zoomConfig))
+        {
+            if (g_sneakArmed.load()) g_sneakArmed.store(!g_sneak.Release());
+            return;
+        }
+        const WPARAM trigger = g_zoomConfig.customSneak ? g_zoomConfig.sneakKey : native;
         if (g_sneak.game == game && g_sneak.thread == owner && g_sneak.trigger == trigger &&
             g_sneak.input.native == WPARAM(native)) return;
         if (!g_sneak.Release()) return;
@@ -3555,6 +3594,7 @@ namespace
             (message.wParam != g_sneak.trigger && message.wParam != g_sneak.input.native)) return false;
         if (!g_sneak.Eligible())
         {
+            g_sneakRefresh.game = nullptr;
             g_sneakArmed.store(!g_sneak.Release());
             return false;
         }
@@ -3771,6 +3811,21 @@ namespace
         return consume ? MenuKeyEvent::Consume : MenuKeyEvent::Pass;
     }
 
+    template<typename Translate>
+    wchar_t ColorCharacter(const KBDLLHOOKSTRUCT& key, HKL layout, bool shift, Translate translate)
+    {
+        if (!layout) return 0;
+        BYTE state[256]{};
+        state[VK_SHIFT] = shift ? 0x80 : 0;
+        // A numeric keypad digit has already been distinguished from a
+        // navigation key by Windows. Preserve that choice during translation.
+        if (key.vkCode >= VK_NUMPAD0 && key.vkCode <= VK_NUMPAD9) state[VK_NUMLOCK] = 1;
+        wchar_t chars[4]{};
+        // Flag 4 prevents ToUnicodeEx from altering the OS dead-key buffer.
+        if (translate(key.vkCode, key.scanCode, state, chars, int(std::size(chars)), 4, layout) != 1) return 0;
+        return chars[0];
+    }
+
     bool CaptureMenuKey(const KBDLLHOOKSTRUCT& key, bool down, bool up,
         bool focused = MenuFocused(g_trackedGameWindow))
     {
@@ -3799,7 +3854,12 @@ namespace
         // asynchronous state. Keep them with the press through a queued release.
         auto& pending = g_menuKeysPending.emplace_back(static_cast<int>(vk));
         pending.control = g_menuKeysDown[VK_LCONTROL] || g_menuKeysDown[VK_RCONTROL] || g_menuKeysDown[VK_CONTROL];
-        pending.shift = g_menuKeysDown[VK_LSHIFT] || g_menuKeysDown[VK_RSHIFT] || g_menuKeysDown[VK_SHIFT];
+        if (open && g_menuEditing && g_menuNavigation.Selected() == MainColor && !pending.control)
+        {
+            const DWORD thread = GetWindowThreadProcessId(g_trackedGameWindow.load(), nullptr);
+            const bool shift = g_menuKeysDown[VK_LSHIFT] || g_menuKeysDown[VK_RSHIFT] || g_menuKeysDown[VK_SHIFT];
+            if (thread) pending.character = ColorCharacter(key, GetKeyboardLayout(thread), shift, ToUnicodeEx);
+        }
         WakeZoomWorker();
         g_menuKeysCaptured[vk] = true;
         return true;
@@ -4308,7 +4368,7 @@ namespace
     void PollLiveSettings(const std::wstring& path)
     {
         // Native bindings can change independently of the toolkit INI.
-        g_nativeSneakKey.store(sneak::LoadBinding());
+        PollSneakBinding([] { return sneak::LoadBinding(); });
         static WIN32_FILE_ATTRIBUTE_DATA previous{};
         static unsigned int previousRevision = 0;
         static bool initialized = false;
@@ -4548,7 +4608,7 @@ namespace
         return true;
     }
 
-    void EditMenuValue(Control row, int key, bool control = false, bool shift = false,
+    void EditMenuValue(Control row, int key, bool control = false, wchar_t character = 0,
         std::wstring (*readColor)() = ClipboardColor)
     {
         if (row == MainColor)
@@ -4562,10 +4622,12 @@ namespace
             else if (key == VK_DELETE || (control && key == 'A')) g_menuEditValue = L"#";
             else if (key != VK_RETURN)
             {
-                if (control || (shift && key == '3')) return; // The prefix is already present.
-                if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) key = '0' + key - VK_NUMPAD0;
-                if (g_menuEditValue.size() >= 7 || !((key >= '0' && key <= '9') || (key >= 'A' && key <= 'F'))) return;
-                g_menuEditValue += wchar_t(key);
+                if (control || g_menuEditValue.size() >= 7) return;
+                if (character >= L'a' && character <= L'f') character -= L'a' - L'A';
+                // The editor already supplies the optional leading '#'.
+                if ((character >= L'0' && character <= L'9') || (character >= L'A' && character <= L'F'))
+                    g_menuEditValue += character;
+                else return;
             }
             unsigned rgb = 0;
             if (!ParseMainColor(g_menuEditValue, rgb))
@@ -5151,7 +5213,7 @@ namespace
     }
 
     void ApplyMenuKey(int key, bool fpsReady, const MenuInput& input = menupresent::presentedMenu.Read(),
-        bool controlDown = false, bool shiftDown = false)
+        bool controlDown = false, wchar_t character = 0)
     {
         if (g_menuOpen.load() && g_menuEditing)
         {
@@ -5160,7 +5222,7 @@ namespace
                 g_menuEditing = false;
                 g_menuFeedback.clear();
             }
-            else EditMenuValue(g_menuNavigation.Selected(), key, controlDown, shiftDown);
+            else EditMenuValue(g_menuNavigation.Selected(), key, controlDown, character);
             g_menuDirty = true;
             return;
         }
@@ -5258,7 +5320,7 @@ namespace
         {
             const auto event = std::move(g_menuKeysPending.front());
             g_menuKeysPending.pop_front();
-            ApplyMenuKey(event.key, fpsReady, event.input, event.control, event.shift);
+            ApplyMenuKey(event.key, fpsReady, event.input, event.control, event.character);
         }
     }
 
@@ -5867,7 +5929,7 @@ namespace
                 PixelFormat32bppPARGB, notice->bgra);
             if (canvas.GetLastStatus() != Gdiplus::Ok ||
                 !g_menuPainter.DrawNotice(canvas, closing ? Notice::Closing : Notice::Started,
-                    notice->mainColor, &notice->textWidth)) return false;
+                    notice->mainColor, &notice->widths)) return false;
             // Keep the backing store alive until canvas is destroyed even
             // if the renderer has gone stale and the request is discarded.
             if (closing) return QueueClosing(notice, GetTickCount64());

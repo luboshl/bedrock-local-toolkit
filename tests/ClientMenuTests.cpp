@@ -157,7 +157,7 @@ void TestLayout()
         {1080, 1080}, {1280, 720}, {2560, 1080}})
     {
         const float banner = StartupHeight(float(width), float(height));
-        Check(std::abs(banner - (std::min)(height * .135f, width * .92f / 5.12f)) < .001f,
+        Check(std::abs(banner - (std::min)(height * .135f, width * .92f / 3.06f)) < .001f,
             "startup grows by half when space allows and its glow fits narrow clients");
         const Layout home(width, height, Navigation{});
         const auto avatar = home.Find(Avatar)->rect;
@@ -517,7 +517,7 @@ void TestMenuOverlay(const Painter& painter)
     auto startup = std::make_shared<NoticePixels>();
     {
         Gdiplus::Bitmap banner(startup->width, startup->height, startup->width * 4, PixelFormat32bppPARGB, startup->bgra);
-        Check(painter.DrawNotice(banner, Notice::Started), "paint the overlapping startup banner");
+        Check(painter.DrawNotice(banner, Notice::Started, kDefaultMainColor, &startup->widths), "paint the overlapping startup banner");
     }
     startup->animation.kind = Notice::Started;
     const auto notice = NoticeSample{startup, .83f, {640, 360}, true};
@@ -673,18 +673,30 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
         }
     }
     int brandPixels = 0;
+    float widest = 0;
     for (const auto kind : {Notice::Started, Notice::Closing})
     {
         Gdiplus::Bitmap banner(NoticePixels::width, NoticePixels::height, PixelFormat32bppPARGB);
-        float span = 0;
-        Check(painter.DrawNotice(banner, kind, 0xff8800, &span) &&
-            (kind == Notice::Started ? span == 300 : span > 300), "expand the capsule to fit Closing");
+        NoticeWidths widths;
+        Check(painter.DrawNotice(banner, kind, 0xff8800, &widths) &&
+            (kind == Notice::Started ? widths.label == 300 : widths.label > 300), "expand the capsule to fit Closing");
+        Check(!widest || widest == widths.widest, "all states share the same width cap");
+        widest = widths.widest;
+        for (const float client : {480.f, 320.f})
+        {
+            const auto panel = NoticeSample::Panel(D2D1::RectF(0, 0, client, 800), 1, widths);
+            const float height = panel.bottom - panel.top;
+            Check(std::abs(height - (std::min)(108.f, client * .92f * 200 / (312 + widest))) < .001f &&
+                std::abs(panel.left + panel.right - client) < .001f &&
+                panel.right - panel.left + .32f * height <= client * .92f + .001f,
+                "portrait height follows actual content including glow, with a centered capsule");
+        }
         Gdiplus::Color edge;
         banner.GetPixel(53, 132, &edge);
         Check(edge.GetA() == 32, "no black inset under the left avatar edge");
         int orange = 0, white = 0;
         for (int y = 52; y < 212; ++y)
-            for (int x = kNoticeText; x < kNoticeText + span; ++x)
+            for (int x = kNoticeText; x < kNoticeText + widths.label; ++x)
             {
                 Gdiplus::Color pixel;
                 banner.GetPixel(x, y, &pixel);

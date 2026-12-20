@@ -415,6 +415,9 @@ namespace fpscounter
         HWND Window() const { return window_.load(); }
         HWND FovWindow() const { return fovWindow_.load(); }
 
+        // The background reader checks this on its next overlay tick.
+        void RequestSettingsPoll() { pollRequested_.store(true); }
+
         void NoteFrame()
         {
             frames_.fetch_add(1, std::memory_order_relaxed);
@@ -560,7 +563,7 @@ namespace fpscounter
                 const ULONGLONG now = GetTickCount64();
                 const UINT windowDpi = GetDpiForWindow(initialGameWindow);
                 if (!windowDpi) break;
-                if (lastConfigRead == 0 || now - lastConfigRead >= 500 || windowDpi != dpi)
+                if (pollRequested_.exchange(false) || lastConfigRead == 0 || now - lastConfigRead >= 500 || windowDpi != dpi)
                 {
                     if (settingsPoll_) settingsPoll_(configPath_);
                     const auto settings = LoadSettings(configPath_);
@@ -706,6 +709,7 @@ namespace fpscounter
         std::wstring fontPath_;
         StatusLogger logger_ = nullptr;
         SettingsPoll settingsPoll_ = nullptr;
+        std::atomic<bool> pollRequested_{false};
         std::atomic<bool> enabled_{false};
         std::atomic<bool> frameSource_{false};
         std::atomic<BYTE> alpha_{0};

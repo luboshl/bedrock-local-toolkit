@@ -501,7 +501,9 @@ namespace
             {
                 Gdiplus::Bitmap banner(notice->width, notice->height, notice->width * 4,
                     PixelFormat32bppPARGB, notice->bgra);
-#ifdef VISUAL_NOTICE_WIDTH
+#ifdef VISUAL_MEASURED_NOTICES
+                Require(painter.DrawNotice(banner, kind, kDefaultMainColor, &notice->widths), "Cannot paint notification");
+#elif defined(VISUAL_NOTICE_WIDTH)
                 Require(painter.DrawNotice(banner, kind, kDefaultMainColor, &notice->textWidth), "Cannot paint notification");
 #else
                 Require(painter.DrawNotice(banner, kind), "Cannot paint notification");

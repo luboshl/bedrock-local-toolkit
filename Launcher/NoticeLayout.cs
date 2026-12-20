@@ -5,9 +5,6 @@ namespace MinecraftClient.Launcher;
 // window can cut off the previous frame before WPF has drawn its replacement.
 internal readonly record struct NoticeLayout(double Left, double Top, double Width, double Height, double ArtworkTop)
 {
-    // Same fixed viewport as the native atlas, including its glow.
-    internal const double Span = 1024;
-    internal const double Aspect = Span / 200;
     internal bool ShowsLabel { get; private init; }
     internal static double Arrival(double progress) => 1 - Math.Pow(Math.Max(0, 1 - 2 * progress), 3);
     internal static double Expansion(double progress)
@@ -17,14 +14,14 @@ internal readonly record struct NoticeLayout(double Left, double Top, double Wid
     }
 
     internal static NoticeLayout At(double left, double top, double width, double height,
-        double dipPerPixelX, double dipPerPixelY, double progress)
+        double dipPerPixelX, double dipPerPixelY, double progress, double aspect)
     {
-        var h = Math.Min(height * .135, width * .92 / Aspect);
+        var h = Math.Min(height * .135, width * .92 / aspect);
         var y = (-1.32 + 1.4 * Arrival(progress)) * h;
         return new NoticeLayout(
-            (left + width / 2 - Aspect * h / 2) * dipPerPixelX,
+            (left + width / 2 - aspect * h / 2) * dipPerPixelX,
             (top + Math.Max(0, y)) * dipPerPixelY,
-            Aspect * h * dipPerPixelX, 1.32 * h * dipPerPixelY, Math.Min(0, y) * dipPerPixelY)
+            aspect * h * dipPerPixelX, 1.32 * h * dipPerPixelY, Math.Min(0, y) * dipPerPixelY)
             { ShowsLabel = Expansion(progress) >= .99 };
     }
 }

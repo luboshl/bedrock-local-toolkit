@@ -325,7 +325,7 @@ namespace clientmenu
         // Upload the capsule, portrait and lettering once as a single atlas.
         // Animation samples three independent regions without stretching the ink.
         bool DrawNotice(Gdiplus::Bitmap& target, Notice kind, unsigned mainColor = kDefaultMainColor,
-            float* textWidth = nullptr) const
+            NoticeWidths* widths = nullptr) const
         {
             using namespace Gdiplus;
             if (!family_ || !family_->IsAvailable() || !avatar_) return false;
@@ -342,7 +342,7 @@ namespace clientmenu
             graphics.FillPath(&fill, &inner);
             graphics.ResetClip();
             DrawAvatar(graphics, RectF(kNoticeAvatar, 52, 160, 160));
-            if (!DrawBrand(graphics, kind, mainColor, textWidth)) return false;
+            if (!DrawBrand(graphics, kind, mainColor, widths)) return false;
             graphics.Flush(FlushIntentionSync);
             return graphics.GetLastStatus() == Ok;
         }
@@ -389,11 +389,11 @@ namespace clientmenu
             graphics.FillEllipse(&portrait, rect);
         }
 
-        bool DrawBrand(Gdiplus::Graphics& graphics, Notice kind, unsigned mainColor, float* textWidth) const
+        bool DrawBrand(Gdiplus::Graphics& graphics, Notice kind, unsigned mainColor, NoticeWidths* widths) const
         {
             using namespace Gdiplus;
-            GraphicsPath brand, client, closing;
-            RectF a, b, c;
+            GraphicsPath brand, client, closing, error, oldVersion;
+            RectF a, b, c, d, e;
             auto shape = [&](GraphicsPath& path, const wchar_t* text, RectF& bounds)
             {
                 return path.AddString(text, -1, family_.get(), FontStyleRegular, 120, PointF(0,0), nullptr) == Ok &&
@@ -401,13 +401,16 @@ namespace clientmenu
             };
             const bool status = kind == Notice::Closing;
             if (!shape(brand, L"SkyDon", a) || !shape(client, L"Client", b) ||
-                (status && !shape(closing, L"Closing...", c))) return false;
+                !shape(closing, L"Closing...", c) || !shape(error, L"ERROR", d) ||
+                !shape(oldVersion, L"OLD Version", e)) return false;
             const float gap = 42;
             const float width = status ? (std::max)(a.Width + gap + b.Width, c.Width) : (std::max)(a.Width, b.Width);
             const float scale = 56.f / (std::max)(a.Height, b.Height);
             const float span = (std::max)(300.f, std::ceil(width * scale));
-            if (span > kNoticeTextLimit) return false;
-            if (textWidth) *textWidth = span;
+            const float widest = (std::max)(span, std::ceil(scale *
+                (std::max)({a.Width + gap + b.Width, c.Width, d.Width, e.Width})));
+            if (widest > kNoticeTextLimit) return false;
+            if (widths) *widths = {span, widest};
             const auto ink = [&](GraphicsPath& label, RectF bounds, float left, float center, Color color)
             {
                 Matrix position(scale, 0, 0, scale, left - bounds.X * scale,

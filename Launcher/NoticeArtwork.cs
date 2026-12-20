@@ -26,6 +26,7 @@ internal sealed class NoticeArtwork : Canvas
     private readonly Ellipse avatar = new() { Height = 160, Width = 160 };
     private readonly Canvas text = new() { Height = 160, CacheMode = new BitmapCache() };
     private readonly RectangleGeometry reveal = new();
+    internal double Aspect { get; }
 
     internal static Typeface TitleFont(Typeface preferred, IEnumerable<string> registeredFiles)
     {
@@ -57,7 +58,7 @@ internal sealed class NoticeArtwork : Canvas
         ClipToBounds = true;
         artwork.RenderTransform = slide;
         Children.Add(artwork);
-        var canvas = new Canvas { Width = NoticeLayout.Span, Height = 264 };
+        var canvas = new Canvas { Height = 264 };
         artwork.Child = canvas;
         foreach (var element in new FrameworkElement[] { panel, inset, avatar, text })
         {
@@ -74,10 +75,17 @@ internal sealed class NoticeArtwork : Canvas
             FlowDirection.LeftToRight, font, 120, Brushes.White, pixelsPerDip).BuildGeometry(new Point());
         var brand = Shape("SkyDon");
         var client = Shape("Client");
-        var status = Shape(oldVersion ? "OLD Version" : "ERROR");
+        var old = Shape("OLD Version");
+        var error = Shape("ERROR");
+        var status = oldVersion ? old : error;
         var scale = 56 / Math.Max(brand.Bounds.Height, client.Bounds.Height);
-        text.Width = Math.Ceiling(scale * Math.Max(brand.Bounds.Width + 42 + client.Bounds.Width, status.Bounds.Width));
-        inset.Clip = new RectangleGeometry(new Rect(80, 0, NoticeLayout.Span, 160));
+        var brandWidth = brand.Bounds.Width + 42 + client.Bounds.Width;
+        var widest = Math.Max(Math.Max(brandWidth, Shape("Closing...").Bounds.Width),
+            Math.Max(old.Bounds.Width, error.Bounds.Width));
+        text.Width = Math.Max(300, Math.Ceiling(scale * Math.Max(brandWidth, status.Bounds.Width)));
+        canvas.Width = 312 + Math.Max(300, Math.Ceiling(scale * widest));
+        Aspect = canvas.Width / 200;
+        inset.Clip = new RectangleGeometry(new Rect(80, 0, canvas.Width, 160));
         void Add(Geometry glyph, Brush fill, double left, double center)
         {
             var bounds = glyph.Bounds;
@@ -101,7 +109,7 @@ internal sealed class NoticeArtwork : Canvas
         var extra = (text.Width + 48) * expansion;
         panel.Width = 200 + extra;
         inset.Width = 160 + extra;
-        var left = (NoticeLayout.Span - panel.Width) / 2;
+        var left = (200 * Aspect - panel.Width) / 2;
         SetLeft(panel, left);
         SetLeft(inset, left + 20);
         SetLeft(avatar, left + 20);

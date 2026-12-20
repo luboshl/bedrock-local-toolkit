@@ -40,7 +40,7 @@ internal static class NoticeArtworkTests
             NoticeArtwork.Accent("#00k000") != Color.FromRgb(0,186,255))
             throw new InvalidOperationException("HEX validation failed");
         foreach (var oldVersion in new[] { false, true })
-        foreach (var (width, height) in new[] { (960,540), (640,360), (320,720), (1920,1080) })
+        foreach (var (width, height) in new[] { (960,540), (640,360), (480,800), (320,720), (1920,1080) })
         foreach (var dpi in new[] { 1.0, 1.5, 2.0 })
         {
             var canvas = new NoticeArtwork(font, dpi,
@@ -49,7 +49,7 @@ internal static class NoticeArtworkTests
             var priorWidth = 0;
             foreach (var progress in new[] { 0, .25, .5, .75, 1 })
             {
-                var layout = NoticeLayout.At(0, 0, width, height, 1/dpi, 1/dpi, progress);
+                var layout = NoticeLayout.At(0, 0, width, height, 1/dpi, 1/dpi, progress, canvas.Aspect);
                 canvas.Position(layout, progress);
                 var size = new Size(layout.Width, layout.Height);
                 canvas.Measure(size);
@@ -78,7 +78,7 @@ internal static class NoticeArtworkTests
                 }
                 if (progress == 0 && right >= 0 || progress > 0 &&
                     (right - left < priorWidth - 2 || Math.Abs(left + right - w) > 4) ||
-                    progress == 1 && (red == 0 || white == 0 || orange == 0 || right - left < .55 * w))
+                    progress == 1 && (red == 0 || white == 0 || orange == 0 || right - left < .77 * w))
                     throw new InvalidOperationException($"Banner {width}x{height} {dpi} {progress} {oldVersion} bounds {left}..{right} ink {red}/{white}/{orange}");
                 priorWidth = right - left;
             }

@@ -42,7 +42,7 @@ namespace clientmenu
     struct NoticePixels
     {
         static constexpr UINT width = kNoticeText + kNoticeTextLimit + 12, height = 264;
-        float textWidth = 300;
+        NoticeWidths widths;
         unsigned mainColor = kDefaultMainColor;
         BYTE bgra[width * height * 4];
         Notification animation;
@@ -140,19 +140,19 @@ namespace clientmenu
         }
         bool operator!=(const NoticeSample& other) const { return !(*this == other); }
 
-        static D2D1_RECT_F Panel(D2D1_RECT_F screen, float progress, float textWidth = 300)
+        static D2D1_RECT_F Panel(D2D1_RECT_F screen, float progress, NoticeWidths widths = {})
         {
-            const float h = StartupHeight(screen.right, screen.bottom);
-            const float w = h * (1 + (textWidth + 48) / 200 * Notification::Expansion(progress));
+            const float h = StartupHeight(screen.right, screen.bottom, widths.widest);
+            const float w = h * (1 + (widths.label + 48) / 200 * Notification::Expansion(progress));
             const float x = (screen.right - w) / 2;
             const float y = h * (-1.16f + 1.40f * Notification::Arrival(progress));
             return D2D1::RectF(x, y, x + w, y + h);
         }
 
         static void Draw(ID2D1DeviceContext* canvas, ID2D1Bitmap1* bitmap, D2D1_RECT_F screen,
-            float progress, float textWidth)
+            float progress, NoticeWidths widths)
         {
-            const auto panel = Panel(screen, progress, textWidth);
+            const auto panel = Panel(screen, progress, widths);
             const float unit = (panel.bottom - panel.top) / 200;
             const float top = panel.top - 32 * unit;
             const float left = panel.left - 32 * unit;
@@ -169,7 +169,7 @@ namespace clientmenu
             part(left, center, 0, arrival);
             part(center, right, kNoticeSpan - (right - center) / unit, arrival);
             part(left + 48 * unit, left + 216 * unit, kNoticeAvatar - 4, arrival);
-            const float width = (std::min)(textWidth + 4, expansion * (textWidth + 48) - 40);
+            const float width = (std::min)(widths.label + 4, expansion * (widths.label + 48) - 40);
             // Only clip the reveal at a whole pixel. Fractional source edges
             // can otherwise sample a neighbor outside a partially shown glyph.
             if (width > 0) part(left + 216 * unit, std::round(left + (220 + width) * unit), kNoticeText - 4, expansion);
@@ -295,7 +295,7 @@ namespace clientmenu
                 // Keep the verified pose, but lay out the capsule in current
                 // client pixels. Scaling the old viewport distorts the avatar.
                 NoticeSample::Draw(canvas, banner_.Get(), D2D1::RectF(0, 0,
-                    float(size.width), float(size.height)), recorded_.progress, recorded_.pixels->textWidth);
+                    float(size.width), float(size.height)), recorded_.progress, recorded_.pixels->widths);
             }
         }
     };
@@ -357,14 +357,14 @@ namespace clientmenu
                 if (drawnProgress) *drawnProgress = progress;
                 // Sample the original scene through the rounded mask before
                 // compositing either sharp foreground, even at zero menu blur.
-                if (progress > 0) BlurNotice(destination, progress, bitmap->textWidth);
+                if (progress > 0) BlurNotice(destination, progress, bitmap->widths);
                 canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 if (menu && includeArtwork)
                     artwork_.Draw(canvas_.Get(), size, menu.get(), opacity, offset);
                 if (progress > 0)
                 {
                     if (!retainNotice)
-                        NoticeSample::Draw(canvas_.Get(), noticeBitmap_.Get(), destination, progress, bitmap->textWidth);
+                        NoticeSample::Draw(canvas_.Get(), noticeBitmap_.Get(), destination, progress, bitmap->widths);
                     if (sampledNotice) *sampledNotice = {bitmap, progress, size, retainNotice};
                 }
                 result = canvas_->EndDraw();
@@ -397,9 +397,9 @@ namespace clientmenu
         }
 
     private:
-        void BlurNotice(D2D1_RECT_F screen, float progress, float textWidth)
+        void BlurNotice(D2D1_RECT_F screen, float progress, NoticeWidths widths)
         {
-            const auto panel = NoticeSample::Panel(screen, progress, textWidth);
+            const auto panel = NoticeSample::Panel(screen, progress, widths);
             const float unit = (panel.bottom - panel.top) / 200;
             const float pad = 32 * unit;
             const auto bounds = D2D1::RectF(panel.left - pad, panel.top - pad, panel.right + pad, panel.bottom + pad);

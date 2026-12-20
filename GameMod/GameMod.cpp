@@ -3415,6 +3415,13 @@ namespace
                 message.wParam == VK_F10 && !(message.lParam & (1u << 29)));
         }
 
+        static bool Consume(MSG& message)
+        {
+            message.message = WM_NULL;
+            message.wParam = message.lParam = 0;
+            return true;
+        }
+
         bool Filter(MSG& message, WPARAM trigger, bool physicalDown)
         {
             const bool down = IsDown(message);
@@ -3453,9 +3460,7 @@ namespace
 
             // Repeats, matching releases and physical key edges during a
             // Custom latch must not end the hold or start a second one.
-            message.message = WM_NULL;
-            message.wParam = message.lParam = 0;
-            return true;
+            return Consume(message);
         }
     };
 
@@ -3509,7 +3514,14 @@ namespace
 
         bool Filter(MSG& message, bool physicalDown)
         {
-            if (SneakInput::IsDown(message) && released.Matches(game, thread, message.wParam)) released = {};
+            if (message.wParam == input.native && SneakInput::IsDown(message) &&
+                released.Matches(game, thread, message.wParam))
+            {
+                // Autorepeat still belongs to the hold we released, even if a
+                // rebind has since changed the trigger or reset its held bit.
+                if (message.lParam & (1u << 30)) return SneakInput::Consume(message);
+                released = {};
+            }
             // Changing the binding retires queued presses. An older physical
             // release can still finish the hold transferred by Rebind.
             if (static_cast<LONG>(message.time - began) < 0 &&

@@ -425,18 +425,18 @@ namespace
         Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_CONTROL,
             "suspension releases the freshly selected binding");
         g_zoomConfig.customSneak = true;
-        const auto rearm = [&]
+        const auto rearm = [&](int native = VK_CONTROL)
         {
             UpdateSneak(game);
-            PollSneakBinding([] { return VK_CONTROL; });
+            PollSneakBinding([=] { return native; });
             UpdateSneak(game);
-            Check(g_sneakArmed && g_sneak.input.native == VK_CONTROL, "rearm the verified Ctrl binding");
+            Check(g_sneakArmed && g_sneak.input.native == WPARAM(native), "rearm the verified native binding");
         };
-        const auto deliver = [&](UINT kind, WPARAM vk, bool ctrl)
+        const auto deliver = [&](UINT kind, WPARAM vk, bool physicalDown, LPARAM bits = 0)
         {
-            message = {game, kind, vk, 0, g_sneak.began};
-            g_sneak.Filter(message, ctrl);
-            if (message.message != WM_NULL) Check(message.wParam == VK_CONTROL, "deliver only the native binding");
+            message = {game, kind, vk, bits, g_sneak.began};
+            g_sneak.Filter(message, physicalDown);
+            if (message.message != WM_NULL) Check(message.wParam == g_sneak.input.native, "deliver only the native binding");
             return message.message;
         };
         constexpr WPARAM custom = VK_NEXT;
@@ -462,18 +462,33 @@ namespace
             deliver(WM_KEYUP, VK_CONTROL, false) == WM_KEYUP,
             "an ordinary physical hold already delivered during refresh remains independent");
         UpdateSneak(nullptr);
-        g_zoomConfig.customSneak = false;
-        rearm();
-        Check(deliver(WM_KEYDOWN, VK_CONTROL, true) == WM_KEYDOWN && deliver(WM_KEYUP, VK_CONTROL, false) == WM_NULL &&
-            deliver(WM_KEYDOWN, VK_CONTROL, true) == WM_KEYUP, "hold the second OFF press after it releases sneak");
-        auto nextConfig = g_zoomConfig;
-        nextConfig.customSneak = true;
-        ApplyLiveZoomConfig(nextConfig);
-        UpdateSneak(game);
-        Check(deliver(WM_KEYDOWN, custom, true) == WM_KEYDOWN && deliver(WM_KEYUP, custom, true) == WM_NULL &&
-            deliver(WM_KEYUP, VK_CONTROL, false) == WM_NULL && deliver(WM_KEYDOWN, custom, false) == WM_KEYUP,
-            "a live switch to Custom cannot mistake the held OFF press for a game hold");
-        UpdateSneak(nullptr);
+        for (const int native : {VK_CONTROL, int('H')})
+        {
+            g_zoomConfig.customSneak = false;
+            rearm(native);
+            Check(deliver(WM_KEYDOWN, native, true) == WM_KEYDOWN && deliver(WM_KEYUP, native, false) == WM_NULL &&
+                deliver(WM_KEYDOWN, native, true) == WM_KEYUP, "hold the second OFF press after it releases sneak");
+            if (native == 'H')
+                Check(deliver(WM_KEYDOWN, native, true, repeat) == WM_NULL, "consume the held OFF repeat");
+            auto nextConfig = g_zoomConfig;
+            nextConfig.customSneak = true;
+            ApplyLiveZoomConfig(nextConfig);
+            UpdateSneak(game);
+            Check(deliver(WM_KEYDOWN, custom, true) == WM_KEYDOWN && deliver(WM_KEYUP, custom, true) == WM_NULL,
+                "a live switch to Custom cannot mistake the held OFF press for a game hold");
+            if (native == 'H')
+                Check(deliver(WM_KEYDOWN, native, true, repeat) == WM_NULL && !g_sneak.input.physicalHold,
+                    "later repeats cannot take ownership of the new Custom hold");
+            Check(deliver(WM_KEYUP, native, false) == WM_NULL && g_sneak.input.latched &&
+                deliver(WM_KEYDOWN, custom, false) == WM_KEYUP && deliver(WM_KEYUP, custom, false) == WM_NULL,
+                "releasing the old key leaves Custom active until the next toggle");
+            Check(deliver(WM_KEYDOWN, native, true) == WM_KEYDOWN &&
+                deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+                deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+                deliver(WM_KEYUP, native, false) == WM_KEYUP,
+                "a fresh native down reaches the game and survives independent Custom toggles");
+            UpdateSneak(nullptr);
+        }
         g_gameInputHooks = hooks;
         InterlockedExchange(&g_workerState, worker);
         config.Set(L"Shortcuts", L"SafeDetach", L"F9");

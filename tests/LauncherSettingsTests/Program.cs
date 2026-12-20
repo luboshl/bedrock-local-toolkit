@@ -6,6 +6,7 @@ var directory = Directory.CreateTempSubdirectory();
 try
 {
     TestFreshStartup();
+    await TestGameWindowWait();
 #if WINDOWS
     NoticeArtworkTests.Run();
 #endif
@@ -277,6 +278,83 @@ finally
 }
 
 static SettingField Find(IEnumerable<SettingField> fields, string key) => fields.Single(field => field.Key == key);
+
+static async Task TestGameWindowWait()
+{
+    GameProcess closing = new(1, 0), starting = new(2, 0), replacement = new(3, 300);
+    var activations = new List<int>();
+    var elapsed = TimeSpan.Zero;
+    Task<GameProcess> Wait(Func<int, GameProcess[]> snapshot, CancellationToken token = default)
+    {
+        var poll = 0;
+        elapsed = TimeSpan.Zero;
+        activations.Clear();
+        return GameWindowWait.WaitAsync(() => snapshot(++poll), () =>
+        {
+            activations.Add(poll);
+            return starting.Id;
+        }, _ => { }, token, () => elapsed, (interval, cancellation) =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            elapsed += interval;
+            return Task.CompletedTask;
+        });
+    }
+
+    var game = await Wait(poll => poll switch
+    {
+        1 or 2 => [closing],
+        3 or 4 => [],
+        5 => [starting],
+        6 => [],
+        _ => [replacement]
+    });
+    Check(game == replacement && activations.SequenceEqual([3]),
+        "overlapping restart activates once after the closing process exits and accepts its replacement");
+    game = await Wait(poll => poll switch { 1 or 3 or 4 => [], 2 => [starting], _ => [replacement] });
+    Check(game == replacement && activations.SequenceEqual([1]),
+        "cold start never reactivates during a gap between the initial process and the game window");
+    game = await Wait(poll => poll == 1 ? [starting] : [starting, replacement]);
+    Check(game == replacement && activations.Count == 0,
+        "a running session can open a single window without another activation");
+    game = await Wait(_ => [replacement]);
+    Check(game == replacement && activations.Count == 0, "reuse an existing window immediately");
+    try
+    {
+        await Wait(_ => [replacement, new GameProcess(4, 400)]);
+        throw new Exception("multiple Minecraft windows accepted");
+    }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("More than one"))
+    {
+        Check(activations.Count == 0, "ambiguous windows never activate another instance");
+    }
+
+    using var cancel = new CancellationTokenSource();
+    try
+    {
+        await Wait(poll =>
+        {
+            if (poll == 1) return [closing];
+            cancel.Cancel();
+            return [];
+        }, cancel.Token);
+        throw new Exception("cancelled restart continued");
+    }
+    catch (OperationCanceledException ex) when (ex.CancellationToken == cancel.Token)
+    {
+        Check(activations.Count == 0, "cancellation during the final process check prevents activation");
+    }
+    try
+    {
+        await Wait(poll => poll < 359 ? [closing] : []);
+        throw new Exception("missing game window did not time out");
+    }
+    catch (TimeoutException)
+    {
+        Check(elapsed == TimeSpan.FromSeconds(90) && activations.SequenceEqual([359]),
+            "late activation and process replacement share the original 90-second deadline");
+    }
+}
 
 static async Task TestNoticePresentation()
 {

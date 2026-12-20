@@ -2771,16 +2771,20 @@ namespace
             press.vkCode = DWORD(vk);
             press.scanCode = 4;
             const auto layout = reinterpret_cast<HKL>(1);
-            const auto actual = ColorCharacter(press, layout, shift,
-                [&](UINT key, UINT scan, const BYTE* state, wchar_t* buffer, int, UINT flags, HKL inputLayout)
-                {
-                    Check(key == press.vkCode && scan == press.scanCode && inputLayout == layout &&
-                        bool(state[VK_SHIFT] & 0x80) == shift && flags == 4,
-                        "translate with the captured layout and modifier without changing keyboard state");
-                    buffer[0] = symbol;
-                    return 1;
-                });
-            ApplyMenuKey(vk, true, {}, false, actual);
+            const bool previousShift = std::exchange(g_menuKeysDown[VK_LSHIFT], shift);
+            QueueMenuPress(press, layout);
+            g_menuKeysDown[VK_LSHIFT] = previousShift;
+            bool translated = false;
+            DrainMenuKeys(true, [&](UINT key, UINT scan, const BYTE* state, wchar_t* buffer, int, UINT flags, HKL inputLayout)
+            {
+                Check(key == press.vkCode && scan == press.scanCode && inputLayout == layout &&
+                    bool(state[VK_SHIFT] & 0x80) == shift && flags == 4,
+                    "translate with the captured layout and modifier without changing keyboard state");
+                translated = true;
+                buffer[0] = symbol;
+                return 1;
+            });
+            return translated;
         };
         typed('3', true, L'#');
         typed('4', true, L'$');
@@ -2806,6 +2810,16 @@ namespace
         ApplyMenuKey(VK_RETURN, true);
         Check(!g_menuEditing && MenuView().mainColor == 0xff8800 && LoadMainColor(config.Path()) == 0xff8800,
             "confirmation changes the live accent and saves the HEX value");
+        g_menuHasSelection = true;
+        g_menuKeysPending.emplace_back(VK_RETURN);
+        Check(typed('3', true, L'3') && g_menuEditing && g_menuEditValue == L"#3",
+            "Enter and a shifted digit queued before the same drain start the edit with the captured digit");
+        for (const wchar_t c : std::wstring(L"ABC12")) typed(c, false, c);
+        Check(g_mainColor == 0x3abc12 && LoadMainColor(config.Path()) == 0x3abc12,
+            "all six digits including the queued first digit update and save the accent");
+        g_menuKeysPending.emplace_back(VK_ESCAPE);
+        Check(!typed('4', false, L'4') && !g_menuEditing && g_mainColor == 0x3abc12,
+            "a digit queued after Escape is not translated outside the color editor");
         g_mainColor = savedColor;
         g_menuOpen.store(savedOpen);
         const RowParts blur(general.Find(BlurStrength)->rect, BlurStrength);

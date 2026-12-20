@@ -556,8 +556,9 @@ namespace
     struct QueuedMenuKey
     {
         int key;
-        bool control = false;
-        wchar_t character = 0;
+        bool control = false, shift = false;
+        DWORD scanCode = 0;
+        HKL layout = nullptr;
         MenuInput input;
 
         QueuedMenuKey(int value) : key(value)
@@ -3811,18 +3812,29 @@ namespace
         return consume ? MenuKeyEvent::Consume : MenuKeyEvent::Pass;
     }
 
-    template<typename Translate>
-    wchar_t ColorCharacter(const KBDLLHOOKSTRUCT& key, HKL layout, bool shift, Translate translate)
+    void QueueMenuPress(const KBDLLHOOKSTRUCT& key, HKL layout)
     {
-        if (!layout) return 0;
+        // The hook can consume and release modifiers before the worker drains
+        // this press. Snapshot the keyboard state, but defer the editor choice.
+        auto& pending = g_menuKeysPending.emplace_back(static_cast<int>(key.vkCode));
+        pending.control = g_menuKeysDown[VK_LCONTROL] || g_menuKeysDown[VK_RCONTROL] || g_menuKeysDown[VK_CONTROL];
+        pending.shift = g_menuKeysDown[VK_LSHIFT] || g_menuKeysDown[VK_RSHIFT] || g_menuKeysDown[VK_SHIFT];
+        pending.scanCode = key.scanCode;
+        pending.layout = layout;
+    }
+
+    template<typename Translate>
+    wchar_t ColorCharacter(const QueuedMenuKey& press, Translate translate)
+    {
+        if (!press.layout) return 0;
         BYTE state[256]{};
-        state[VK_SHIFT] = shift ? 0x80 : 0;
+        state[VK_SHIFT] = press.shift ? 0x80 : 0;
         // A numeric keypad digit has already been distinguished from a
         // navigation key by Windows. Preserve that choice during translation.
-        if (key.vkCode >= VK_NUMPAD0 && key.vkCode <= VK_NUMPAD9) state[VK_NUMLOCK] = 1;
+        if (press.key >= VK_NUMPAD0 && press.key <= VK_NUMPAD9) state[VK_NUMLOCK] = 1;
         wchar_t chars[4]{};
         // Flag 4 prevents ToUnicodeEx from altering the OS dead-key buffer.
-        if (translate(key.vkCode, key.scanCode, state, chars, int(std::size(chars)), 4, layout) != 1) return 0;
+        if (translate(press.key, press.scanCode, state, chars, int(std::size(chars)), 4, press.layout) != 1) return 0;
         return chars[0];
     }
 
@@ -3850,16 +3862,8 @@ namespace
         if (!open && (!IsMenuShortcut(vk) || !MenuHostReady())) return false;
         if (!focused || !screens::AllowsShortcuts()) return false;
         if (g_menuKeysPending.size() >= 64) return false;
-        // The low-level hook consumes these modifiers before Windows updates
-        // asynchronous state. Keep them with the press through a queued release.
-        auto& pending = g_menuKeysPending.emplace_back(static_cast<int>(vk));
-        pending.control = g_menuKeysDown[VK_LCONTROL] || g_menuKeysDown[VK_RCONTROL] || g_menuKeysDown[VK_CONTROL];
-        if (open && g_menuEditing && g_menuNavigation.Selected() == MainColor && !pending.control)
-        {
-            const DWORD thread = GetWindowThreadProcessId(g_trackedGameWindow.load(), nullptr);
-            const bool shift = g_menuKeysDown[VK_LSHIFT] || g_menuKeysDown[VK_RSHIFT] || g_menuKeysDown[VK_SHIFT];
-            if (thread) pending.character = ColorCharacter(key, GetKeyboardLayout(thread), shift, ToUnicodeEx);
-        }
+        const DWORD thread = open ? GetWindowThreadProcessId(g_trackedGameWindow.load(), nullptr) : 0;
+        QueueMenuPress(key, thread ? GetKeyboardLayout(thread) : nullptr);
         WakeZoomWorker();
         g_menuKeysCaptured[vk] = true;
         return true;
@@ -5314,13 +5318,17 @@ namespace
         g_menuDirty = true;
     }
 
-    void DrainMenuKeys(bool fpsReady)
+    template<typename Translate = decltype(&ToUnicodeEx)>
+    void DrainMenuKeys(bool fpsReady, Translate translate = ToUnicodeEx)
     {
         while (!g_menuKeysPending.empty())
         {
             const auto event = std::move(g_menuKeysPending.front());
             g_menuKeysPending.pop_front();
-            ApplyMenuKey(event.key, fpsReady, event.input, event.control, event.character);
+            // An earlier queued Enter or Escape can start or end the edit.
+            const bool color = g_menuOpen.load() && g_menuEditing && g_menuNavigation.Selected() == MainColor;
+            const wchar_t character = color && !event.control ? ColorCharacter(event, translate) : 0;
+            ApplyMenuKey(event.key, fpsReady, event.input, event.control, character);
         }
     }
 

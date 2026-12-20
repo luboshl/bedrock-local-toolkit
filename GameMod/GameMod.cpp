@@ -161,6 +161,8 @@ namespace
         Failed
     };
 
+    enum class ZoomTransition { Preset, Wheel, Restore, ForcedRestore, LivePreset };
+
     struct FovZoomState
     {
         fov::Target target;
@@ -179,13 +181,11 @@ namespace
         double transitionStartedAt = 0;
         double transitionDurationMs = 0;
         double initialSlope = 0;
-        bool wheelTransition = false;
+        ZoomTransition transition = ZoomTransition::Preset;
         bool firstWritePending = false;
         bool transitionActive = false;
         bool restoring = false;
     };
-
-    enum class ZoomTransition { Preset, Wheel, Restore, ForcedRestore, LivePreset };
 
     bool ZoomBoundsActive(const float* values)
     {
@@ -212,7 +212,8 @@ namespace
     zoom::motion::Sample SampleZoomCurve(const FovZoomState& zoom, double t)
     {
         if (!zoom.easeOut) return {t, 1};
-        return zoom.wheelTransition ?
+        if (zoom.transition == ZoomTransition::LivePreset) return zoom::motion::LivePresetCurve(t);
+        return zoom.transition == ZoomTransition::Wheel ?
             zoom::motion::WheelCurve(t, zoom.initialSlope) :
             zoom::motion::KeyCurve(t, zoom.easeOutStrength);
     }
@@ -222,7 +223,7 @@ namespace
     {
         const bool wheel = transition == ZoomTransition::Wheel;
         double velocity = 0;
-        if (wheel && zoom.wheelTransition && zoom.transitionActive && zoom.transitionDurationMs > 0)
+        if (wheel && zoom.transition == ZoomTransition::Wheel && zoom.transitionActive && zoom.transitionDurationMs > 0)
         {
             const double t = std::clamp((startedAt - zoom.transitionStartedAt) / zoom.transitionDurationMs, 0., 1.);
             velocity = (zoom.transitionTargetProjection - zoom.transitionStartProjection) *
@@ -250,7 +251,7 @@ namespace
         const double range = zoom.transitionTargetProjection - zoom.transitionStartProjection;
         zoom.initialSlope = !wheel || range == 0 ? 0 :
             std::clamp(velocity * zoom.transitionDurationMs / range, 0., 4.);
-        zoom.wheelTransition = wheel;
+        zoom.transition = transition;
         zoom.firstWritePending = true;
         zoom.transitionStartedAt = startedAt;
         zoom.transitionActive = true;
@@ -277,7 +278,7 @@ namespace
         // live wheel input in the same direction survives a new notch. Never
         // inherit a preset, a completed step or motion in the other direction.
         float nextValue = zoom.displayedValue;
-        if (zoom.transitionActive && zoom.wheelTransition &&
+        if (zoom.transitionActive && zoom.transition == ZoomTransition::Wheel &&
             (zoom.transitionTargetValue - zoom.displayedValue) * direction > 0)
             nextValue = zoom.transitionTargetValue;
         const double projectionStep = LogFovProjection(25.f) - LogFovProjection(25.f - kZoomWheelStep);
@@ -290,7 +291,7 @@ namespace
                 : (std::max)({limit, projected, angular});
         }
         if (nextValue == zoom.displayedValue) return false;
-        if (zoom.transitionActive && zoom.wheelTransition && nextValue == zoom.transitionTargetValue)
+        if (zoom.transitionActive && zoom.transition == ZoomTransition::Wheel && nextValue == zoom.transitionTargetValue)
             return false; // Repeated input near a limit must not restart its ease-out.
         StartZoomTransition(zoom, nextValue, startedAt, ZoomTransition::Wheel);
         return true;
@@ -634,7 +635,7 @@ namespace
         // A scheduled departure still displays the old stop until its first
         // successful write. Only wheel travel can saturate an unfinished target.
         const LONG reached = WheelLimitDirection(zoom.displayedValue);
-        const LONG approaching = zoom.transitionActive && zoom.wheelTransition
+        const LONG approaching = zoom.transitionActive && zoom.transition == ZoomTransition::Wheel
             ? WheelLimitDirection(zoom.transitionTargetValue) : 0;
         const LONG blocked = reached ? reached : approaching;
         g_approachingWheelLimit = !reached && blocked;

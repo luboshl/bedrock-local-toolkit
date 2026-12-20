@@ -20,36 +20,6 @@ internal static class StartupErrorNotice
     [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern nint GetWindowLongPtrW(nint window, int index);
     [DllImport("user32.dll")] private static extern nint SetWindowLongPtrW(nint window, int index, nint value);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern int GetPackagePathByFullName(string package, ref uint length, StringBuilder path);
-
-    private static Typeface TitleFont()
-    {
-        var installed = new Typeface("Minecraftia");
-        if (installed.TryGetGlyphTypeface(out _)) return installed;
-        // Never resolve a font relative to a process that failed verification.
-        // The supported package may still be installed if module loading failed.
-        var path = new StringBuilder(32768);
-        var length = (uint)path.Capacity;
-        if (GetPackagePathByFullName(GameModuleLauncher.ExpectedPackageFullName, ref length, path) == 0)
-        {
-            var file = Path.Combine(path.ToString(), @"data\fonts\Mojangles.ttf");
-            try
-            {
-                if (File.Exists(file))
-                {
-                    var family = new FontFamily(new Uri(file).AbsoluteUri + "#Mojangles");
-                    var font = new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-                    if (font.TryGetGlyphTypeface(out _)) return font;
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Incomplete installations may be the reason we are showing ERROR.
-            }
-        }
-        return new Typeface("Minecraftia, Segoe UI Bold");
-    }
 
     private static NoticeLayout Layout(nint game, Matrix toDip, double progress)
     {
@@ -104,7 +74,9 @@ internal static class StartupErrorNotice
             {
                 // A missing or unreadable configuration still gets the default banner.
             }
-            var viewport = new NoticeArtwork(TitleFont(), VisualTreeHelper.GetDpi(window).PixelsPerDip,
+            var font = NoticeArtwork.TitleFont(new Typeface("Minecraftia"),
+                GamePackages.MojanglesFiles(GameModuleLauncher.PackageFamily));
+            var viewport = new NoticeArtwork(font, VisualTreeHelper.GetDpi(window).PixelsPerDip,
                 NoticeArtwork.Accent(color), oldVersion);
             window.Content = viewport;
             var presentation = new NoticePresentation();

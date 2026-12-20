@@ -4462,7 +4462,7 @@ namespace
             Check(ScheduleZoomWheelTransition(burst, -direction, 160) && burst.initialSlope == 0 &&
                 (burst.transitionTargetValue - last) * direction > 0, "the first reverse notch discards the burst");
             StartZoomTransition(burst, 70, 161, ZoomTransition::Restore);
-            Check(burst.restoring && !burst.wheelTransition && burst.transitionStartValue == last &&
+            Check(burst.restoring && burst.transition != ZoomTransition::Wheel && burst.transitionStartValue == last &&
                 InterpolateZoomFov(burst, burst.transitionDurationMs) == 70, "release cancels the burst at the visible FOV");
         }
         ClearZoomWheelInput();
@@ -4742,6 +4742,29 @@ namespace
         Check(g_zoom.transitionTargetValue == 50 && g_zoom.transitionDurationMs == 125,
             "a narrower live preset uses In independently of Out");
         next.zoomOutEnabled = true;
+        for (const bool ease : {false, true})
+        for (const float strength : {1.f, 5.f, 10.f})
+        for (const float target : {100.f, 50.f})
+        {
+            next.firstPersonFov = target;
+            next.easeOut = ease;
+            next.easeOutStrength = strength;
+            const auto start = fixture.Value();
+            ApplyLiveZoomConfig(next);
+            const double duration = target > start ? 400 : 125;
+            const auto time = g_zoom.transitionStartedAt;
+            Check(g_zoom.transitionDurationMs == duration && g_zoom.transitionStartValue == start &&
+                g_zoom.transitionTargetValue == target, "live retargeting retains its direction, endpoints and duration");
+            for (const double t : {.25, .5, .75})
+            {
+                const double progress = 1 - std::pow(1 - t, 5) * (1 + 5 * t);
+                AdvanceZoomTransition(time + t * duration);
+                Check(fixture.Value() == zoom::motion::ProjectedFov(LogFovProjection(start),
+                    LogFovProjection(target), progress), "held preset edits retain the original default motion");
+            }
+            AdvanceZoomTransition(time + duration);
+            Check(!g_zoom.transitionActive && fixture.Value() == target, "live retargeting finishes on time");
+        }
         for (const SHORT direction : {SHORT{-1}, SHORT{1}})
         {
             const auto stop = direction > 0 ? kZoomMinimumFov : kZoomMaximumFov;

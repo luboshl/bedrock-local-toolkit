@@ -81,7 +81,7 @@ internal static class GameStartup
         const int errorInsufficientBuffer = 122;
         uint packages = 0;
         uint length = 0;
-        var result = GetPackagesByPackageFamily(GameModuleLauncher.PackageFamily, ref packages, IntPtr.Zero,
+        var result = GamePackages.GetPackagesByPackageFamily(GameModuleLauncher.PackageFamily, ref packages, null,
             ref length, IntPtr.Zero);
         if (result == 0 && packages == 0)
             throw new InvalidOperationException("Minecraft for Windows is missing. Install or re-register it from Microsoft Store or the Xbox app, then open the toolkit again.");
@@ -123,10 +123,6 @@ internal static class GameStartup
 
         throw new TimeoutException("Minecraft for Windows did not open a window within 90 seconds. Check for a game or sign-in prompt, then open the toolkit again.");
     }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetPackagesByPackageFamily(string packageFamilyName, ref uint count,
-        IntPtr packageFullNames, ref uint bufferLength, IntPtr buffer);
 
     [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
     private class ApplicationActivationManager;

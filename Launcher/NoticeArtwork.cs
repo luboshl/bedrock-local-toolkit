@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -25,6 +26,27 @@ internal sealed class NoticeArtwork : Canvas
     private readonly Ellipse avatar = new() { Height = 160, Width = 160 };
     private readonly Canvas text = new() { Width = 300, Height = 160, CacheMode = new BitmapCache() };
     private readonly RectangleGeometry reveal = new();
+
+    internal static Typeface TitleFont(Typeface preferred, IEnumerable<string> registeredFiles)
+    {
+        if (preferred.TryGetGlyphTypeface(out _)) return preferred;
+        foreach (var file in registeredFiles)
+        {
+            try
+            {
+                if (!File.Exists(file)) continue;
+                var family = new FontFamily(new Uri(file).AbsoluteUri + "#Mojangles");
+                var font = new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+                if (font.TryGetGlyphTypeface(out var glyph) &&
+                    string.Equals(glyph.FontUri.LocalPath, file, StringComparison.OrdinalIgnoreCase)) return font;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileFormatException)
+            {
+                // Incomplete installations may be the reason we are showing ERROR.
+            }
+        }
+        return new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+    }
 
     internal static Color Accent(string? raw) =>
         raw is { Length: 7 } && raw[0] == '#' && raw.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0
@@ -60,7 +82,7 @@ internal sealed class NoticeArtwork : Canvas
             var bounds = glyph.Bounds;
             glyph.Transform = new MatrixTransform(scale, 0, 0, scale, left - bounds.X * scale,
                 center - (bounds.Y + bounds.Height / 2) * scale);
-            text.Children.Add(new Path { Data = glyph, Fill = fill });
+            text.Children.Add(new System.Windows.Shapes.Path { Data = glyph, Fill = fill });
         }
         var clientLeft = (brand.Bounds.Width + 42) * scale;
         Add(brand, new SolidColorBrush(accent), 0, 51);

@@ -1,4 +1,5 @@
 #if WINDOWS
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -23,6 +24,18 @@ internal static class NoticeArtworkTests
 
     private static void TestArtwork()
     {
+        // Exercise the real package lookup even on machines with Minecraftia.
+        // Hosted builds may have neither Minecraft nor its fonts.
+        var missing = new Typeface("Unavailable notice test font");
+        var files = GamePackages.MojanglesFiles("Microsoft.MinecraftUWP_8wekyb3d8bbwe").Where(File.Exists).ToArray();
+        var font = NoticeArtwork.TitleFont(missing, files);
+        if (!font.TryGetGlyphTypeface(out var glyph) ||
+            files.Length > 0 && !files.Contains(glyph.FontUri.LocalPath, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The notice did not resolve the registered game font.");
+        if (!NoticeArtwork.TitleFont(missing, []).TryGetGlyphTypeface(out _))
+            throw new InvalidOperationException("No readable fallback on a machine without Minecraft.");
+        Console.WriteLine($"Notice font fallback resolved {Path.GetFileName(glyph.FontUri.LocalPath)}.");
+
         if (NoticeArtwork.Accent("#ff8800") != Color.FromRgb(255,136,0) ||
             NoticeArtwork.Accent("#00k000") != Color.FromRgb(0,204,255))
             throw new InvalidOperationException("HEX validation failed");
@@ -30,7 +43,7 @@ internal static class NoticeArtworkTests
         foreach (var (width, height) in new[] { (960,540), (640,360), (320,720), (1920,1080) })
         foreach (var dpi in new[] { 1.0, 1.5, 2.0 })
         {
-            var canvas = new NoticeArtwork(new Typeface("Minecraftia, Segoe UI"), dpi,
+            var canvas = new NoticeArtwork(font, dpi,
                 Color.FromRgb(255,136,0), oldVersion);
             VisualTreeHelper.SetRootDpi(canvas, new DpiScale(dpi, dpi));
             var priorWidth = 0;

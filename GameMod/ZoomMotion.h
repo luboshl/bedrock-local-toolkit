@@ -39,6 +39,15 @@ namespace zoom::motion
         return {1 - .5 * speed * (1 - t), speed};
     }
 
+    // Retargeting a held preset through the INI keeps the original fixed
+    // curve. It is independent of the selected key and wheel interpolation.
+    inline Sample LivePresetCurve(double t)
+    {
+        const double remaining = 1 - t;
+        const double fourth = remaining * remaining * remaining * remaining;
+        return {1 - fourth * remaining * (1 + 5 * t), 30 * t * fourth};
+    }
+
     // Wheel bursts always retain the original velocity-aware cubic tail.
     inline Sample WheelCurve(double t, double slope)
     {

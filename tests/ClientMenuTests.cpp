@@ -102,9 +102,40 @@ void TestLayout()
     {
         Layout home(dimensions.first, dimensions.second, nav);
         const auto& tile = home.items[1].rect;
-        Check(home.items.size() == 6 && tile.Width / tile.Height > 1.8f && tile.Width / tile.Height < 2.1f &&
+        Check(home.items.size() == 7 && tile.Width / tile.Height > 1.8f && tile.Width / tile.Height < 2.1f &&
             std::abs(home.items[2].rect.X - tile.GetRight() - (home.items[4].rect.Y - tile.GetBottom())) < .01f,
             "Home retains module sizes and equal gaps");
+        auto seven = Controls(Page::Home);
+        seven.push_back(Settings);
+        Navigation extra;
+        extra.home = seven;
+        const Layout start(dimensions.first, dimensions.second, extra);
+        const Layout middle(dimensions.first, dimensions.second, extra, WHEEL_DELTA / 2);
+        const Layout end(dimensions.first, dimensions.second, extra, 1000);
+        const float x = tile.X + tile.Width / 2;
+        const auto& bounds = middle.viewport;
+        Check(!home.maxScroll && start.maxScroll == WHEEL_DELTA && end.scroll == WHEEL_DELTA &&
+            start.items[1].rect.Equals(tile) && start.items.front().rect.Equals(end.items.front().rect) &&
+            middle.Hit(x, bounds.Y - 1) == -1 && middle.Hit(x, bounds.Y + 1) == 1 &&
+            middle.Hit(x, bounds.GetBottom() - 1) == 7 && middle.Hit(x, bounds.GetBottom() + 1) == -1 &&
+            start.ScrollWheel(-60, x, bounds.Y + 1, 0) == 39 &&
+            end.ScrollWheel(-120, x, bounds.Y + 1, end.scroll) == end.scroll &&
+            end.ScrollWheel(120, x, bounds.Y - 1, end.scroll) == end.scroll,
+            "overflow preserves the grid, clips both edges and accepts only bounded viewport wheel steps");
+        for (int index = 1; index <= 7; ++index)
+        {
+            const Layout selected(dimensions.first, dimensions.second, extra, start.ScrollToIndex(index));
+            const auto* item = selected.Find(extra.Selected());
+            Check(item && selected.Hit(item->rect.X + 2, item->rect.Y + 2) == index,
+                "every keyboard selection reveals a clickable Home tile");
+            extra.Move(1, 0);
+        }
+        extra.Move(0, -1);
+        Check(extra.index == 7 && end.ScrollToIndex(1) == 0, "Up from avatar reaches the partial last row");
+        extra.index = 3;
+        extra.Move(0, 1);
+        Check(extra.Selected() == MenuSneak && extra.OpenSettings() && extra.page == Page::Sneak,
+            "third-column navigation opens Toggle Sneak settings");
         const auto& avatar = home.items.front().rect;
         Navigation general;
         general.Show(Page::General);
@@ -112,8 +143,8 @@ void TestLayout()
         Check(std::abs(avatar.X * 2 + avatar.Width - dimensions.first) < .01f &&
             !home.Find(Settings) && avatar.Width > 1.3f * settings.Find(Avatar)->rect.Width &&
             home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == 0 &&
-            home.Hit(home.items[3].rect.X + 2, home.items[4].rect.Y + 2) == -1,
-            "one shared avatar provides navigation without a separate gear or sixth tile");
+            home.Hit(home.items[3].rect.X + 2, home.items[4].rect.Y + 2) == 6,
+            "one shared avatar provides navigation without a separate gear");
         for (const auto& item : home.items)
             if (item.control != Avatar)
                 Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.viewport.GetBottom() + .01f,
@@ -138,7 +169,7 @@ void TestLayout()
             tile.Width / tile.Height > 1.8f && tile.Width / tile.Height < 2.1f &&
             home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == 0,
             "centered Home portrait stays larger than startup without compressing the grid");
-        for (auto page : {Page::General, Page::Zoom, Page::Nametag, Page::Fps})
+        for (auto page : {Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak})
         {
             Navigation settings;
             settings.Show(page);
@@ -155,7 +186,7 @@ void TestLayout()
             }
         }
     }
-    for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps})
+    for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak})
     {
         nav.Show(page);
         Layout compact(480, 320, nav);
@@ -326,13 +357,13 @@ void CheckTitles(const Layout& layout, int width, const std::vector<BYTE>& pixel
             if (visible && !inLine) ++lines;
             inLine = visible;
         }
-        Check(lines == (item.control == MenuBright || item.control == MenuDay ? 2 : 1), "two-line module titles");
+        Check(lines == (item.control == MenuBright || item.control == MenuDay || item.control == MenuSneak ? 2 : 1), "two-line module titles");
         Check(left > bounds.X && right < bounds.GetRight() && top > bounds.Y && bottom < bounds.GetBottom(),
             "Home title fits inside its tile");
         Check(std::abs(left + right + 1 - bounds.X - bounds.GetRight()) < 3 &&
             std::abs(top + bottom + 1 - bounds.Y - bounds.GetBottom()) < 3,
             "Home title is centered by its ink");
-        Check(bottom - top + 1 >= 1.25f * layout.fontSize, "all five Minecraft Ten headings use the reference scale");
+        Check(bottom - top + 1 >= 1.25f * layout.fontSize, "all Minecraft Ten headings use the reference scale");
     }
 }
 

@@ -17,6 +17,9 @@ if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
         }
     }
 }
+if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuSneak\b' -Quiet) {
+    $options += '/DVISUAL_SNEAK'
+}
 # Older checkouts expose the three-argument compositor without notification support.
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticePixels\b' -Quiet) {
     $options += '/DVISUAL_NOTICES'

@@ -283,6 +283,15 @@ namespace
     {
         const auto [width, height] = size;
         auto home = SampleView(Page::Home, blur);
+#ifdef VISUAL_SNEAK
+        auto overflow = Controls(Page::Home);
+        if (scene == L"home-scroll")
+        {
+            overflow.push_back(Settings); // Stand-in for the next module, only in this fixture.
+            home.navigation.home = overflow;
+            home.enabled[MenuSneak] = true;
+        }
+#endif
         const bool hud = scene == L"hud-open" || scene == L"hud-close" || scene == L"fov-only" || scene == L"fps-only" || scene == L"hud-large" || scene == L"hud-dpi";
         const Layout start(width, height, home.navigation);
         auto hit = [](const Layout& layout, Control control) {
@@ -317,14 +326,18 @@ namespace
                 motion.Advance(tile, ms + (scene == L"press" ? 160 : 0));
             std::copy_n(motion.scale, MenuBright + 1, home.scale);
         }
-        else if (!hud && scene != L"home" && scene != L"open" && scene != L"close")
+        else if (!hud && scene != L"home" && scene != L"home-scroll" && scene != L"open" && scene != L"close")
         {
 #ifdef VISUAL_FOV
             const auto general = Avatar;
 #else
             const auto general = Settings;
 #endif
-            const auto tile = scene == L"general" || scene == L"main-color" ? general : scene == L"fps" || scene == L"fps-position" ? MenuFps :
+            const auto tile =
+#ifdef VISUAL_SNEAK
+                scene == L"sneak" ? MenuSneak :
+#endif
+                scene == L"general" || scene == L"main-color" ? general : scene == L"fps" || scene == L"fps-position" ? MenuFps :
                 scene == L"nametag" || scene == L"switch" ? MenuNametag : MenuZoom;
             auto nav = home.navigation;
             nav.index = hit(start, tile);
@@ -341,6 +354,26 @@ namespace
         }
 #endif
         float scroll = 0;
+#ifdef VISUAL_SNEAK
+        if (scene == L"home-scroll")
+        {
+            scroll = t * start.ScrollWheel(-2 * WHEEL_DELTA, start.viewport.X + 1, start.viewport.Y + 1, 0);
+            const Layout grid(width, height, view.navigation, scroll);
+            Require(grid.maxScroll == WHEEL_DELTA && grid.items[0].rect.Equals(start.items[0].rect),
+                "Home should overflow by one row below the fixed avatar");
+            if (t == 1) Require(hit(grid, Settings) == 7, "Cannot reach last Home tile");
+        }
+        if (scene == L"sneak")
+        {
+            view.values[SneakKey] = L"PageDown";
+            view.mainColor = 0xff8800;
+            SwitchMotion motion;
+            motion.Sample(view, 0);
+            view.enabled[SneakMode] = t > 0;
+            motion.Sample(view, 0);
+            motion.Sample(view, t * 120);
+        }
+#endif
         if (scene == L"scroll" || scene == L"zoom-bottom" || scene == L"zoom-switches" || scene == L"suspend" || scene == L"background")
         {
             const Layout zoom(width, height, view.navigation);
@@ -658,6 +691,10 @@ int wmain(int argc, wchar_t** argv)
 #endif
 #ifdef VISUAL_MAIN_COLOR
         scenes.emplace_back(L"main-color");
+#ifdef VISUAL_SNEAK
+        scenes.emplace_back(L"home-scroll");
+        scenes.emplace_back(L"sneak");
+#endif
 #endif
         const bool privateFont = AddFontResourceExW(argv[11], FR_PRIVATE, nullptr) != 0;
 #endif
@@ -673,7 +710,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"open-press" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)

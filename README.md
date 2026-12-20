@@ -25,6 +25,7 @@ The launcher started Minecraft and reloaded the module in an existing session wi
 | Feature | Key (default) | Details and verification |
 | --- | --- | --- |
 | Zoom | T (hold), mouse wheel | Hold to zoom, scroll to adjust the FOV, and release to return to the original view. Zoom scales horizontal and vertical mouse turns according to the displayed FOV. |
+| Toggle Sneak | Shift or a custom key (default V) | Enable it on Home. Press once to sneak and again to stand. |
 | Always day | F6 | Keeps the rendered sun at noon and the moon below the horizon, with daytime sky colours. World time keeps progressing normally. Day/night toggling was visually checked in a local world; exact celestial position still needs a dedicated check. |
 | Nametag | F7 | Displays your name in both third-person views, including when F1 hides the HUD. Both third-person views, hidden HUD, F7 toggling, and first-person suppression were checked in a local world. |
 | Full Bright | F8 | Temporarily changes parameters of the standard local light texture; it does not change gamma, player state, or saved lighting. F8 visibly changed cave lighting in the local test world. |
@@ -43,8 +44,8 @@ Press the menu key (default **6**) during windowed or borderless gameplay to ope
 The menu fades and scales into view with a larger version of the Settings avatar. The Windows hand pointer marks clickable controls.
 Settings fade in from the right over a fixed panel. Home returns from the left. Switches animate as you change them.
 Left-click a module to toggle it, right-click
-Zoom, Nametag, or FPS to open its settings, and click the top-left avatar to return Home.
-Click the centered avatar on Home to open general Settings. The list scrolls smoothly and can stop between rows. The hotbar keeps its slot.
+Zoom, Nametag, FPS or Toggle Sneak to open its settings, and click the top-left avatar to return Home.
+Click the centered avatar on Home to open general Settings. Use the mouse wheel over the Home grid or a settings list to scroll smoothly when more rows are available. The avatar stays fixed. The hotbar keeps its slot.
 Click a switch to toggle it, or click a track or drag its white thumb to change a number.
 The box on the right shows the saved value. Click it to type an exact number or change a key.
 Camera smoothing, Ease out and both animation times have separate keyboard selections for the switch and slider. Changes save silently.
@@ -65,9 +66,13 @@ Choose **Settings → Main Color** and click the color value. Type six hexadecim
 
 Choose **Settings → Open Client menu key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **6**. Existing bindings stay in place. If an older file omits the menu key and already assigns 6 elsewhere, the menu keeps K.
 
+**Toggle Sneak** starts disabled each session. Use Minecraft's standard hold-to-sneak Shift binding. The toggle holds the same input Minecraft uses for other actions, including descending in Creative flight. Right-click the tile to choose **Mode**. With the switch off, tap **Shift** to start or stop sneaking. With **Custom** on, the **Sneak Key** toggles sneaking while Shift still works as a normal hold. Releasing Shift keeps a custom toggle active. Turning the toggle off while holding Shift keeps you crouched until you release Shift. Opening a menu, entering chat or inventory, switching away from Minecraft, disabling the module or detaching clears the toggle.
+
+Click **Sneak Key** and press an unused supported keyboard key. Avoid keys already used by your Minecraft controls. The toolkit saves the key in `[Shortcuts] ToggleSneak` and the mode in `[ToggleSneak] Custom`. Older configurations that already use V get the first free key from V, B, N, M, J, H and G.
+
 All toolkit shortcuts must be distinct. The launcher logs invalid feature settings, including conflicting shortcuts. The module uses validated startup defaults when the Zoom or shortcut configuration is invalid. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 
-Zoom, Nametag, Always day, and Full Bright switches apply for the current
+Zoom, Nametag, Always day, Toggle Sneak and Full Bright switches apply for the current
 session. The menu saves settings to `bedrock-toolkit.ini` and applies Zoom and
 Nametag changes immediately. FPS position updates as you move either slider. Font and visibility changes apply on the next configuration refresh. The menu preserves the BOM when saving UTF-8 configuration files.
 

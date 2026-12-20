@@ -537,6 +537,7 @@ namespace
     std::mutex g_menuMouseMutex;
     std::array<MenuMouseEvent, 512> g_menuMouseEvents;
     size_t g_menuMouseCount = 0;
+    std::atomic<uint64_t> g_menuMouseSerial{0};
     GraphicsHook g_menuButtonDispatchHook, g_menuPauseHook, g_menuCrosshairHook;
     using PauseRequest = void(__fastcall*)(void*);
     using CrosshairRender = void(__fastcall*)(void*, void*, void*, void*);
@@ -556,6 +557,7 @@ namespace
     struct QueuedMenuKey
     {
         int key;
+        uint64_t mouseThrough = g_menuMouseSerial.load();
         bool control = false, shift = false;
         DWORD scanCode = 0;
         HKL layout = nullptr;
@@ -1017,7 +1019,10 @@ namespace
     {
         std::lock_guard lock(g_menuMouseMutex);
         if (g_menuOpen.load() && menupresent::drawing.load() && g_menuMouseCount < g_menuMouseEvents.size())
+        {
             g_menuMouseEvents[g_menuMouseCount++] = std::move(event);
+            ++g_menuMouseSerial;
+        }
     }
 
     bool MayDetachUnsupportedBuild(bool diagnosticMode, bool gameForeground, bool keyDown, bool keyWasDown)
@@ -3465,6 +3470,20 @@ namespace
         WPARAM trigger = 0;
         DWORD began = 0;
         SneakInput input;
+        // A release sent to the game does not release the physical key. Until
+        // a native down reaches this window again, the old hold cannot stand
+        // in for the down needed by a new Custom latch.
+        struct ReleasedKey
+        {
+            HWND game = nullptr;
+            DWORD thread = 0;
+            WPARAM key = 0;
+
+            bool Matches(HWND window, DWORD owner, WPARAM vk) const
+            {
+                return game == window && thread == owner && key == vk;
+            }
+        } released;
 
         bool Release()
         {
@@ -3473,9 +3492,12 @@ namespace
             trigger = 0;
             DWORD process = 0;
             if ((input.latched || input.physicalHold) && game && GetWindowThreadProcessId(game, &process) == thread &&
-                process == GetCurrentProcessId() && !PostMessageW(game, WM_KEYUP, input.native, SneakInput::KeyBits(input.native, false)))
-                return false;
-            *this = {};
+                process == GetCurrentProcessId())
+            {
+                if (!PostMessageW(game, WM_KEYUP, input.native, SneakInput::KeyBits(input.native, false))) return false;
+                released = {game, thread, input.native};
+            }
+            *this = {nullptr, 0, 0, 0, {}, released};
             return true;
         }
 
@@ -3487,12 +3509,16 @@ namespace
 
         bool Filter(MSG& message, bool physicalDown)
         {
+            if (SneakInput::IsDown(message) && released.Matches(game, thread, message.wParam)) released = {};
             // Changing the binding retires queued presses. An older physical
             // release can still finish the hold transferred by Rebind.
             if (static_cast<LONG>(message.time - began) < 0 &&
                 !(input.physicalHold && message.wParam == input.native && !SneakInput::IsDown(message)))
                 return false;
-            return input.Filter(message, trigger, physicalDown);
+            const bool delivered = physicalDown && !released.Matches(game, thread, input.native);
+            const bool handled = input.Filter(message, trigger, delivered);
+            if (handled && message.message == WM_KEYUP) released = {game, thread, input.native};
+            return handled;
         }
 
         bool Rebind(WPARAM next, bool gameplay)
@@ -3580,19 +3606,25 @@ namespace
         g_sneakArmed.store(false);
         DWORD process = 0;
         if (GetWindowThreadProcessId(game, &process) != owner || process != GetCurrentProcessId()) return;
-        g_sneak = {game, owner, trigger, GetTickCount(), {}};
+        g_sneak = {game, owner, trigger, GetTickCount(), {}, g_sneak.released};
         g_sneak.input.native = native;
         g_sneakArmed.store(true);
     }
 
     bool FilterSneakMessage(MSG& message)
     {
-        if (!g_sneakArmed.load() || (!SneakInput::IsDown(message) &&
-            message.message != WM_KEYUP && message.message != WM_SYSKEYUP))
-            return false;
+        const bool down = SneakInput::IsDown(message);
+        if (!down && message.message != WM_KEYUP && message.message != WM_SYSKEYUP) return false;
+        if (!g_sneakArmed.load() && (!down || message.wParam != WPARAM(g_nativeSneakKey.load()))) return false;
         std::lock_guard lock(g_sneakMutex);
+        // A normal press can pass through during the background binding read.
         if (!g_sneak.trigger || g_sneak.game != message.hwnd || g_sneak.thread != GetCurrentThreadId() ||
-            (message.wParam != g_sneak.trigger && message.wParam != g_sneak.input.native)) return false;
+            (message.wParam != g_sneak.trigger && message.wParam != g_sneak.input.native))
+        {
+            if (down && g_sneak.released.Matches(message.hwnd, GetCurrentThreadId(), message.wParam))
+                g_sneak.released = {};
+            return false;
+        }
         if (!g_sneak.Eligible())
         {
             g_sneakRefresh.game = nullptr;
@@ -5217,7 +5249,7 @@ namespace
     }
 
     void ApplyMenuKey(int key, bool fpsReady, const MenuInput& input = menupresent::presentedMenu.Read(),
-        bool controlDown = false, wchar_t character = 0)
+        bool controlDown = false, wchar_t character = 0, std::wstring (*readColor)() = ClipboardColor)
     {
         if (g_menuOpen.load() && g_menuEditing)
         {
@@ -5226,7 +5258,7 @@ namespace
                 g_menuEditing = false;
                 g_menuFeedback.clear();
             }
-            else EditMenuValue(g_menuNavigation.Selected(), key, controlDown, character);
+            else EditMenuValue(g_menuNavigation.Selected(), key, controlDown, character, readColor);
             g_menuDirty = true;
             return;
         }
@@ -5318,17 +5350,22 @@ namespace
         g_menuDirty = true;
     }
 
+    void DrainMenuMouse(uint64_t through = UINT64_MAX);
+
     template<typename Translate = decltype(&ToUnicodeEx)>
-    void DrainMenuKeys(bool fpsReady, Translate translate = ToUnicodeEx)
+    void DrainMenuKeys(bool fpsReady, Translate translate = ToUnicodeEx, std::wstring (*readColor)() = ClipboardColor)
     {
         while (!g_menuKeysPending.empty())
         {
             const auto event = std::move(g_menuKeysPending.front());
             g_menuKeysPending.pop_front();
+            // Mouse events arrive on the window thread. Apply only the prefix
+            // already queued at this press, leaving later clicks in order.
+            if (event.mouseThrough) DrainMenuMouse(event.mouseThrough);
             // An earlier queued Enter or Escape can start or end the edit.
             const bool color = g_menuOpen.load() && g_menuEditing && g_menuNavigation.Selected() == MainColor;
             const wchar_t character = color && !event.control ? ColorCharacter(event, translate) : 0;
-            ApplyMenuKey(event.key, fpsReady, event.input, event.control, character);
+            ApplyMenuKey(event.key, fpsReady, event.input, event.control, character, readColor);
         }
     }
 
@@ -5690,15 +5727,18 @@ namespace
         return true;
     }
 
-    void DrainMenuMouse()
+    void DrainMenuMouse(uint64_t through)
     {
+        std::unique_lock lock(g_menuMouseMutex);
+        const uint64_t previous = g_menuMouseSerial.load() - g_menuMouseCount;
+        if (!g_menuMouseCount || through <= previous) return;
+        const size_t count = size_t((std::min)(through - previous, uint64_t(g_menuMouseCount)));
         std::array<MenuMouseEvent, 512> events;
-        size_t count;
-        {
-            std::lock_guard lock(g_menuMouseMutex);
-            count = std::exchange(g_menuMouseCount, 0);
-            std::move(g_menuMouseEvents.begin(), g_menuMouseEvents.begin() + count, events.begin());
-        }
+        std::move(g_menuMouseEvents.begin(), g_menuMouseEvents.begin() + count, events.begin());
+        std::move(g_menuMouseEvents.begin() + count, g_menuMouseEvents.begin() + g_menuMouseCount,
+            g_menuMouseEvents.begin());
+        g_menuMouseCount -= count;
+        lock.unlock();
         // Each event retains the presentation visible when it was queued.
         for (size_t i = 0; i < count && g_displayedPage; ++i) UseMenuMouseEvent(events[i]);
     }

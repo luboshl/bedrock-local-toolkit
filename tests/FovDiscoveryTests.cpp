@@ -425,6 +425,55 @@ namespace
         Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_CONTROL,
             "suspension releases the freshly selected binding");
         g_zoomConfig.customSneak = true;
+        const auto rearm = [&]
+        {
+            UpdateSneak(game);
+            PollSneakBinding([] { return VK_CONTROL; });
+            UpdateSneak(game);
+            Check(g_sneakArmed && g_sneak.input.native == VK_CONTROL, "rearm the verified Ctrl binding");
+        };
+        const auto deliver = [&](UINT kind, WPARAM vk, bool ctrl)
+        {
+            message = {game, kind, vk, 0, g_sneak.began};
+            g_sneak.Filter(message, ctrl);
+            if (message.message != WM_NULL) Check(message.wParam == VK_CONTROL, "deliver only the native binding");
+            return message.message;
+        };
+        constexpr WPARAM custom = VK_NEXT;
+        rearm();
+        Check(deliver(WM_KEYDOWN, custom, false) == WM_KEYDOWN && deliver(WM_KEYUP, custom, false) == WM_NULL &&
+            deliver(WM_KEYDOWN, VK_CONTROL, true) == WM_NULL, "merge a held Ctrl with an active Custom latch");
+        UpdateSneak(nullptr);
+        Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_CONTROL,
+            "opening the menu releases the combined game hold");
+        rearm();
+        Check(deliver(WM_KEYDOWN, custom, true) == WM_KEYDOWN && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+            deliver(WM_KEYUP, VK_CONTROL, false) == WM_NULL && g_sneak.input.latched &&
+            deliver(WM_KEYDOWN, custom, false) == WM_KEYUP && deliver(WM_KEYUP, custom, false) == WM_NULL,
+            "a stale physical Ctrl hold cannot hide the first Custom down after the menu closes");
+        UpdateSneak(nullptr);
+        UpdateSneak(game);
+        message = {game, WM_KEYDOWN, VK_CONTROL};
+        Check(!FilterSneakMessage(message) && message.message == WM_KEYDOWN,
+            "a fresh native hold passes through while the binding is pending");
+        rearm();
+        Check(deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+            deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+            deliver(WM_KEYUP, VK_CONTROL, false) == WM_KEYUP,
+            "an ordinary physical hold already delivered during refresh remains independent");
+        UpdateSneak(nullptr);
+        g_zoomConfig.customSneak = false;
+        rearm();
+        Check(deliver(WM_KEYDOWN, VK_CONTROL, true) == WM_KEYDOWN && deliver(WM_KEYUP, VK_CONTROL, false) == WM_NULL &&
+            deliver(WM_KEYDOWN, VK_CONTROL, true) == WM_KEYUP, "hold the second OFF press after it releases sneak");
+        auto nextConfig = g_zoomConfig;
+        nextConfig.customSneak = true;
+        ApplyLiveZoomConfig(nextConfig);
+        UpdateSneak(game);
+        Check(deliver(WM_KEYDOWN, custom, true) == WM_KEYDOWN && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+            deliver(WM_KEYUP, VK_CONTROL, false) == WM_NULL && deliver(WM_KEYDOWN, custom, false) == WM_KEYUP,
+            "a live switch to Custom cannot mistake the held OFF press for a game hold");
+        UpdateSneak(nullptr);
         g_gameInputHooks = hooks;
         InterlockedExchange(&g_workerState, worker);
         config.Set(L"Shortcuts", L"SafeDetach", L"F9");
@@ -2820,6 +2869,38 @@ namespace
         g_menuKeysPending.emplace_back(VK_ESCAPE);
         Check(!typed('4', false, L'4') && !g_menuEditing && g_mainColor == 0x3abc12,
             "a digit queued after Escape is not translated outside the color editor");
+        const auto displayed = g_displayedPage;
+        const bool drawing = menupresent::drawing.exchange(true);
+        g_displayedPage = MenuPage{MenuView(), 0, 0};
+        for (const bool paste : {false, true})
+        for (const bool clickFirst : {true, false})
+        {
+            const auto click = [&]
+            {
+                QueueMenuMouse({MenuMouseEvent::Left, int(color.value.X + 8), int(color.value.Y + 8), 0, FixtureInput()});
+            };
+            if (clickFirst) click();
+            KBDLLHOOKSTRUCT press{};
+            press.vkCode = paste ? 'V' : 'A';
+            const bool ctrl = std::exchange(g_menuKeysDown[VK_LCONTROL], paste);
+            QueueMenuPress(press, reinterpret_cast<HKL>(1));
+            g_menuKeysDown[VK_LCONTROL] = ctrl;
+            if (!clickFirst) click();
+            DrainMenuKeys(true, [](UINT, UINT, const BYTE*, wchar_t* buffer, int, UINT, HKL)
+            {
+                buffer[0] = L'a';
+                return 1;
+            }, [] { return std::wstring(L"#112233"); });
+            DrainMenuMouse();
+            Check(g_menuEditing && g_menuEditValue == (!clickFirst ? L"#" : paste ? L"#112233" : L"#A"),
+                "click, typed digit and Ctrl+V retain their order across both queues");
+            if (paste && clickFirst)
+                Check(g_mainColor == 0x112233 && LoadMainColor(config.Path()) == 0x112233,
+                    "an immediate paste after a click updates and saves the accent");
+            ApplyMenuKey(VK_ESCAPE, true);
+        }
+        g_displayedPage = displayed;
+        menupresent::drawing.store(drawing);
         g_mainColor = savedColor;
         g_menuOpen.store(savedOpen);
         const RowParts blur(general.Find(BlurStrength)->rect, BlurStrength);

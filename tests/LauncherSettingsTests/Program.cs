@@ -61,6 +61,10 @@ try
         active.Set();
         Check(ModuleStartup.Active(Environment.ProcessId), "a completed session is ready for reuse");
         active.Reset();
+        var retired = Task.Run(async () => { await Task.Delay(50); active.Dispose(); });
+        Check(!ModuleStartup.Active(Environment.ProcessId, 1000), "a retired worker cannot confirm startup");
+        await retired;
+        Check(!ModuleStartup.HasSession(Environment.ProcessId), "the launcher releases a retired worker's marker");
     }
 
     using var held = new ManualResetEventSlim();
@@ -246,7 +250,9 @@ try
     foreach (var result in new uint[] { 1, 2, 3, 99 })
         Check(StartupRejection(result).Message.Contains("did not confirm startup"),
             "unconfirmed startup is never reported as a build rejection");
-    foreach (var failure in new Exception[] { rejectedBuild, new FileNotFoundException("Missing module"),
+    Check(StartupRejection(1).Message.Contains("DirectComposition"),
+        "an unconfirmed worker points to the required menu compositor");
+    foreach (var failure in new Exception[] { rejectedBuild, StartupRejection(1), new FileNotFoundException("Missing module"),
         new InvalidOperationException("Unsupported package"), new TimeoutException("Initialization timeout") })
     {
         var entries = new List<string>();

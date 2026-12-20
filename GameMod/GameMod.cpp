@@ -586,6 +586,44 @@ namespace
         InterlockedExchange(&g_workerState, WorkerClosing);
     }
 
+    struct MenuStartup
+    {
+        ULONGLONG deadline;
+        ULONGLONG retryAt = 0;
+        HRESULT composition = S_FALSE;
+        bool confirmed = false;
+
+        // Only a supported session with working input and a committed
+        // composition target is reusable. Optional features have their own
+        // readiness gates, as does the foreground-only startup notice.
+        template<typename Prepare>
+        bool Poll(ULONGLONG now, bool essentials, bool input, bool prepared, Prepare prepare)
+        {
+            if (confirmed)
+            {
+                if (essentials && input && prepared) return true;
+                ResetEvent(g_workerActive);
+                confirmed = false;
+                deadline = now + 10'000;
+                retryAt = 0;
+            }
+            if (essentials && now < deadline)
+            {
+                if (!input || now < retryAt) return true;
+                retryAt = now + 250;
+                composition = prepare();
+                if (composition != S_OK) return true;
+                if (SetEvent(g_workerActive))
+                {
+                    confirmed = true;
+                    return true;
+                }
+            }
+            MarkWorkerClosing();
+            return false;
+        }
+    };
+
     bool StartupComplete(HANDLE startup, DWORD timeout)
     {
         return WaitForSingleObject(startup, timeout) == WAIT_OBJECT_0;
@@ -4561,7 +4599,7 @@ namespace
             presentedMenu.ConfirmNotice(++menuSerial, {}, false);
         }
         if (menu && g_menuOverlay.Artwork()) g_menuOverlay.Park();
-        else if (g_menuOverlay.Window()) g_menuOverlay.Hide();
+        else g_menuOverlay.Clear();
     }
 
     void UpdateStandaloneNotice(HWND game)
@@ -5737,8 +5775,7 @@ namespace
         ULONGLONG nextKeyboardRetryAt = g_zoomKeyboardHook ? 0 : GetTickCount64() + 2'000;
         bool keyboardRepairPending = false;
         GameWindowLifetime lifetime{g_trackedGameWindow.load()};
-        const ULONGLONG startupDeadline = GetTickCount64() + 10'000;
-        bool confirmed = false;
+        MenuStartup startupCheck{GetTickCount64() + 10'000};
 
         while (InterlockedCompareExchange(&g_stopRequested, 0, 0) == 0)
         {
@@ -6088,36 +6125,40 @@ namespace
                 lastRawApiHookScanAt = loopTime;
             }
             if (g_supportedBuild && !stopWhenRestored && !g_zoom.transitionActive &&
-                loopTime - lastGameInputHookScanAt >= (confirmed ? 2'000 : 250))
+                loopTime - lastGameInputHookScanAt >= (startupCheck.confirmed ? 2'000 : 250))
             {
                 if (InstallGameInputApiHooks())
                 {
                     LogZoomStatus("gameinput-api-hooked");
                 }
-                const unsigned int installed = InstallGameInputMessageHooks(gameWindow);
+                const unsigned int installed = InstallGameInputMessageHooks(lifetime.last);
                 if (installed > 0)
                 {
                     LogZoomStatus("game-input-message-hooks-installed");
                 }
                 lastGameInputHookScanAt = loopTime;
             }
-            g_menuInputReady.store(menuReady && g_nativeMouseHookStates[0].replacementVerified &&
+            const bool inputReady = menuReady && g_nativeMouseHookStates[0].replacementVerified &&
                 g_nativeMouseHookStates[1].replacementVerified && g_keysV2.Ready() &&
                 g_zoomKeyboardHook != nullptr && !g_gameInputHooks.empty() &&
-                g_gameInputHooks.front().threadId == GetWindowThreadProcessId(gameWindow, nullptr));
-            if (!confirmed && !stopWhenRestored && g_workerState == WorkerActive)
+                g_gameInputHooks.front().threadId == GetWindowThreadProcessId(lifetime.last, nullptr);
+            if (!stopWhenRestored && g_workerState == WorkerActive)
             {
-                // A worker handle alone cannot establish that the launcher
-                // can reuse this session. Wait for the essential menu paths.
-                if (g_versionMismatchBypassed || (g_menuInputReady.load() && g_menuPainter.Ready()))
-                    confirmed = SetEvent(g_workerActive) != FALSE;
-                if (!confirmed && (!menuReady || !g_menuPainter.Ready() || loopTime >= startupDeadline))
+                // A hidden or minimized owner remains usable. A destroyed
+                // owner invalidates the target until a replacement is checked.
+                const bool diagnostic = g_versionMismatchBypassed;
+                if (!startupCheck.Poll(GetTickCount64(), diagnostic || (menuReady && g_menuPainter.Ready()),
+                    diagnostic || inputReady, diagnostic || g_menuOverlay.Prepared(lifetime.last),
+                    [&] { return diagnostic ? S_OK : g_menuOverlay.Prepare(lifetime.last); }))
                 {
-                    LogZoomStatus("client-menu-initialization-failed", true);
-                    MarkWorkerClosing();
+                    char failure[112]{};
+                    sprintf_s(failure, "client-menu-initialization-failed input=%d composition=0x%08lx",
+                        inputReady, static_cast<unsigned long>(startupCheck.composition));
+                    LogZoomStatus(failure, true);
                     stopWhenRestored = true;
                 }
             }
+            g_menuInputReady.store(inputReady && startupCheck.confirmed && !stopWhenRestored);
             if (!stopWhenRestored)
             {
                 const bool ready = foreground && MenuHostReady() && cameraRotationReady && fpsFrameSourceReady &&

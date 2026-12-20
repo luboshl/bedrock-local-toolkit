@@ -784,6 +784,70 @@ namespace
         InterlockedExchange(&g_workerState, WorkerIdle);
     }
 
+    void TestMenuStartup()
+    {
+        const HWND game = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", nullptr, WS_POPUP,
+            -480, -90, 640, 360, nullptr, nullptr, nullptr, nullptr);
+        const auto foreground = GetForegroundWindow();
+        const auto dpi = GetThreadDpiAwarenessContext();
+        g_workerActive = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        Check(game && g_workerActive && ClaimWorker() == 1, "start a session with a hidden test owner");
+        MenuOverlay overlay;
+        int attempts = 0;
+        const auto unavailable = [&]
+        {
+            ++attempts;
+            return overlay.Prepare(game, [](IDXGIDevice*, REFIID, void**) -> HRESULT { return E_ACCESSDENIED; });
+        };
+        const auto signaled = [] { return WaitForSingleObject(g_workerActive, 0) == WAIT_OBJECT_0; };
+        MenuStartup failed{10000};
+        Check(failed.Poll(0, true, true, false, unavailable) && !signaled() &&
+            failed.composition == E_ACCESSDENIED && !overlay.Window() &&
+            failed.Poll(249, true, true, false, unavailable) && attempts == 1 &&
+            failed.Poll(250, true, true, false, unavailable) && attempts == 2 &&
+            !failed.Poll(10000, true, true, false, unavailable) && !signaled() &&
+            g_workerState == WorkerClosing && !overlay.Window(),
+            "a rejected compositor never advertises startup and enters checked shutdown at the deadline");
+
+        InterlockedExchange(&g_workerState, WorkerIdle);
+        Check(ClaimWorker() == 1, "retry after the failed session is released");
+        MenuStartup retry{10000};
+        const auto prepare = [&] { return overlay.Prepare(game); };
+        Check(retry.Poll(0, true, true, false, unavailable) && !signaled() &&
+            retry.Poll(250, true, false, false, prepare) && !signaled() &&
+            retry.Poll(251, true, true, false, prepare) && signaled() && overlay.Prepared(game) &&
+            !IsWindowVisible(overlay.Window()) && !overlay.HasSurface() && !overlay.HasNotice() &&
+            GetForegroundWindow() == foreground && AreDpiAwarenessContextsEqual(dpi, GetThreadDpiAwarenessContext()),
+            "a hidden transparent commit confirms readiness without gameplay, focus or DPI changes");
+        const auto popup = overlay.Window();
+        ShowWindow(game, SW_SHOWMINNOACTIVE);
+        Check(retry.Poll(20000, true, true, overlay.Prepared(game), unavailable) && signaled() &&
+            overlay.Window() == popup && !IsWindowVisible(popup) && attempts == 3,
+            "a minimized owner retains its verified composition target without another probe");
+        ShowWindow(game, SW_SHOWNOACTIVATE);
+        Check(retry.Poll(20100, true, false, overlay.Prepared(game), prepare) && !signaled() &&
+            retry.Poll(20101, true, true, overlay.Prepared(game), prepare) && signaled() && overlay.Window() == popup,
+            "a temporary input outage suspends reuse without discarding the checked target");
+        auto image = std::make_shared<MenuPixels>();
+        image->width = 640;
+        image->height = 360;
+        image->bgra.resize(640 * 360 * 4);
+        Check(overlay.Present(game, image, 1, 0, [] { return true; }) == S_OK && overlay.Window() == popup &&
+            overlay.VisibleMenu(), "the first real menu reuses the prepared device and target");
+        overlay.Clear();
+        Check(overlay.Prepared(game) && !overlay.HasSurface() && !IsWindowVisible(popup) && !overlay.Artwork(),
+            "an idle menu retains its hidden target without keeping the full-size artwork");
+        overlay.Hide();
+        Check(retry.Poll(21000, true, true, false, unavailable) && !signaled() &&
+            retry.Poll(21250, true, true, false, prepare) && signaled(),
+            "losing the target revokes reuse until a fresh hidden commit succeeds");
+        MarkWorkerClosing();
+        overlay.Hide();
+        DestroyWindow(game);
+        CloseHandle(std::exchange(g_workerActive, nullptr));
+        InterlockedExchange(&g_workerState, WorkerIdle);
+    }
+
     void TestNoticePresentation()
     {
         NoticeSession session;
@@ -1794,7 +1858,7 @@ namespace
         }
         presentedMenu.ConfirmNotice(++menuSerial, sample, true, g_menuOverlay.Window());
         UpdateStandaloneNotice(game, false, focused);
-        Check(!g_menuOverlay.Window() && !presentedMenu.ForegroundNotice(startup).pixels,
+        Check(!g_menuOverlay.HasSurface() && !IsWindowVisible(g_menuOverlay.Window()) && !presentedMenu.ForegroundNotice(startup).pixels,
             "a different window cannot supply the foreground notice");
         presentedMenu.ConfirmNotice(++menuSerial, {}, false);
         std::atomic_store(&noticePixels, previousNotice);
@@ -1905,7 +1969,7 @@ namespace
             {
                 Check(aligned() && !presentedMenu.Read().geometry &&
                     !MenuHostAvailable(true, State::Gameplay, true, 1599) && g_menuOpen &&
-                    !MenuHostAvailable(true, State::Gameplay, true, 1600) && !g_menuOpen && !g_menuOverlay.Window(),
+                    !MenuHostAvailable(true, State::Gameplay, true, 1600) && !g_menuOpen && !g_menuOverlay.HasSurface() && !IsWindowVisible(g_menuOverlay.Window()),
                     "another resize before the matching commit cannot reset the recovery timeout");
                 continue;
             }
@@ -1927,7 +1991,7 @@ namespace
                 CloseMenu();
             }
             else AdvanceMenuClose(ZoomTimeMs() + 200);
-            Check(!g_menuOverlay.Window() && !drawing, "resizing cannot extend the close");
+            Check(!g_menuOverlay.HasSurface() && !IsWindowVisible(g_menuOverlay.Window()) && !drawing, "resizing cannot extend the close");
         }
         resize(640, 360);
         g_menuBlur = oldBlur;
@@ -2044,7 +2108,7 @@ namespace
                     "a closing menu updates opacity and stays noninteractive across idle ticks");
                 if (pending) UpdateMenuOverlay(game, [] { return false; }, GameplayHost);
                 else AdvanceMenuClose(ZoomTimeMs() + 200);
-                Check(!drawing && !g_menuOverlay.Window() && !g_menuSuspended,
+                Check(!drawing && !g_menuOverlay.HasSurface() && !IsWindowVisible(g_menuOverlay.Window()) && !g_menuSuspended,
                     "completion and interrupted close both release the surface");
             }
         }
@@ -2053,6 +2117,7 @@ namespace
         if (g_menuPainter.Ready()) std::puts("Suspended drag, edit, keyboard scroll and toggle bitmap checks passed.");
         TestNativeScreenNotice(game);
         TestMenuResize(game);
+        g_menuOverlay.Hide();
         DestroyWindow(game);
         g_menuSize = previousSize;
         lastDraw.store(oldLastDraw);
@@ -2148,6 +2213,7 @@ namespace
                 "reversing close retains the displayed scale without reviving old input");
             CloseMenu();
         }
+        g_menuOverlay.Hide();
         DestroyWindow(game);
         g_menuSize = previousSize;
         g_menuNavigation.Show(Page::Home);
@@ -5257,6 +5323,7 @@ int wmain(int argc, wchar_t** argv)
         TestCameraHookRollback();
         TestDuplicateZoomSensitivityAtFov1();
         TestWorkerClosing();
+        TestMenuStartup();
         TestNoticePresentation();
         TestClosingGateContention();
         TestInterruptedStartup();

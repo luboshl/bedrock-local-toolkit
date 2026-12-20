@@ -303,7 +303,9 @@ internal static class GameModuleLauncher
                 () => RelocateAddress(targetProcess, localStart),
                 entry => RunRemoteThread(game, entry, IntPtr.Zero, "StartGameMod"),
                 ReleaseUnused, log);
-            ModuleStartup.ConfirmStart(result, () => ModuleStartup.Active(targetProcess.Id, 15000));
+            // The worker has to install the supported hooks before the ten-second
+            // input and DirectComposition retry window can start.
+            ModuleStartup.ConfirmStart(result, () => ModuleStartup.Active(targetProcess.Id, 30_000));
             log("The worker started. Check Client Menu or the feature logs for readiness.");
         }
         finally

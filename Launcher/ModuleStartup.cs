@@ -16,7 +16,7 @@ internal static class ModuleStartup
         if (result == 0)
             throw new InvalidOperationException("The native module could not start the toolkit worker.");
         if (result != 1 || !active())
-            throw new InvalidOperationException("The toolkit worker did not confirm startup. Check Client Menu rendering and input initialization in the diagnostics.");
+            throw new InvalidOperationException("The toolkit worker did not confirm startup. Check Client Menu DirectComposition and input initialization in the diagnostics.");
     }
 
     internal static void RequireAssets(string directory)
@@ -29,9 +29,21 @@ internal static class ModuleStartup
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     internal static bool Active(int processId, int waitMs = 0)
     {
-        if (!EventWaitHandle.TryOpenExisting($@"Local\BedrockLocalToolkit-Active-{processId}", out var signal))
-            return false;
-        using (signal) return signal.WaitOne(waitMs);
+        // Release the wait handle periodically so a failed worker can retire
+        // its session marker and a corrected launch can start immediately.
+        var start = Environment.TickCount64;
+        do
+        {
+            if (!EventWaitHandle.TryOpenExisting($@"Local\BedrockLocalToolkit-Active-{processId}", out var signal))
+                return false;
+            using (signal)
+            {
+                var remaining = Math.Max(0, waitMs - (Environment.TickCount64 - start));
+                if (signal.WaitOne((int)Math.Min(250, remaining))) return true;
+            }
+        }
+        while (Environment.TickCount64 - start < waitMs);
+        return false;
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]

@@ -185,7 +185,7 @@ namespace
         bool restoring = false;
     };
 
-    enum class ZoomTransition { Preset, Wheel, Restore, LivePreset };
+    enum class ZoomTransition { Preset, Wheel, Restore, ForcedRestore, LivePreset };
 
     bool ZoomBoundsActive(const float* values)
     {
@@ -228,9 +228,9 @@ namespace
             velocity = (zoom.transitionTargetProjection - zoom.transitionStartProjection) *
                 SampleZoomCurve(zoom, t).slope / zoom.transitionDurationMs;
         }
-        const bool restoring = transition == ZoomTransition::Restore;
+        const bool restoring = transition == ZoomTransition::Restore || transition == ZoomTransition::ForcedRestore;
         if (!wheel && !restoring) zoom.presetValue = target;
-        const bool keyEdge = restoring || transition == ZoomTransition::Preset;
+        const bool keyEdge = transition == ZoomTransition::Restore || transition == ZoomTransition::Preset;
         zoom.easeOut = !keyEdge || g_zoomConfig.easeOut;
         zoom.easeOutStrength = keyEdge ? g_zoomConfig.easeOutStrength : 5;
         // Native settings can extend beyond the responsive camera range.
@@ -1228,6 +1228,10 @@ namespace
 
     FovRestoreResult FailZoomRestore()
     {
+        // A failed checked write cannot resume interpolation. Leave the last
+        // owned sample intact for retry, including shutdown without a window.
+        g_captureZoomWheel.store(false);
+        g_zoom.transitionActive = false;
         g_zoomRestorePending = true;
         return FovRestoreResult::Failed;
     }
@@ -2099,8 +2103,7 @@ namespace
             !ZoomBoundsActive(verify) ||
             std::fabs(verify[2] - g_zoom.displayedValue) >= kFovMatchTolerance)
         {
-            g_captureZoomWheel.store(false);
-            g_zoomRestorePending = true;
+            FailZoomRestore();
             SetOverlayMessage(L"Zoom update check failed; restore pending", RGB(255, 120, 120));
             return;
         }
@@ -3623,11 +3626,18 @@ namespace
         return CallNextHookEx(g_zoomKeyboardHook, code, message, data);
     }
 
-    void BeginZoomRestoreTransition(double releasedAt = ZoomTimeMs())
+    void BeginZoomRestoreTransition(double releasedAt, ZoomTransition transition = ZoomTransition::Restore)
     {
         if (!g_zoom.active || g_zoom.restoring || g_zoomRestorePending) return;
         g_captureZoomWheel.store(false);
-        StartZoomTransition(g_zoom, g_zoom.originalValue, releasedAt, ZoomTransition::Restore);
+        StartZoomTransition(g_zoom, g_zoom.originalValue, releasedAt, transition);
+    }
+
+    void CancelZoom(double now = ZoomTimeMs())
+    {
+        // Esc, leaving gameplay, rebinding and detach are independent of
+        // the user's Zoom key curve, even if the Zoom key is still held.
+        BeginZoomRestoreTransition(now, ZoomTransition::ForcedRestore);
     }
 
     void RecoverZoomInput()
@@ -3640,7 +3650,7 @@ namespace
             ? g_originalGetAsyncKeyState : GetAsyncKeyState;
         if (readKey(g_zoomConfig.zoomKey) & 0x8000) InterlockedExchange(&g_zoomKeyDown, 1);
         ObserveShortcut(g_zoomConfig.zoomKey, IsZoomKeyDown(), false);
-        BeginZoomRestoreTransition();
+        CancelZoom();
     }
 
     void InstallKeyboardHook()
@@ -3697,8 +3707,7 @@ namespace
             }
             if (!CompareExchangeFloat(valueAddress, g_zoom.displayedValue, nextValue))
             {
-                g_captureZoomWheel.store(false);
-                g_zoomRestorePending = true;
+                FailZoomRestore();
                 return;
             }
             g_zoom.displayedValue = nextValue;
@@ -4116,7 +4125,7 @@ namespace
             InterlockedExchange(&g_zoomKeyDown, ShortcutNeedsRelease(next.zoomKey));
             InterlockedExchange(&g_zoomReleasePassPending, 0);
             g_liveZoomKey.store(next.zoomKey);
-            BeginZoomRestoreTransition();
+            CancelZoom();
         }
         else if (retarget)
         {
@@ -5624,6 +5633,17 @@ namespace
         }
     };
 
+    bool RestoreGameplayFeatures()
+    {
+        // Attempt every independent restoration on every pass, including
+        // while the last checked FOV write is waiting for a retry.
+        const auto zoom = RestoreZoom();
+        const bool brightRestored = fullbright::Shutdown();
+        const bool dayRestored = alwaysday::Shutdown();
+        const bool nametagRestored = nametag::Shutdown();
+        return zoom != FovRestoreResult::Failed && brightRestored && dayRestored && nametagRestored;
+    }
+
     DWORD WINAPI OverlayWorker(void* startup)
     {
         // The worker owns this reference independently of the launcher.
@@ -5765,7 +5785,7 @@ namespace
                 {
                     LogZoomStatus("unsupported-build-diagnostic-detach-requested");
                     MarkWorkerClosing();
-                    InterlockedExchange(&g_stopRequested, 1);
+                    stopWhenRestored = true;
                 }
                 detachWasDown = detachDown;
             }
@@ -5867,7 +5887,7 @@ namespace
                     zoomNeedsRelease = f6Down;
                     if (g_zoom.active)
                     {
-                        BeginZoomRestoreTransition();
+                        CancelZoom();
                         SetOverlayMessage(L"Restoring original FOV", RGB(135, 255, 170));
                     }
                 }
@@ -5925,14 +5945,10 @@ namespace
                     if (!stopWhenRestored && menuReady && g_menuPainter.Ready() &&
                         FreshPresentation(GetTickCount64(), menupresent::lastFrame.load()))
                         notification.TryPublish(true);
-                    if (!g_zoom.active)
+                    stopWhenRestored = true;
+                    if (g_zoom.active)
                     {
-                        InterlockedExchange(&g_stopRequested, 1);
-                    }
-                    else
-                    {
-                        stopWhenRestored = true;
-                        BeginZoomRestoreTransition();
+                        CancelZoom();
                         SetOverlayMessage(L"Restoring FOV before module exit", RGB(255, 220, 120));
                     }
                 }
@@ -5947,7 +5963,7 @@ namespace
                 f6WasDown = f6Down;
                 if (g_zoom.active)
                 {
-                    BeginZoomRestoreTransition();
+                    CancelZoom();
                     SetOverlayMessage(L"Restoring original FOV after leaving gameplay", RGB(135, 255, 170));
                 }
 
@@ -5958,25 +5974,15 @@ namespace
                 detachWasDown = (GetAsyncKeyState(g_zoomConfig.exitKey) & 0x8000) != 0;
             }
 
-            if (foreground && g_zoomRestorePending && g_zoom.active)
+            // Shutdown retries through the full native restoration path below.
+            // A successful FOV retry alone must never authorize worker exit.
+            if (foreground && !stopWhenRestored && g_zoomRestorePending && g_zoom.active)
             {
                 const FovRestoreResult restore = RestoreZoom();
                 if (restore == FovRestoreResult::Restored)
-                {
                     SetOverlayMessage(L"Original FOV restored after retry", RGB(135, 255, 170));
-                    if (stopWhenRestored)
-                    {
-                        InterlockedExchange(&g_stopRequested, 1);
-                    }
-                }
                 else if (restore == FovRestoreResult::ValueChanged)
-                {
                     SetOverlayMessage(L"FOV changed elsewhere; value left untouched", RGB(255, 220, 120));
-                    if (stopWhenRestored)
-                    {
-                        InterlockedExchange(&g_stopRequested, 1);
-                    }
-                }
             }
 
             AdvanceZoomTransition();
@@ -5991,11 +5997,7 @@ namespace
                 !g_zoom.transitionActive)
             {
                 stopWhenRestored = true;
-                const FovRestoreResult restore = RestoreZoom();
-                const bool brightRestored = fullbright::Shutdown();
-                const bool dayRestored = alwaysday::Shutdown();
-                const bool nametagRestored = nametag::Shutdown();
-                if (restore != FovRestoreResult::Failed && nametagRestored && dayRestored && brightRestored)
+                if (RestoreGameplayFeatures())
                 {
                     LogNametagStatus("exit-restored");
                     LogAlwaysDayStatus("exit-restored");

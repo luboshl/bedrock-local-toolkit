@@ -4272,6 +4272,36 @@ namespace
         void Value(float value) { std::memcpy(memory + 1048, &value, 4); }
     };
 
+    void TestWindowLossWithPendingZoom()
+    {
+        Fixture fixture;
+        const auto game = CreateWindowExW(0, L"STATIC", nullptr, WS_POPUP, 0, 0, 50, 50, nullptr, nullptr, nullptr, nullptr);
+        Check(game != nullptr, "create a temporary game window");
+        GameWindowLifetime lifetime{game};
+        Check(CompareExchangeFloat(fixture.target.pattern, 30, kZoomMinimumFov), "own the test minimum");
+        g_zoom = {fixture.target, 70, true};
+        g_zoom.displayedValue = 70;
+        g_zoomRestorePending = false;
+        StartZoomPreset(25, 0);
+        DWORD previous = 0;
+        Check(VirtualProtect(fixture.memory, 4096, PAGE_NOACCESS, &previous), "simulate a failed checked write");
+        AdvanceZoomTransition(500);
+        DestroyWindow(game);
+        Check(!lifetime.Ended(nullptr, 1) && lifetime.Ended(nullptr, 751) && g_zoom.active &&
+            g_zoomRestorePending && !g_zoom.transitionActive && !g_captureZoomWheel.load(),
+            "a failed write retires interpolation and permits shutdown after window destruction");
+        Check(!RestoreGameplayFeatures() && g_zoomRestorePending &&
+            fullbright::stopping && alwaysday::stopping && nametag::stopping,
+            "an unreadable FOV blocks unload but not independent feature teardown");
+        Check(VirtualProtect(fixture.memory, 4096, previous, &previous), "recover the FOV fixture");
+        float values[5]{};
+        Check(RestoreGameplayFeatures() && !g_zoom.active && !g_zoomRestorePending &&
+            ReadFovPattern(fixture.target.pattern, values) && values[0] == 30 && values[2] == 70,
+            "shutdown restores the owned minimum and FOV without another foreground frame");
+        g_zoom = {};
+        ClearZoomWheelInput();
+    }
+
     void TestZoomWheelTransitionRetargeting()
     {
         Fixture fixture;
@@ -4735,6 +4765,7 @@ namespace
                 !TakeZoomWheelInput().steps && !g_zoomWheelRemainder, "a failed departure write keeps the stop blocked");
             g_zoomRestorePending = false;
             fixture.Value(stop);
+            StartZoomPreset(next.firstPersonFov, 0);
             AdvanceZoomTransition(1);
             QueueZoomWheel(direction * WHEEL_DELTA);
             Check(g_zoom.displayedValue != stop && TakeZoomWheelInput().steps == direction,
@@ -4795,7 +4826,7 @@ namespace
         Check(ScheduleZoomWheelTransition(reversing, 1, 2001) && reversing.transitionTargetValue < 13 &&
             reversing.transitionStartValue == 13 && reversing.transitionDurationMs == 125 && !reversing.restoring,
             "an inward reversal immediately moves from the displayed FOV");
-        BeginZoomRestoreTransition();
+        BeginZoomRestoreTransition(ZoomTimeMs());
         const double restoreStartedAt = g_zoom.transitionStartedAt;
         const double restoreDuration = g_zoom.transitionDurationMs;
         Check(g_zoom.transitionStartValue == kZoomMinimumFov && restoreDuration == g_zoomConfig.zoomOutDurationMs,
@@ -4882,6 +4913,34 @@ namespace
                 ReadFovPattern(fixture.target.pattern, values) && values[0] == 30 && values[1] == fov::kNativeMaximumFov,
                 "completion restores the exact native option and bounds without losing foreign changes");
         };
+
+        // Escape while held cancels Zoom before the key edge processor.
+        // A genuine release, including a queued release, uses the user's curve.
+        const auto sampleRestore = [&](bool escape, bool ease, float strength)
+        {
+            g_zoomConfig.easeOut = ease;
+            g_zoomConfig.easeOutStrength = strength;
+            begin(70, 25);
+            AdvanceZoomTransition(200);
+            const auto game = reinterpret_cast<HWND>(1);
+            ZoomPress edges;
+            if (escape) CancelZoom(200);
+            else edges.Observe(game, false, true, 200);
+            ProcessZoomKeyEdges(game, edges, escape, true, !escape, escape, ApplyZoom);
+            Check(g_zoom.restoring && g_zoom.transitionStartedAt == 200 && g_zoom.transitionDurationMs == 300,
+                "forced and key restores share the configured Out clock");
+            AdvanceZoomTransition(350);
+            const float halfway = fixture.Value();
+            finish(70);
+            return halfway;
+        };
+        const auto cancelled = sampleRestore(true, true, 1);
+        Check(cancelled == sampleRestore(true, true, 10) && cancelled == sampleRestore(true, false, 10),
+            "Esc while holding Zoom ignores Ease Out settings");
+        Check(sampleRestore(false, true, 10) > sampleRestore(false, true, 1) &&
+            sampleRestore(false, true, 1) > sampleRestore(false, false, 1),
+            "a real Zoom release uses Ease Out strength and the disabled linear curve");
+        g_zoomConfig.easeOutStrength = previous.easeOutStrength;
 
         for (const bool ease : {false, true})
         for (const float native : {108.f, 109.f, 110.f})
@@ -5399,6 +5458,7 @@ int wmain(int argc, wchar_t** argv)
         Check(!fov::ShouldRestoreZoom(true, true, false), "held Zoom key does not restore");
         Check(!fov::ShouldRestoreZoom(false, false, false), "inactive Zoom does not restore");
         Check(!fov::ShouldRestoreZoom(false, true, true), "already restoring Zoom does not restart restoration");
+        TestWindowLossWithPendingZoom();
         // This unpackaged test executable fails native build validation before
         // any worker starts. Exercise the result without invoking the DLL export.
         Check(InitializeGameMod() == 4 && g_workerState == WorkerIdle && !g_workerActive &&

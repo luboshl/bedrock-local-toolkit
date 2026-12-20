@@ -255,7 +255,7 @@ namespace
         menu->bgra = to.Empty();
         Require(MenuOverlay::Paint(menu->bgra.data(), to.width, to.height, painter, home, 0, false),
             "Cannot paint resized Home");
-        for (const int elapsed : {80, 300, 600, 5700})
+        for (const double elapsed : {80., 300., 600., notice->animation.Duration() - Notification::kSlideMs / 2})
         {
             const double time = notice->animation.start + elapsed;
             NoticeSample held;

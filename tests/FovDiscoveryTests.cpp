@@ -4833,8 +4833,76 @@ namespace
         StartZoomPreset(25, 0);
         const float atPreset = .4f - .35f * 5 / 29;
         Check(sample(0) == 1 && sample(1) < 1 &&
-            std::abs(sample(100) - (1 + atPreset) / 2) < 1e-6 && std::abs(sample(200) - atPreset) < 1e-6,
-            "sensitivity starts at native and reaches the preset on the same normalized clock");
+            std::abs(sample(100) - (1 + (atPreset - 1) * zoom::motion::KeyCurve(.5).progress)) < 1e-6 &&
+            std::abs(sample(200) - atPreset) < 1e-6,
+            "sensitivity follows the same projection progress from native to preset");
+
+        const auto start = [&](float native, float preset, bool ease) {
+            g_zoomConfig.easeOut = ease;
+            g_zoomConfig.easeOutStrength = 7;
+            g_zoom.originalValue = g_zoom.displayedValue = native;
+            fixture.Value(native);
+            g_cameraTurnScale.store(1);
+            StartZoomPreset(preset, 0);
+        };
+        const auto checkMotion = [&](int begin, int end, bool widening) {
+            auto last = ScaleZoomTurn({8, -4}, g_cameraTurnScale.load());
+            float lastFov = fixture.Value();
+            for (int ms = begin; ms <= end; ++ms)
+            {
+                const auto turn = ScaleZoomTurn({8, -4}, sample(ms));
+                Check(widening ? fixture.Value() >= lastFov && turn.yaw >= last.yaw && turn.pitch <= last.pitch :
+                    fixture.Value() <= lastFov && turn.yaw <= last.yaw && turn.pitch >= last.pitch,
+                    "both axes track the displayed angle through direction changes");
+                if (fixture.Value() == lastFov)
+                    Check(turn.yaw == last.yaw && turn.pitch == last.pitch, "an unchanged angle retains both axes");
+                last = turn;
+                lastFov = fixture.Value();
+            }
+        };
+        for (const bool ease : {false, true})
+        {
+            start(70, 25, ease);
+            const int notch = ease ? 115 : 180;
+            const int reverse = notch + (ease ? 30 : 50);
+            checkMotion(0, notch, false);
+            Check(fixture.Value() > 25 && ScheduleZoomWheelTransition(g_zoom, 1, notch),
+                "an inward notch interrupts key entry above the preset");
+            checkMotion(notch, reverse, false);
+            const float crossed = fixture.Value();
+            Check(crossed < 25 && g_cameraTurnScale.load() == ConfiguredTurnScale(crossed, g_zoomConfig) &&
+                ScheduleZoomWheelTransition(g_zoom, -1, reverse),
+                "crossing the preset consumes the native sensitivity blend before a reversal");
+            checkMotion(reverse, reverse + 300, true);
+            Check(fixture.Value() == 25 && std::abs(g_cameraTurnScale.load() - atPreset) < 1e-6,
+                "the first outward notch reaches preset sensitivity without a jump");
+
+            Check(ScheduleZoomWheelTransition(g_zoom, 100, 600), "start a deep re-press scenario");
+            checkMotion(600, 800, false);
+            BeginZoomRestoreTransition(800);
+            checkMotion(800, 830, true);
+            Check(fixture.Value() < 25, "re-press starts below the preset");
+            StartZoomPreset(25, 830);
+            checkMotion(830, 890, true);
+            Check(ScheduleZoomWheelTransition(g_zoom, 1, 890), "reverse while re-pressing at depth");
+            checkMotion(890, 920, false);
+            Check(ScheduleZoomWheelTransition(g_zoom, -1, 920), "reverse a second time during the same burst");
+            checkMotion(920, 1220, true);
+
+            for (const float native : {30.f, 70.f, 110.f})
+            {
+                start(native, kZoomMaximumFov, ease);
+                Check(sample(0) == 1 && ScheduleZoomWheelTransition(g_zoom, 1, 0),
+                    "a capped native preset starts at native sensitivity");
+                checkMotion(0, 20, false);
+                Check(g_cameraTurnScale.load() < 1 && ScheduleZoomWheelTransition(g_zoom, -1, 20),
+                    "the last native notch reverses without a delayed scale");
+                checkMotion(20, 320, true);
+                Check(g_cameraTurnScale.load() == 1, "the native ceiling reaches full scale before restoration");
+            }
+        }
+        start(70, 25, true);
+        sample(200);
         // Reverse a multi-notch burst before it settles. A time-only turn
         // blend can still be decreasing while the displayed FOV is widening.
         for (const auto preset : {25.f, 45.f, 70.f})
@@ -4900,7 +4968,7 @@ namespace
         Check(returning > deeper, "outward scroll increases the turn scale during motion");
         BeginZoomRestoreTransition(550);
         const auto duration = g_zoom.transitionDurationMs;
-        Check(sample(550) == returning && std::abs(sample(550 + duration / 2) - (1 + returning) / 2) < 1e-6,
+        Check(sample(550) == returning && sample(550 + duration / 2) > returning && g_cameraTurnScale.load() < 1,
             "release starts without a jump and moves toward native sensitivity");
         const auto restart = g_cameraTurnScale.load();
         StartZoomPreset(25, 550 + duration / 2);
@@ -5445,6 +5513,22 @@ namespace
             AdvanceZoomTransition(time + duration);
             Check(!g_zoom.transitionActive && fixture.Value() == capped, "live retargeting finishes on time");
         }
+        const auto previousScale = ZoomCameraScale(g_zoom, g_zoomConfig);
+        g_cameraTurnScale.store(previousScale);
+        next.firstPersonFov = 25;
+        ApplyLiveZoomConfig(next);
+        const auto editedAt = g_zoom.transitionStartedAt;
+        Check(ZoomCameraScale(g_zoom, g_zoomConfig) == previousScale,
+            "a live preset edit retains the published scale at the retarget");
+        AdvanceZoomTransition(editedAt + 25);
+        const auto during = ZoomCameraScale(g_zoom, g_zoomConfig);
+        g_cameraTurnScale.store(during);
+        Check(during < previousScale && ScheduleZoomWheelTransition(g_zoom, 1, editedAt + 25) &&
+            ZoomCameraScale(g_zoom, g_zoomConfig) == during, "wheel input can interrupt a live preset edit continuously");
+        AdvanceZoomTransition(editedAt + 150);
+        Check(fixture.Value() < 25 && ZoomCameraScale(g_zoom, g_zoomConfig) ==
+            ConfiguredTurnScale(fixture.Value(), g_zoomConfig), "a live edit rejoins the new profile by the preset");
+        g_cameraTurnScale.store(1);
         for (const SHORT direction : {SHORT{-1}, SHORT{1}})
         {
             const auto stop = direction > 0 ? kZoomMinimumFov : 70.f;

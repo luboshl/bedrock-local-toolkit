@@ -6,6 +6,7 @@
 namespace zoom::motion
 {
     constexpr int kDefaultStrength = 7;
+    constexpr float kWheelDegrees = 10.f;
     constexpr unsigned kDefaultInMs = 200;
     constexpr unsigned kDefaultOutMs = 300;
     constexpr double kFovHalfAngleRadians = 0.0087266462599716478846;
@@ -95,7 +96,7 @@ namespace zoom::motion
     inline float WheelTarget(float from, float limit, long steps)
     {
         constexpr float pivot = 25.f;
-        constexpr double degrees = 10.;
+        constexpr double degrees = kWheelDegrees;
         const double projection = LogFovProjection(pivot);
         const double unit = 3 * (projection - LogFovProjection(pivot - float(degrees / 3)));
         const auto position = [&](float fov) {

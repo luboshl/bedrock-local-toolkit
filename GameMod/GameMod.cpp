@@ -174,7 +174,6 @@ namespace
         float displayedValue = 0.0f;
         float presetValue = kZoomMaximumFov;
         float startScale = 1;
-        double elapsedFraction = 0;
         bool easeOut = true;
         float easeOutStrength = zoom::motion::kDefaultStrength;
         float transitionStartValue = 0.0f;
@@ -204,47 +203,44 @@ namespace
         return static_cast<float>((offset + 50) / 100.);
     }
 
-    float WheelTurnScale(const FovZoomState& zoom, const ZoomConfig& config)
+    float TurnScaleAtFov(const FovZoomState& zoom, const ZoomConfig& config, float shown)
     {
-        const float from = zoom.transitionStartValue;
-        const float to = zoom.transitionTargetValue;
-        const float shown = zoom.displayedValue;
-        if (shown == from || from == to) return zoom.startScale;
-        const auto blend = [](float start, float end, double progress) {
-            return static_cast<float>(start + (double(end) - start) * std::clamp(progress, 0., 1.));
-        };
+        const float native = (std::min)(zoom.originalValue, kZoomMaximumFov);
+        if (!native) return ConfiguredTurnScale(shown, config);
+        if (shown >= native) return 1;
 
-        // At a preset equal to the native view, bridge the last notch to
-        // native sensitivity. A reversal inside it starts at the applied scale.
-        float joinLimit = to;
-        if (to == zoom.originalValue)
-        {
-            const float edge = zoom::motion::WheelTarget(to, kZoomMinimumFov, 1);
-            if (from >= edge) return blend(zoom.startScale, 1, (shown - from) / (to - from));
-            if (shown >= edge) return blend(ConfiguredTurnScale(edge, config), 1, (shown - edge) / (to - edge));
-            joinLimit = edge;
-        }
+        // A capped preset has no entry interval. Reserve the final half
+        // angular step for native sensitivity, inside the last wheel notch.
+        const float preset = zoom.presetValue < native ? zoom.presetValue :
+            native - zoom::motion::kWheelDegrees / 2;
+        if (shown <= preset) return ConfiguredTurnScale(shown, config);
 
-        // A wheel event can interrupt key motion or leave a native preset.
-        // Rejoin the configured mapping within one notch. Ordinary wheel
-        // samples follow the displayed degrees exactly, including above 30.
-        if (zoom.startScale != ConfiguredTurnScale(from, config))
-        {
-            const float edge = zoom::motion::WheelTarget(from, joinLimit, 1);
-            const double progress = (shown - from) / (edge - from);
-            if (progress < 1) return blend(zoom.startScale, ConfiguredTurnScale(edge, config), progress);
-        }
-        return ConfiguredTurnScale(shown, config);
+        // Entry, wheel travel and restoration share the same scale at each
+        // displayed angle. Crossing the preset cannot leave a pending blend.
+        const double start = LogFovProjection(preset);
+        const double fraction = (LogFovProjection(shown) - start) / (LogFovProjection(native) - start);
+        const double scale = ConfiguredTurnScale(preset, config);
+        return static_cast<float>(scale + (1 - scale) * fraction);
     }
 
     float ZoomCameraScale(const FovZoomState& zoom, const ZoomConfig& config)
     {
-        if (zoom.transitionActive && zoom.transition == ZoomTransition::Wheel)
-            return WheelTurnScale(zoom, config);
-        const float target = zoom.transitionActive ? zoom.transitionTargetValue : zoom.displayedValue;
-        const float scale = zoom.restoring || target == zoom.originalValue ? 1.f : ConfiguredTurnScale(target, config);
-        if (!zoom.transitionActive) return scale;
-        return static_cast<float>(zoom.startScale + (double(scale) - zoom.startScale) * zoom.elapsedFraction);
+        const auto scaleAt = [&](float angle) { return TurnScaleAtFov(zoom, config, angle); };
+        const float shown = zoom.displayedValue;
+        const float from = zoom.transitionStartValue;
+        if (!zoom.transitionActive || zoom.startScale == scaleAt(from))
+            return scaleAt(shown);
+
+        // A live edit can change the mapping under the last published
+        // sample. Join the new mapping by the preset, even if a wheel
+        // adjustment interrupts the edit and targets a deeper angle.
+        float join = zoom.transitionTargetValue;
+        if ((from > zoom.presetValue && join < zoom.presetValue) ||
+            (from < zoom.presetValue && join > zoom.presetValue)) join = zoom.presetValue;
+        if (join == from) return scaleAt(shown);
+        const double progress = (double(shown) - from) / (join - from);
+        if (progress >= 1) return scaleAt(shown);
+        return static_cast<float>(zoom.startScale + (scaleAt(join) - double(zoom.startScale)) * (std::max)(0., progress));
     }
 
     zoom::motion::Sample SampleZoomCurve(const FovZoomState& zoom, double t)
@@ -279,7 +275,6 @@ namespace
         zoom.easeOut = !configurable || g_zoomConfig.easeOut;
         zoom.easeOutStrength = g_zoomConfig.easeOutStrength;
         zoom.startScale = g_cameraTurnScale.load();
-        zoom.elapsedFraction = 0;
         // Native settings can extend beyond the responsive camera range.
         // Keep displayedValue as the exact CAS expectation until the first write.
         zoom.transitionStartValue = (std::min)(zoom.displayedValue, kZoomMaximumFov);
@@ -4119,8 +4114,6 @@ namespace
                 LogZoomStatus(g_zoom.restoring ? "zoom-restore-first-fov-write" : "zoom-transition-first-fov-write");
         }
 
-        g_zoom.elapsedFraction = complete || !g_zoom.transitionDurationMs ? 1. :
-            std::clamp((now - g_zoom.transitionStartedAt) / g_zoom.transitionDurationMs, 0., 1.);
         if (complete)
         {
             g_zoom.transitionActive = false;

@@ -4279,8 +4279,8 @@ namespace
                 {
                     const double sample = LogFovProjection(InterpolateZoomFov(zoom, step * zoom.transitionDurationMs / 20));
                     const double delta = (sample - last) / (zoom.transitionTargetProjection - zoom.transitionStartProjection);
-                    Check(delta >= 0 && (step <= 12 ? delta + .00002 >= speed : step == 13 || delta <= speed + .00002),
-                        "press and release move monotonically and decelerate over the final 40 percent");
+                    Check(delta > 0 && (step == 1 || delta < speed),
+                        "press and release slow down from the first projection step");
                     speed = delta;
                     last = sample;
                 }
@@ -5203,15 +5203,23 @@ namespace
                 "wheel depth cannot alter the release duration or its visible origin");
         }
         using zoom::motion::KeyCurve;
-        Check(KeyCurve(.75, 1).progress < .76 && KeyCurve(.75, 10).progress > .89 &&
-            KeyCurve(.95, 10).slope < .2, "strength controls a pronounced final slowdown");
+        Check(std::abs(KeyCurve(.5, 1).progress - .515) < 1e-12 &&
+            std::abs(KeyCurve(.5, 5).progress - .675) < 1e-12 &&
+            KeyCurve(.5, 10).progress == .875 && KeyCurve(1, 10).slope == 0,
+            "strength ranges from nearly linear to full cubic ease-out");
         g_zoomConfig.transitionDurationMs = g_zoomConfig.zoomOutDurationMs = 150;
         for (int strength = 1; strength <= 10; ++strength)
         {
-            Check(KeyCurve(0, strength).slope == 1 &&
-                KeyCurve(.59, strength).slope < KeyCurve(.6, strength).slope &&
-                KeyCurve(.61, strength).slope < KeyCurve(.6, strength).slope,
-                "every strength starts at the same speed and begins decelerating at 60 percent");
+            auto last = KeyCurve(0, strength);
+            Check(last.slope > 1, "every enabled strength starts faster than linear");
+            for (int step = 1; step <= 100; ++step)
+            {
+                const auto sample = KeyCurve(step / 100., strength);
+                const double speed = (sample.progress - last.progress) * 100;
+                Check(last.slope > speed && speed > sample.slope && sample.slope >= 0,
+                    "projection speed decreases continuously from the first step through the last");
+                last = sample;
+            }
             for (const bool ease : {false, true})
             for (const bool release : {false, true})
             {
@@ -5496,6 +5504,41 @@ namespace
                 ReadFovPattern(fixture.target.pattern, values) && values[0] == 30 && values[1] == fov::kNativeMaximumFov,
                 "completion restores the exact native option and bounds without losing foreign changes");
         };
+
+        // Sample actual option writes at 60 Hz. A final float can round to
+        // the endpoint early, but only the clock may finish the transition.
+        for (const int strength : {0, 1, 5, 10})
+        {
+            g_zoomConfig.easeOut = strength != 0;
+            g_zoomConfig.easeOutStrength = strength ? float(strength) : 10.f;
+            begin(70, 25);
+            for (int frame = 1; frame < 12; ++frame)
+            {
+                const float last = fixture.Value();
+                const double elapsed = frame * 1000. / 60;
+                AdvanceZoomTransition(elapsed);
+                Check(g_zoom.transitionActive && last > fixture.Value() && fixture.Value() > 25,
+                    "every press progresses immediately and keeps moving through frame eleven");
+                if (!strength)
+                    Check(fixture.Value() == zoom::motion::ProjectedFov(
+                        LogFovProjection(70), LogFovProjection(25), elapsed / 200),
+                        "disabled easing matches v1.5.17 at 60 Hz");
+            }
+            AdvanceZoomTransition(200);
+            Check(!g_zoom.transitionActive && fixture.Value() == 25, "all presses finish on frame twelve");
+            BeginZoomRestoreTransition(200);
+            for (int frame = 1; frame < 18; ++frame)
+            {
+                const float last = fixture.Value();
+                AdvanceZoomTransition(200 + frame * 1000. / 60);
+                Check(g_zoom.transitionActive && last < fixture.Value() && fixture.Value() < 70,
+                    "all releases move continuously through frame seventeen");
+            }
+            AdvanceZoomTransition(499.9);
+            Check(g_zoom.transitionActive && g_zoom.transitionDurationMs == 300,
+                "rounding the final FOV cannot shorten the configured release");
+            finish(70);
+        }
 
         // Escape while held cancels Zoom before the key edge processor.
         // A genuine release, including a queued release, uses the user's curve.

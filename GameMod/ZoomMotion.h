@@ -25,22 +25,14 @@ namespace zoom::motion
         double slope;
     };
 
-    // Start at the linear speed for every strength. A gentle run-up over
-    // the first 60% pays for the deceleration over the remaining 40%.
-    // Integrating the two linear speed segments gives unit area at every
-    // strength. Sample the tail backwards to land exactly on the target.
+    // Blend linear travel with cubic ease-out, 1 - (1 - t)^3.
+    // Strength weights the curve and its derivative on the same normalized clock.
     inline Sample KeyCurve(double t, double strength = 5)
     {
-        constexpr double tail = .4, start = 1 - tail;
         const double amount = .04 + .96 * (std::clamp(strength, 1., 10.) - 1) / 9;
-        if (t <= start)
-        {
-            const double gain = amount * tail * t / start;
-            return {t * (1 + gain / 2), 1 + gain};
-        }
         const double remaining = 1 - t;
-        const double gain = amount * (1 + tail) * remaining / tail;
-        return {1 - remaining * (1 - amount + gain / 2), 1 - amount + gain};
+        return {t + amount * t * remaining * (2 - t),
+            1 - amount + 3 * amount * remaining * remaining};
     }
 
     // Interrupted gameplay retains its fixed restoration profile, independently

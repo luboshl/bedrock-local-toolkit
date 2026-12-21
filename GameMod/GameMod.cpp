@@ -58,8 +58,6 @@ namespace
     constexpr float kDefaultThirdPersonZoomFov = 29.0f;
     constexpr float kZoomMinimumFov = fov::kMinimumZoomFov;
     constexpr float kZoomMaximumFov = fov::kMaximumZoomFov;
-    constexpr float kZoomWheelStep = 5.0f / 1.5f;
-    using zoom::motion::kFovHalfAngleRadians;
     using zoom::motion::LogFovProjection;
 
     double PerformanceTimeMs(LARGE_INTEGER counter)
@@ -97,11 +95,10 @@ namespace
         ULONGLONG transitionDurationMs = zoom::motion::kDefaultInMs;
         ULONGLONG zoomOutDurationMs = zoom::motion::kDefaultOutMs;
         bool easeOut = true;
-        float easeOutStrength = 5;
+        float easeOutStrength = zoom::motion::kDefaultStrength;
         bool showCurrentFov = false;
         bool zoomInEnabled = true;
         bool zoomOutEnabled = true;
-        float sensitivityAtFov100 = 30.0f;
         float sensitivityAtFov30 = -10.0f;
         float sensitivityAtFov1 = -45.0f;
         bool cameraSmoothingEnabled = false;
@@ -120,6 +117,7 @@ namespace
     ZoomConfig g_zoomConfig;
     std::atomic<int> g_liveZoomKey{'T'};
     std::atomic<float> g_liveSmoothingStrength{0};
+    std::atomic<float> g_cameraTurnScale{1.0f};
 
     bool ZoomFovForPerspective(const ZoomConfig& config, int perspective, float& target)
     {
@@ -174,9 +172,11 @@ namespace
         float originalMinimumValue = 30.0f;
         float originalMaximumValue = fov::kNativeMaximumFov;
         float displayedValue = 0.0f;
-        float presetValue = 0;
+        float presetValue = kZoomMaximumFov;
+        float startScale = 1;
+        double elapsedFraction = 0;
         bool easeOut = true;
-        float easeOutStrength = 5;
+        float easeOutStrength = zoom::motion::kDefaultStrength;
         float transitionStartValue = 0.0f;
         float transitionTargetValue = 0.0f;
         double transitionStartProjection = 0.0;
@@ -198,18 +198,13 @@ namespace
 
     float ZoomCameraScale(const FovZoomState& zoom, const ZoomConfig& config)
     {
-        const double fov = std::clamp<double>(zoom.displayedValue, 1, 100);
-        const double middle = config.sensitivityAtFov30;
-        const double offset = fov <= 30
-            ? middle + (config.sensitivityAtFov1 - middle) * ((30 - fov) / 29)
-            : middle + (config.sensitivityAtFov100 - middle) * ((fov - 30) / 70);
-        const double scale = (offset + 50) / 100.0;
-        if (!zoom.restoring) return static_cast<float>(scale);
-        const double projectionRange = zoom.transitionTargetProjection - zoom.transitionStartProjection;
-        if (projectionRange == 0) return 1.0f;
-        const double progress = std::clamp(
-            (LogFovProjection(zoom.displayedValue) - zoom.transitionStartProjection) / projectionRange, 0.0, 1.0);
-        return static_cast<float>(scale + (1.0 - scale) * progress * progress);
+        const float target = zoom.transitionActive ? zoom.transitionTargetValue : zoom.displayedValue;
+        const double depth = std::clamp((30. - target) / 29., 0., 1.);
+        const double offset = config.sensitivityAtFov30 +
+            (config.sensitivityAtFov1 - config.sensitivityAtFov30) * depth;
+        const double scale = zoom.restoring || target == zoom.originalValue ? 1. : (offset + 50) / 100.;
+        if (!zoom.transitionActive) return static_cast<float>(scale);
+        return static_cast<float>(zoom.startScale + (scale - zoom.startScale) * zoom.elapsedFraction);
     }
 
     zoom::motion::Sample SampleZoomCurve(const FovZoomState& zoom, double t)
@@ -219,7 +214,7 @@ namespace
         if (zoom.transition == ZoomTransition::ForcedRestore) return zoom::motion::ForcedRestoreCurve(t);
         if (zoom.transition == ZoomTransition::LivePreset) return zoom::motion::LivePresetCurve(t);
         return zoom.transition == ZoomTransition::Wheel ?
-            zoom::motion::WheelCurve(t, zoom.initialSlope) :
+            zoom::motion::WheelCurve(t, zoom.easeOutStrength, zoom.initialSlope) :
             zoom::motion::KeyCurve(t, zoom.easeOutStrength);
     }
 
@@ -235,24 +230,31 @@ namespace
                 SampleZoomCurve(zoom, t).slope / zoom.transitionDurationMs;
         }
         const bool restoring = transition == ZoomTransition::Restore || transition == ZoomTransition::ForcedRestore;
-        if (!wheel && !restoring) zoom.presetValue = target;
-        const bool keyEdge = transition == ZoomTransition::Restore || transition == ZoomTransition::Preset;
-        zoom.easeOut = !keyEdge || g_zoomConfig.easeOut;
-        zoom.easeOutStrength = keyEdge ? g_zoomConfig.easeOutStrength : 5;
+        if (!wheel && !restoring)
+        {
+            if (zoom.originalValue > 0) target = (std::min)(target, zoom.originalValue);
+            zoom.presetValue = target;
+        }
+        const bool configurable = wheel || transition == ZoomTransition::Restore || transition == ZoomTransition::Preset;
+        zoom.easeOut = !configurable || g_zoomConfig.easeOut;
+        zoom.easeOutStrength = g_zoomConfig.easeOutStrength;
+        zoom.startScale = g_cameraTurnScale.load();
+        zoom.elapsedFraction = 0;
         // Native settings can extend beyond the responsive camera range.
         // Keep displayedValue as the exact CAS expectation until the first write.
         zoom.transitionStartValue = (std::min)(zoom.displayedValue, kZoomMaximumFov);
         zoom.transitionTargetValue = (std::min)(target, kZoomMaximumFov);
         zoom.transitionStartProjection = LogFovProjection(zoom.transitionStartValue);
         zoom.transitionTargetProjection = LogFovProjection(zoom.transitionTargetValue);
-        // Key edges own their durations even for presets wider than the native view.
+        // The Out switch still controls restoration, regardless of its depth.
         const bool outward = restoring ||
             ((wheel || transition == ZoomTransition::LivePreset) && target > zoom.displayedValue);
         const bool enabled = outward ? g_zoomConfig.zoomOutEnabled : g_zoomConfig.zoomInEnabled;
         const double inMs = static_cast<double>(g_zoomConfig.transitionDurationMs);
         const double outMs = static_cast<double>(g_zoomConfig.zoomOutDurationMs);
         zoom.transitionDurationMs = !enabled || zoom.transitionTargetValue == zoom.transitionStartValue ? 0. :
-            outward ? outMs : inMs;
+            transition == ZoomTransition::Restore ? zoom::motion::ReleaseDuration(zoom.transitionStartValue,
+                zoom.presetValue, kZoomMinimumFov, inMs, outMs) : outward ? outMs : inMs;
         const double range = zoom.transitionTargetProjection - zoom.transitionStartProjection;
         zoom.initialSlope = !wheel || range == 0 ? 0 :
             std::clamp(velocity * zoom.transitionDurationMs / range, 0., 4.);
@@ -269,16 +271,20 @@ namespace
         if (elapsedMs <= 0) return zoom.transitionStartValue;
 
         const double eased = SampleZoomCurve(zoom, elapsedMs / zoom.transitionDurationMs).progress;
-        return zoom::motion::ProjectedFov(zoom.transitionStartProjection, zoom.transitionTargetProjection, eased);
+        const float sample = zoom::motion::ProjectedFov(zoom.transitionStartProjection, zoom.transitionTargetProjection, eased);
+        // Keep the exact endpoint for the deadline, even when the last
+        // samples of a strong ease would round to it in float precision.
+        return sample == zoom.transitionTargetValue ?
+            std::nextafter(sample, zoom.transitionStartValue) : sample;
     }
 
     bool ScheduleZoomWheelTransition(FovZoomState& zoom, LONG steps, double startedAt)
     {
         // A wide native view may still be above the wheel ceiling as a
         // press begins. Outward input cannot turn into an inward retarget.
-        if (steps == 0 || (steps < 0 && zoom.displayedValue >= kZoomMaximumFov)) return false;
+        if (steps == 0 || (steps < 0 && zoom.displayedValue >= zoom.presetValue)) return false;
         const float direction = steps < 0 ? 1.f : -1.f;
-        const float limit = steps < 0 ? kZoomMaximumFov : kZoomMinimumFov;
+        const float limit = steps < 0 ? zoom.presetValue : kZoomMinimumFov;
         // Retarget from the last successful write. Only unspent travel from
         // live wheel input in the same direction survives a new notch. Never
         // inherit a preset, a completed step or motion in the other direction.
@@ -286,15 +292,9 @@ namespace
         if (zoom.transitionActive && zoom.transition == ZoomTransition::Wheel &&
             (zoom.transitionTargetValue - zoom.displayedValue) * direction > 0)
             nextValue = zoom.transitionTargetValue;
-        const double projectionStep = LogFovProjection(25.f) - LogFovProjection(25.f - kZoomWheelStep);
-        for (LONG remaining = steps; remaining != 0 && nextValue != limit; remaining += steps < 0 ? 1 : -1)
-        {
-            const float projected = static_cast<float>(
-                std::atan(std::exp(LogFovProjection(nextValue) + direction * projectionStep)) / kFovHalfAngleRadians);
-            const float angular = nextValue + direction * kZoomWheelStep;
-            nextValue = steps < 0 ? (std::min)({limit, projected, angular})
-                : (std::max)({limit, projected, angular});
-        }
+        // Scrolling during entry selects a depth below the preset without
+        // snapping the displayed option to it.
+        nextValue = zoom::motion::WheelTarget((std::min)(nextValue, zoom.presetValue), limit, steps);
         if (nextValue == zoom.displayedValue) return false;
         if (zoom.transitionActive && zoom.transition == ZoomTransition::Wheel && nextValue == zoom.transitionTargetValue)
             return false; // Repeated input near a limit must not restart its ease-out.
@@ -664,9 +664,9 @@ namespace
     bool g_approachingWheelLimit = false;
     std::mutex g_zoomWheelMutex;
 
-    LONG WheelLimitDirection(float fov)
+    LONG WheelLimitDirection(float fov, float preset)
     {
-        return fov == kZoomMinimumFov ? 1 : fov >= kZoomMaximumFov ? -1 : 0;
+        return fov == kZoomMinimumFov ? 1 : fov >= preset ? -1 : 0;
     }
 
     bool QueuedReversalLocked(LONG direction)
@@ -678,9 +678,9 @@ namespace
     {
         // A scheduled departure still displays the old stop until its first
         // successful write. Only wheel travel can saturate an unfinished target.
-        const LONG reached = WheelLimitDirection(zoom.displayedValue);
+        const LONG reached = WheelLimitDirection(zoom.displayedValue, zoom.presetValue);
         const LONG approaching = zoom.transitionActive && zoom.transition == ZoomTransition::Wheel
-            ? WheelLimitDirection(zoom.transitionTargetValue) : 0;
+            ? WheelLimitDirection(zoom.transitionTargetValue, zoom.presetValue) : 0;
         const LONG blocked = reached ? reached : approaching;
         g_approachingWheelLimit = !reached && blocked;
         const auto pendingDirection = static_cast<long long>(blocked) * g_pendingZoomWheel.steps;
@@ -711,7 +711,7 @@ namespace
         std::lock_guard lock(g_zoomWheelMutex);
         g_pendingZoomWheel = {};
         g_zoomWheelRemainder = 0;
-        g_blockedWheelDirection = WheelLimitDirection(displayedFov);
+        g_blockedWheelDirection = WheelLimitDirection(displayedFov, g_zoom.presetValue);
         g_approachingWheelLimit = false;
     }
 
@@ -865,7 +865,6 @@ namespace
     ImportAddressPatch g_inputImportPatches[256];
     unsigned int g_inputImportPatchCount = 0;
     bool g_zoomRestorePending = false;
-    std::atomic<float> g_cameraTurnScale{1.0f};
     std::atomic<DWORD> g_zoomWorkerThread{0};
 
     void WakeZoomWorker()
@@ -1473,8 +1472,7 @@ namespace
             }
             else if (!readValue(L"Zoom", L"SensitivityOffsetAtFov30", value)) return false;
         }
-        if (!sensitivity(L"SensitivityOffsetAtFov100", L"SensitivityAtFov100", loaded.sensitivityAtFov100) ||
-            !readZoomFloat(L"SensitivityOffsetAtFov30", -50, 50, loaded.sensitivityAtFov30) ||
+        if (!readZoomFloat(L"SensitivityOffsetAtFov30", -50, 50, loaded.sensitivityAtFov30) ||
             !sensitivity(L"SensitivityOffsetAtFov1", L"SensitivityAtFov1", loaded.sensitivityAtFov1)) return false;
         const auto readDuration = [&](const wchar_t* key, const wchar_t* legacy, ULONGLONG& target)
         {
@@ -1987,8 +1985,8 @@ namespace
 
     void StartZoomPreset(float target, double startedAt)
     {
-        ClearZoomWheelInput(g_zoom.displayedValue);
         StartZoomTransition(g_zoom, target, startedAt);
+        ClearZoomWheelInput(g_zoom.displayedValue);
         g_captureZoomWheel.store(true);
     }
 
@@ -4055,16 +4053,16 @@ namespace
         if (nextValue != g_zoom.displayedValue)
         {
             const uintptr_t valueAddress = g_zoom.target.pattern + sizeof(float) * 2;
-            // A float sample can reach the limit before the timer expires.
             // Serialize arrival and departure writes with incoming notches.
             std::unique_lock limitLock(g_zoomWheelMutex, std::defer_lock);
-            const LONG arriving = WheelLimitDirection(nextValue);
-            if (!g_zoom.restoring && (arriving || WheelLimitDirection(g_zoom.displayedValue)))
+            const LONG arriving = WheelLimitDirection(nextValue, g_zoom.presetValue);
+            const LONG previous = WheelLimitDirection(g_zoom.displayedValue, g_zoom.presetValue);
+            if (!g_zoom.restoring && (arriving || previous))
             {
                 limitLock.lock();
                 // A reversal queued since the last drain supersedes this endpoint.
                 // Leave the displayed FOV unchanged for the next validated drain.
-                if (arriving && arriving != WheelLimitDirection(g_zoom.displayedValue) && QueuedReversalLocked(arriving)) return;
+                if (arriving && arriving != previous && QueuedReversalLocked(arriving)) return;
             }
             if (!CompareExchangeFloat(valueAddress, g_zoom.displayedValue, nextValue))
             {
@@ -4081,6 +4079,8 @@ namespace
                 LogZoomStatus(g_zoom.restoring ? "zoom-restore-first-fov-write" : "zoom-transition-first-fov-write");
         }
 
+        g_zoom.elapsedFraction = complete || !g_zoom.transitionDurationMs ? 1. :
+            std::clamp((now - g_zoom.transitionStartedAt) / g_zoom.transitionDurationMs, 0., 1.);
         if (complete)
         {
             g_zoom.transitionActive = false;
@@ -4499,8 +4499,8 @@ namespace
         }
         else if (retarget)
         {
-            ClearZoomWheelInput(g_zoom.displayedValue);
             StartZoomTransition(g_zoom, target, ZoomTimeMs(), ZoomTransition::LivePreset);
+            ClearZoomWheelInput(g_zoom.displayedValue);
         }
     }
 
@@ -4539,7 +4539,6 @@ namespace
         case MenuOutEnabled: return {L"Zoom", L"ZoomOutAnimationEnabled", double(config.zoomOutEnabled), 0, 1, 0};
         case MenuTransition: return {L"Zoom", L"ZoomInDurationMs", 10. * DurationUnits(unsigned(config.transitionDurationMs)), 10, 500, 10};
         case MenuZoomOutDuration: return {L"Zoom", L"ZoomOutDurationMs", 10. * DurationUnits(unsigned(config.zoomOutDurationMs)), 10, 500, 10};
-        case MenuSensitivity100: return {L"Zoom", L"SensitivityOffsetAtFov100", config.sensitivityAtFov100, -50, 50, 1};
         case MenuSensitivity30: return {L"Zoom", L"SensitivityOffsetAtFov30", config.sensitivityAtFov30, -50, 50, 1};
         case MenuSensitivity1: return {L"Zoom", L"SensitivityOffsetAtFov1", config.sensitivityAtFov1, -50, 50, 0.1};
         case MenuSmoothing: return {L"Zoom", L"CameraSmoothingEnabled", double(config.cameraSmoothingEnabled), 0, 1, 0};
@@ -4595,7 +4594,6 @@ namespace
         case MenuShowCurrentFov: nextConfig.showCurrentFov = next != 0; break;
         case MenuInEnabled: nextConfig.zoomInEnabled = next != 0; break;
         case MenuOutEnabled: nextConfig.zoomOutEnabled = next != 0; break;
-        case MenuSensitivity100: nextConfig.sensitivityAtFov100 = static_cast<float>(next); break;
         case MenuSensitivity30: nextConfig.sensitivityAtFov30 = static_cast<float>(next); break;
         case MenuSensitivity1: nextConfig.sensitivityAtFov1 = static_cast<float>(next); break;
         case MenuSmoothing: nextConfig.cameraSmoothingEnabled = next != 0; break;
@@ -4729,7 +4727,7 @@ namespace
         if (key == VK_RETURN)
         {
             wchar_t* end = nullptr;
-            const double value = row == MenuSensitivity100 || row == MenuSensitivity30 || row == MenuSensitivity1 ?
+            const double value = row == MenuSensitivity30 || row == MenuSensitivity1 ?
                 std::wcstof(g_menuEditValue.c_str(), &end) : std::wcstod(g_menuEditValue.c_str(), &end);
             if (end == g_menuEditValue.c_str() || *end)
                 g_menuFeedback = L"Enter a number.";

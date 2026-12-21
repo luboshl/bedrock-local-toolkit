@@ -125,13 +125,19 @@ namespace
         number(MenuTransition, 200, 0, 500);
         number(MenuZoomOutDuration, 300, 0, 500);
 #endif
+#ifndef VISUAL_ZOOM_DEPTH
         number(MenuSensitivity100, 30, -50, 50);
+#endif
         number(MenuSensitivity30, -10, -50, 50);
         number(MenuSensitivity1, -45, -50, 50);
         number(MenuSmoothingStrength, 10, 1, 10);
         number(MenuFpsSize, 32, 12, 48);
 #ifdef VISUAL_PAGE_LAYERS
+#ifdef VISUAL_ZOOM_DEPTH
+        number(MenuEaseStrength, zoom::motion::kDefaultStrength, 1, 10);
+#else
         number(MenuEaseStrength, 5, 1, 10);
+#endif
         number(MenuFpsX, 0, 0, 100);
         number(MenuFpsY, 0, 0, 100);
 #endif
@@ -146,7 +152,7 @@ namespace
     bool IsZoomMotion(const std::wstring& scene)
     {
         return scene == L"zoom-in" || scene == L"zoom-out" || scene == L"zoom-partial" ||
-            scene == L"zoom-deep" || scene == L"zoom-linear" || scene == L"zoom-gentle" || scene == L"zoom-strong";
+            scene == L"zoom-wheel" || scene == L"zoom-deep" || scene == L"zoom-linear" || scene == L"zoom-gentle" || scene == L"zoom-strong";
     }
 
     // Reuse the production DIB raster and blend factor without creating a popup.
@@ -211,6 +217,9 @@ namespace
         const auto projection = [&](float from, float to, double progress)
         {
             double fraction = scene == L"zoom-linear" ? progress : KeyCurve(progress).progress;
+#ifdef VISUAL_ZOOM_DEPTH
+            if (scene == L"zoom-wheel") fraction = WheelCurve(progress, kDefaultStrength, 0).progress;
+#endif
 #ifdef VISUAL_EASE_STRENGTH
             if (scene == L"zoom-gentle" || scene == L"zoom-strong")
                 fraction = KeyCurve(progress, scene == L"zoom-gentle" ? 1 : 10).progress;
@@ -222,14 +231,21 @@ namespace
         const bool entering = scene == L"zoom-in" || scene == L"zoom-linear" ||
             scene == L"zoom-gentle" || scene == L"zoom-strong";
         const float start = entering ? normal : scene == L"zoom-deep" ? 5.f : scene == L"zoom-partial" ? projection(normal, preset, .2) : preset;
-#ifdef VISUAL_MAIN_COLOR
+#ifdef VISUAL_ZOOM_DEPTH
+        const bool wheel = scene == L"zoom-wheel";
+        const double duration = entering || wheel ? kDefaultInMs : ReleaseDuration(start, preset, 5, kDefaultInMs, kDefaultOutMs);
+#elif defined(VISUAL_MAIN_COLOR)
         const double duration = entering ? kDefaultInMs : kDefaultOutMs;
 #elif defined(VISUAL_ZOOM_SETTINGS)
         const double duration = entering ? kDefaultInMs : ReleaseDuration(normal, start, preset, 5, kDefaultInMs, kDefaultOutMs);
 #else
         const double duration = entering ? kDefaultInMs : kDefaultOutMs * ReleaseFraction(normal, start, preset);
 #endif
-        const float fov = projection(start, entering ? preset : normal, (std::min)(1., elapsed / duration));
+        float end = entering ? preset : normal;
+#ifdef VISUAL_ZOOM_DEPTH
+        if (wheel) end = WheelTarget(preset, 5, 1);
+#endif
+        const float fov = projection(start, end, (std::min)(1., elapsed / duration));
         const float crop = float(std::exp(LogFovProjection(fov) - LogFovProjection(normal)));
         auto image = size.Empty();
         Gdiplus::Bitmap source(size.width, size.height, size.width * 4, PixelFormat32bppRGB,
@@ -701,6 +717,9 @@ int wmain(int argc, wchar_t** argv)
 #endif
 #ifdef VISUAL_EASE_STRENGTH
         for (auto scene : {L"zoom-gentle", L"zoom-strong"}) scenes.emplace_back(scene);
+#ifdef VISUAL_ZOOM_DEPTH
+        scenes.emplace_back(L"zoom-wheel");
+#endif
 #endif
         for (auto scene : {L"zoom-deep", L"zoom-linear", L"hud-dpi", L"zoom-switches", L"suspend"}) scenes.emplace_back(scene);
 #endif

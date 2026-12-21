@@ -114,7 +114,7 @@ try
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
     Check(Find(defaults.ShortcutsFields, "ClientMenu").Value == "6" &&
-          Find(defaults.ZoomFields, "EaseOutStrength").Value == "5" &&
+          Find(defaults.ZoomFields, "EaseOutStrength").Value == "7" &&
           Find(defaults.FpsFields, "x_position").Value == "0" && Find(defaults.FpsFields, "y_position").Value == "0",
           "fresh menu shortcut, easing and HUD positions");
     Check(Find(defaults.FpsFields, "font_size").Value == "32", "missing FPS font size defaults to 32 pixels");
@@ -122,7 +122,7 @@ try
           Find(defaults.ZoomFields, "ZoomOutDurationMs").Value == "30" &&
           Find(defaults.ZoomFields, "ZoomInAnimationEnabled").Checked == true &&
           Find(defaults.ZoomFields, "ZoomOutAnimationEnabled").Checked == true &&
-          Find(defaults.ZoomFields, "SensitivityOffsetAtFov100").Value == "30" &&
+          !defaults.ZoomFields.Any(field => field.Key == "SensitivityOffsetAtFov100") &&
           Find(defaults.ZoomFields, "SensitivityOffsetAtFov30").Value == "-10" &&
           Find(defaults.ZoomFields, "SensitivityOffsetAtFov1").Value == "-45" &&
           Find(defaults.ZoomFields, "CameraSmoothingEnabled").Checked == false, "missing Zoom settings use built-in defaults");

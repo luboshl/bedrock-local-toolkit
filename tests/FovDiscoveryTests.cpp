@@ -4835,6 +4835,60 @@ namespace
         Check(sample(0) == 1 && sample(1) < 1 &&
             std::abs(sample(100) - (1 + atPreset) / 2) < 1e-6 && std::abs(sample(200) - atPreset) < 1e-6,
             "sensitivity starts at native and reaches the preset on the same normalized clock");
+        // Reverse a multi-notch burst before it settles. A time-only turn
+        // blend can still be decreasing while the displayed FOV is widening.
+        for (const auto preset : {25.f, 45.f, 70.f})
+        for (const int strength : {0, 1, 5, 7, 10})
+        {
+            g_zoomConfig.easeOut = strength != 0;
+            g_zoomConfig.easeOutStrength = strength ? float(strength) : 7.f;
+            StartZoomPreset(preset, 0);
+            const auto initial = sample(200);
+            Check(ScheduleZoomWheelTransition(g_zoom, 100, 200) && sample(200) == initial,
+                "wheel starts continuously from a normal or native preset");
+            if (preset == 45)
+                Check(sample(205) == .4f, "wheel holds the 30 FOV anchor at wider zoom levels");
+            if (preset == 70)
+            {
+                const auto leaving = sample(201);
+                Check(leaving < 1 && leaving > .4f && ScheduleZoomWheelTransition(g_zoom, -1, 201) &&
+                    sample(201) == leaving && sample(202) > leaving && sample(501) == 1,
+                    "reversing near a capped preset smoothly returns to the native scale");
+                Check(ScheduleZoomWheelTransition(g_zoom, 100, 501), "repeat inward burst from native");
+            }
+            const double reversal = preset == 70 ? 601 : 300;
+            const auto scale = sample(reversal);
+            const auto shown = fixture.Value();
+            Check(scale < initial && ScheduleZoomWheelTransition(g_zoom, -1, reversal) &&
+                sample(reversal) == scale && fixture.Value() == shown, "reversal keeps angle and scale continuous");
+            auto last = ScaleZoomTurn({8, -4}, scale);
+            for (int ms = 1; ms <= 300; ++ms)
+            {
+                const auto turn = ScaleZoomTurn({8, -4}, sample(reversal + ms));
+                Check(turn.yaw >= last.yaw && turn.pitch <= last.pitch,
+                    "outward wheel reversal never reduces either default sensitivity axis");
+                last = turn;
+            }
+            Check(last.yaw > 8 * scale && fixture.Value() > shown && !g_zoom.transitionActive,
+                "both axes finish wider on the Out deadline");
+        }
+        g_zoomConfig = {};
+        StartZoomPreset(70, 0);
+        sample(200);
+        StartZoomPreset(25, 200);
+        const auto interrupted = sample(225);
+        Check(ScheduleZoomWheelTransition(g_zoom, 100, 225) && sample(225) == interrupted,
+            "a wheel notch during entry starts at the last applied scale");
+        float lastScale = interrupted;
+        for (int ms = 1; ms <= 200; ++ms)
+        {
+            const auto scale = sample(225 + ms);
+            Check(scale <= lastScale && scale >= ConfiguredTurnScale(5, g_zoomConfig),
+                "interrupted entry rejoins the configured wheel mapping continuously");
+            lastScale = scale;
+        }
+        StartZoomPreset(25, 0);
+        sample(200);
         Check(ScheduleZoomWheelTransition(g_zoom, 1, 200), "wheel sensitivity starts");
         const auto halfway = sample(300);
         Check(halfway < atPreset && ScheduleZoomWheelTransition(g_zoom, 1, 300) && sample(300) == halfway,
@@ -4965,15 +5019,26 @@ namespace
                 previous = progress;
                 if (mode == ZoomTransition::Wheel)
                 {
-                    Check(progress == zoom::motion::KeyCurve(.5, strength).progress,
-                        "wheel motion uses the same strength as key motion");
-                    for (const auto inherited : {.001, 1.5, 4.})
+                    Check(std::abs(progress - zoom::motion::KeyCurve(.5, strength).progress) < .026,
+                        "the terminal taper preserves the selected strength near the midpoint");
+                    for (const auto inherited : {0., .001, 1.5, 4.})
                     {
                         state.initialSlope = inherited;
-                        Check(std::abs(SampleZoomCurve(state, 0).slope - inherited) < 1e-10,
-                            "wheel motion inherits incoming speed");
-                        for (int i = 0; i <= 100; ++i)
-                            Check(SampleZoomCurve(state, i / 100.).slope >= -1e-12, "wheel never reverses during easing");
+                        auto last = SampleZoomCurve(state, 0);
+                        Check(inherited ? std::abs(last.slope - inherited) < 1e-10 : last.slope > 1,
+                            "wheel motion inherits incoming speed or starts faster than linear");
+                        for (int i = 1; i <= 1000; ++i)
+                        {
+                            const auto next = SampleZoomCurve(state, i / 1000.);
+                            Check(next.slope >= 0 && next.progress >= last.progress &&
+                                ((inherited && i <= 250) || next.slope <= last.slope),
+                                "wheel travel is monotonic and slows continuously after the velocity splice");
+                            last = next;
+                        }
+                        Check(last.progress == 1 && last.slope == 0 &&
+                            1 - SampleZoomCurve(state, .99999).progress < 1e-11 &&
+                            InterpolateZoomFov(state, 199.999) != 25 && InterpolateZoomFov(state, 200) == 25,
+                            "all enabled wheel curves settle smoothly at the deadline");
                     }
                 }
             }
@@ -5012,9 +5077,9 @@ namespace
                         return (LogFovProjection(InterpolateZoomFov(burst, t * burst.transitionDurationMs)) -
                             burst.transitionStartProjection) / (burst.transitionTargetProjection - burst.transitionStartProjection);
                     };
-                    Check(std::abs(projection(.25) - zoom::motion::KeyCurve(.25).progress) < .00001 &&
-                        std::abs(projection(.75) - zoom::motion::KeyCurve(.75).progress) < .00001,
-                        "both wheel directions use the configured key curve");
+                    Check(std::abs(projection(.25) - zoom::motion::KeyCurve(.25).progress) < .005 &&
+                        std::abs(projection(.75) - zoom::motion::KeyCurve(.75).progress) < .013,
+                        "both wheel directions preserve the key curve with a short terminal taper");
                 }
                 else
                 {

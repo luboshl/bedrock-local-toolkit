@@ -67,8 +67,16 @@ namespace zoom::motion
     inline Sample WheelCurve(double t, double strength, double initialSlope)
     {
         auto sample = KeyCurve(t, strength);
+        // Taper only the residual linear speed to zero over the last tenth.
+        // Integrate 1 - smoothstep(u) and normalize its area (0.95), so the
+        // existing deadline and nonlinear part of the curve stay unchanged.
+        const double linear = KeyCurve(1, strength).slope;
+        const double uTail = (std::max)(0., 1 - 10 * (1 - t));
+        const double square = uTail * uTail;
+        sample.progress += linear * (.05 * t - .1 * square * uTail * (1 - .5 * uTail)) / .95;
+        sample.slope += linear * ((.05 - square * (3 - 2 * uTail)) / .95);
         if (initialSlope <= 0 || t >= .25) return sample;
-        const double delta = initialSlope - KeyCurve(0, strength).slope;
+        const double delta = initialSlope - (KeyCurve(0, strength).slope + linear * .05 / .95);
         const double u = 1 - 4 * t;
         sample.progress += delta * t * u * u * u;
         sample.slope += delta * u * u * (1 - 16 * t);

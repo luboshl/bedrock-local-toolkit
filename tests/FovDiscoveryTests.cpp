@@ -280,7 +280,35 @@ namespace
         g_zoomConfig = {};
         g_sneakEnabled = false;
         ResetSneak();
-        MSG message{nullptr, WM_KEYDOWN, VK_SHIFT, SneakInput::kDown};
+        constexpr auto normal = "keyboard_type_0_key.sneak:17\r\nkeyboard_type_1_key.sneak:16\n";
+        Check(sneak::KeyboardBinding(std::string(normal) + "ctrl_fullkeyboardgameplay:0\nctrl_type_0_key.sneak:3") == VK_CONTROL &&
+            sneak::KeyboardBinding(std::string(normal) + "ctrl_fullkeyboardgameplay:1") == VK_SHIFT,
+            "the selected keyboard layout supplies the native virtual key");
+        for (const auto invalid : {"", "0", "-99", "17,16", "17x", "999", "18", "17\nkeyboard_type_0_key.sneak:16"})
+            Check(!sneak::KeyboardBinding(std::string("ctrl_fullkeyboardgameplay:0\nkeyboard_type_0_key.sneak:") + invalid),
+                "invalid or ambiguous native bindings cannot arm a keyboard latch");
+        Check(!sneak::KeyboardBinding(normal) && !SneakBindingAvailable(0, g_zoomConfig) &&
+            !SneakBindingAvailable(g_zoomConfig.menuKey, g_zoomConfig), "no guessing the layout or taking a shortcut");
+        TemporaryToolkitConfig temp;
+        const std::filesystem::path users = temp.Path() + L"-profiles";
+        Check(std::filesystem::create_directory(users), "create synthetic Bedrock profile root");
+        const auto profile = [&](const wchar_t* name, int vk)
+        {
+            const auto directory = users / name / L"games/com.mojang/minecraftpe";
+            std::filesystem::create_directories(directory);
+            std::ofstream(directory / "options.txt") << "ctrl_fullkeyboardgameplay:0\nkeyboard_type_0_key.sneak:" << vk;
+        };
+        profile(L"Shared", VK_SHIFT);
+        profile(L"first", VK_CONTROL);
+        Check(sneak::LoadBinding(users.wstring()) == VK_CONTROL, "only player profiles supply the binding");
+        profile(L"second", VK_SHIFT);
+        Check(!sneak::LoadBinding(users.wstring()), "conflicting profiles cannot select an arbitrary key");
+        profile(L"second", VK_CONTROL);
+        Check(sneak::LoadBinding(users.wstring()) == VK_CONTROL, "matching profiles have one unambiguous binding");
+        std::filesystem::remove_all(users);
+
+        const auto oldBinding = g_nativeSneakKey.exchange(VK_CONTROL);
+        MSG message{nullptr, WM_KEYDOWN, VK_SHIFT, SneakInput::KeyBits(VK_SHIFT, true)};
         Check(!FilterSneakMessage(message), "disabled sneak leaves the keyboard alone");
         ActivateMenuControl(MenuSneak);
         Check(MenuView().enabled[MenuSneak], "Home enables Toggle Sneak for this session");
@@ -291,11 +319,24 @@ namespace
             input.Filter(message, trigger, shift);
             return message.message;
         };
-        Check(key(VK_SHIFT, VK_SHIFT, true) == WM_KEYDOWN && message.lParam == SneakInput::kDown &&
+        input.native = VK_CONTROL;
+        Check(key(VK_CONTROL, VK_CONTROL, true) == WM_KEYDOWN && message.wParam == VK_CONTROL &&
+            message.lParam == (1 | (0x1d << 16)) && key(VK_CONTROL, VK_CONTROL, true, true, true) == WM_NULL &&
+            key(VK_CONTROL, VK_CONTROL, false) == WM_NULL && input.latched &&
+            key(VK_CONTROL, VK_CONTROL, true) == WM_KEYUP && message.wParam == VK_CONTROL &&
+            key(VK_CONTROL, VK_CONTROL, false) == WM_NULL && !input.latched,
+            "OFF toggles the remapped Ctrl hold exactly once per press");
+        Check(key('V', 'V', true) == WM_KEYDOWN && message.wParam == VK_CONTROL &&
+            key('V', 'V', false) == WM_NULL && key('V', VK_SHIFT, true) == WM_KEYDOWN &&
+            key('V', VK_CONTROL, true, true) == WM_NULL && key('V', 'V', true, true) == WM_NULL &&
+            !input.latched && key('V', 'V', false, true) == WM_NULL && key('V', VK_CONTROL, false) == WM_KEYUP,
+            "Custom emits Ctrl and preserves a physical Ctrl hold after unlatching without touching Shift");
+        input.native = VK_SHIFT;
+        Check(key(VK_SHIFT, VK_SHIFT, true) == WM_KEYDOWN && message.lParam == SneakInput::KeyBits(VK_SHIFT, true) &&
             key(VK_SHIFT, VK_SHIFT, true, true, true) == WM_NULL &&
             key(VK_SHIFT, VK_SHIFT, false) == WM_NULL && input.latched,
             "first Shift latches through repeats and release");
-        Check(key(VK_SHIFT, VK_SHIFT, true) == WM_KEYUP && message.lParam == SneakInput::kUp &&
+        Check(key(VK_SHIFT, VK_SHIFT, true) == WM_KEYUP && message.lParam == SneakInput::KeyBits(VK_SHIFT, false) &&
             key(VK_SHIFT, VK_SHIFT, false) == WM_NULL && !input.latched,
             "a second Shift press releases immediately");
         Check(key(VK_SHIFT, VK_SHIFT, true, true, true) == WM_KEYDOWN && !input.latched &&
@@ -357,6 +398,99 @@ namespace
         const auto game = CreateWindowExW(0, L"STATIC", nullptr, WS_POPUP, 0, 0, 50, 50,
             nullptr, nullptr, nullptr, nullptr);
         Check(game != nullptr, "create a local keyboard message target");
+        const auto worker = InterlockedExchange(&g_workerState, WorkerActive);
+        const auto hooks = std::exchange(g_gameInputHooks, std::vector<GameInputHook>{{GetCurrentThreadId(), nullptr}});
+        g_zoomConfig.customSneak = false;
+        UpdateSneak(game);
+        PollSneakBinding([] { return VK_SHIFT; });
+        UpdateSneak(game);
+        Check(g_sneakArmed && g_sneak.trigger == VK_SHIFT, "fresh settings arm the original native binding");
+        PollSneakBinding([&]
+        {
+            UpdateSneak(nullptr);
+            UpdateSneak(game);
+            return VK_SHIFT; // A read already in flight when settings were saved.
+        });
+        UpdateSneak(game);
+        message = {game, WM_KEYDOWN, VK_SHIFT};
+        Check(!g_sneakArmed && !FilterSneakMessage(message) && message.message == WM_KEYDOWN,
+            "after gameplay resumes the cached key and any stale read pass through");
+        PollSneakBinding([] { return VK_CONTROL; });
+        UpdateSneak(game);
+        message = {game, WM_KEYDOWN, VK_CONTROL, 0, g_sneak.began};
+        Check(g_sneakArmed && g_sneak.trigger == VK_CONTROL && g_sneak.Filter(message, true) &&
+            message.wParam == VK_CONTROL && message.message == WM_KEYDOWN && g_sneak.input.latched,
+            "the first eligible press after a refresh toggles the new Ctrl binding");
+        UpdateSneak(nullptr);
+        Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_CONTROL,
+            "suspension releases the freshly selected binding");
+        g_zoomConfig.customSneak = true;
+        const auto rearm = [&](int native = VK_CONTROL)
+        {
+            UpdateSneak(game);
+            PollSneakBinding([=] { return native; });
+            UpdateSneak(game);
+            Check(g_sneakArmed && g_sneak.input.native == WPARAM(native), "rearm the verified native binding");
+        };
+        const auto deliver = [&](UINT kind, WPARAM vk, bool physicalDown, LPARAM bits = 0)
+        {
+            message = {game, kind, vk, bits, g_sneak.began};
+            g_sneak.Filter(message, physicalDown);
+            if (message.message != WM_NULL) Check(message.wParam == g_sneak.input.native, "deliver only the native binding");
+            return message.message;
+        };
+        constexpr WPARAM custom = VK_NEXT;
+        rearm();
+        Check(deliver(WM_KEYDOWN, custom, false) == WM_KEYDOWN && deliver(WM_KEYUP, custom, false) == WM_NULL &&
+            deliver(WM_KEYDOWN, VK_CONTROL, true) == WM_NULL, "merge a held Ctrl with an active Custom latch");
+        UpdateSneak(nullptr);
+        Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_CONTROL,
+            "opening the menu releases the combined game hold");
+        rearm();
+        Check(deliver(WM_KEYDOWN, custom, true) == WM_KEYDOWN && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+            deliver(WM_KEYUP, VK_CONTROL, false) == WM_NULL && g_sneak.input.latched &&
+            deliver(WM_KEYDOWN, custom, false) == WM_KEYUP && deliver(WM_KEYUP, custom, false) == WM_NULL,
+            "a stale physical Ctrl hold cannot hide the first Custom down after the menu closes");
+        UpdateSneak(nullptr);
+        UpdateSneak(game);
+        message = {game, WM_KEYDOWN, VK_CONTROL};
+        Check(!FilterSneakMessage(message) && message.message == WM_KEYDOWN,
+            "a fresh native hold passes through while the binding is pending");
+        rearm();
+        Check(deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+            deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+            deliver(WM_KEYUP, VK_CONTROL, false) == WM_KEYUP,
+            "an ordinary physical hold already delivered during refresh remains independent");
+        UpdateSneak(nullptr);
+        for (const int native : {VK_CONTROL, int('H')})
+        {
+            g_zoomConfig.customSneak = false;
+            rearm(native);
+            Check(deliver(WM_KEYDOWN, native, true) == WM_KEYDOWN && deliver(WM_KEYUP, native, false) == WM_NULL &&
+                deliver(WM_KEYDOWN, native, true) == WM_KEYUP, "hold the second OFF press after it releases sneak");
+            if (native == 'H')
+                Check(deliver(WM_KEYDOWN, native, true, repeat) == WM_NULL, "consume the held OFF repeat");
+            auto nextConfig = g_zoomConfig;
+            nextConfig.customSneak = true;
+            ApplyLiveZoomConfig(nextConfig);
+            UpdateSneak(game);
+            Check(deliver(WM_KEYDOWN, custom, true) == WM_KEYDOWN && deliver(WM_KEYUP, custom, true) == WM_NULL,
+                "a live switch to Custom cannot mistake the held OFF press for a game hold");
+            if (native == 'H')
+                Check(deliver(WM_KEYDOWN, native, true, repeat) == WM_NULL && !g_sneak.input.physicalHold,
+                    "later repeats cannot take ownership of the new Custom hold");
+            Check(deliver(WM_KEYUP, native, false) == WM_NULL && g_sneak.input.latched &&
+                deliver(WM_KEYDOWN, custom, false) == WM_KEYUP && deliver(WM_KEYUP, custom, false) == WM_NULL,
+                "releasing the old key leaves Custom active until the next toggle");
+            Check(deliver(WM_KEYDOWN, native, true) == WM_KEYDOWN &&
+                deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+                deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
+                deliver(WM_KEYUP, native, false) == WM_KEYUP,
+                "a fresh native down reaches the game and survives independent Custom toggles");
+            UpdateSneak(nullptr);
+        }
+        g_gameInputHooks = hooks;
+        InterlockedExchange(&g_workerState, worker);
         config.Set(L"Shortcuts", L"SafeDetach", L"F9");
         config.Set(L"Shortcuts", L"ToggleSneak", L"F10");
         Check(ReadZoomConfig(config.Path(), saved) && saved.sneakKey == VK_F10 && saved.exitKey == VK_F9,
@@ -387,6 +521,10 @@ namespace
             Check(session.Rebind('B', true) && PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
                 "rebinding a latch without physical Shift queues its release");
         }
+        SneakSession control{game, GetCurrentThreadId(), 'V', 0, {false, true, false, VK_CONTROL}};
+        Check(control.Release() && PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) &&
+            message.wParam == VK_CONTROL && message.lParam == (0xc0000001u | (0x1d << 16)),
+            "reset releases the original native key, including its scan code");
         SneakSession interrupted{game, GetCurrentThreadId(), 'J', 0, {false, true, true}};
         Check(interrupted.Rebind(VK_SHIFT, true) && interrupted.Release() &&
             PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_SHIFT,
@@ -395,7 +533,7 @@ namespace
         g_sneakArmed.store(true);
         UpdateSneak(nullptr);
         Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) &&
-            message.wParam == VK_SHIFT && message.lParam == SneakInput::kUp && !g_sneakArmed,
+            message.wParam == VK_SHIFT && message.lParam == SneakInput::KeyBits(VK_SHIFT, false) && !g_sneakArmed,
             "losing the gameplay window queues a release without waiting for another key event");
         g_sneak = {game, GetCurrentThreadId() + 1, VK_NEXT, 0, {false, true}};
         Check(ResetSneak() && !PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
@@ -408,6 +546,7 @@ namespace
         g_sneak.input.latched = true;
         ActivateMenuControl(MenuSneak);
         Check(!g_sneak.input.latched && !g_sneakEnabled, "disabling clears the latch");
+        g_nativeSneakKey.store(oldBinding);
         g_toolkitConfigPath = previousPath;
         g_homeMotion = {};
     }
@@ -1403,7 +1542,7 @@ namespace
                 called = true;
                 const FrameBlur blur(scene.bitmap.get(), scene.opacity, notice);
                 strength = blur.scene;
-                Check(blur.notice == (notice ? kDefaultBlur : 0), "the notice blur is independent of the menu");
+                Check(blur.notice == (notice ? kNoticeBlur : 0), "the notice blur is independent of the menu");
                 return S_OK;
             };
             Check(presentation.DrawScene(candidate, allowHeld, notice, render) == S_OK &&
@@ -2627,14 +2766,14 @@ namespace
         const auto& mask = NoticePixels::StartupMask();
         for (int i = 0; i < 32; ++i)
         {
-            const auto alpha = mask[i * NoticePixels::maskWidth + 306];
+            const auto alpha = mask[i * NoticePixels::maskWidth + NoticePixels::maskWidth / 2];
             // Horizontal symmetry is measured across a half-pixel
             // displacement from the center of the rounded end caps.
             Check(std::abs(int(alpha) - mask[132 * NoticePixels::maskWidth + i]) <= 1 &&
-                mask[132 * NoticePixels::maskWidth + i] == mask[132 * NoticePixels::maskWidth + 611 - i] &&
-                alpha == mask[(263 - i) * NoticePixels::maskWidth + 306] &&
-                alpha <= mask[(i + 1) * NoticePixels::maskWidth + 306] &&
-                (i || !alpha) && (i != 31 || (alpha >= 254 && mask[32 * NoticePixels::maskWidth + 306] == 255)),
+                mask[132 * NoticePixels::maskWidth + i] == mask[132 * NoticePixels::maskWidth + NoticePixels::maskWidth - 1 - i] &&
+                alpha == mask[(263 - i) * NoticePixels::maskWidth + NoticePixels::maskWidth / 2] &&
+                alpha <= mask[(i + 1) * NoticePixels::maskWidth + NoticePixels::maskWidth / 2] &&
+                (i || !alpha) && (i != 31 || (alpha >= 254 && mask[32 * NoticePixels::maskWidth + NoticePixels::maskWidth / 2] == 255)),
                 "startup blur follows the same continuous symmetric glow at every edge");
         }
         MenuPixels menu{};
@@ -2644,17 +2783,19 @@ namespace
             for (const float opacity : {0.f, .5f, 1.f})
             {
                 const FrameBlur blur(&menu, opacity, true);
-                Check(blur.scene == strength * opacity && blur.notice == kDefaultBlur &&
+                Check(blur.scene == strength * opacity && blur.notice == kNoticeBlur &&
                     FrameBlur(&menu, opacity, false).notice == 0,
                     "the notice keeps its local blur independently of menu strength and opacity");
             }
         }
-        Check(FrameBlur(nullptr, 0, true).scene == 0 && FrameBlur(nullptr, 0, true).notice == kDefaultBlur,
+        Check(FrameBlur(nullptr, 0, true).scene == 0 && FrameBlur(nullptr, 0, true).notice == kNoticeBlur,
             "a standalone notice leaves the rest of the scene sharp");
         Check(std::abs(StartupHeight(960, 540) - 72.9f) < .001f, "native banner height is in physical pixels");
         TemporaryToolkitConfig config;
         const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
-        Check(LoadMenuBlur(config.Path()) == kDefaultBlur, "missing blur uses the default");
+        Check(LoadMenuBlur(config.Path()) == 4, "missing blur uses the new default");
+        config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"3");
+        Check(LoadMenuBlur(config.Path()) == 3, "an existing blur strength survives the new default");
         for (const wchar_t* invalid : {L"-1", L"9", L"2.5", L"4px"})
         {
             config.Set(L"ClientMenu", L"BackgroundBlurStrength", invalid);
@@ -2664,7 +2805,18 @@ namespace
         g_menuSize = {640, 360};
         const bool savedOpen = g_menuOpen.exchange(true);
         const unsigned savedColor = g_mainColor;
-        Check(LoadMainColor(config.Path()) == kDefaultMainColor, "missing Main Color defaults to cyan");
+        Check(LoadMainColor(config.Path()) == 0x00baff, "missing Main Color defaults to #00BAFF");
+        const auto custom = g_zoomConfig.customSneak;
+        g_menuNavigation.Show(Page::Sneak);
+        const Layout sneakLayout(640, 360, g_menuNavigation);
+        const auto choices = RowParts(sneakLayout.Find(SneakMode)->rect, SneakMode).toggle;
+        for (const bool selectCustom : {true, true, false, false, custom})
+        {
+            UseFixtureMouse({MenuMouseEvent::Left, int(choices.X + choices.Width * (selectCustom ? .25f : .75f)),
+                int(choices.Y + choices.Height / 2)});
+            Check(g_zoomConfig.customSneak == selectCustom, "each mode selects its own value even on repeated clicks");
+        }
+        g_menuNavigation.Show(Page::General);
         for (const wchar_t* invalid : {L"000000", L"#ABCDE", L"#GGGGGG", L"#AA 123", L"#1234567"})
         {
             config.Set(L"ClientMenu", L"MainColor", invalid);
@@ -2677,15 +2829,93 @@ namespace
         const RowParts color(general.Find(MainColor)->rect, MainColor);
         UseFixtureMouse({MenuMouseEvent::Left, int(color.value.X + 8), int(color.value.Y + 8)});
         Check(g_menuEditing && g_menuNavigation.Selected() == MainColor, "the color chip starts editing");
-        for (int key : std::wstring(L"FF88Z")) ApplyMenuKey(key, true);
+        const auto typed = [&](int vk, bool shift, wchar_t symbol)
+        {
+            KBDLLHOOKSTRUCT press{};
+            press.vkCode = DWORD(vk);
+            press.scanCode = 4;
+            const auto layout = reinterpret_cast<HKL>(1);
+            const bool previousShift = std::exchange(g_menuKeysDown[VK_LSHIFT], shift);
+            QueueMenuPress(press, layout);
+            g_menuKeysDown[VK_LSHIFT] = previousShift;
+            bool translated = false;
+            DrainMenuKeys(true, [&](UINT key, UINT scan, const BYTE* state, wchar_t* buffer, int, UINT flags, HKL inputLayout)
+            {
+                Check(key == press.vkCode && scan == press.scanCode && inputLayout == layout &&
+                    bool(state[VK_SHIFT] & 0x80) == shift && flags == 4,
+                    "translate with the captured layout and modifier without changing keyboard state");
+                translated = true;
+                buffer[0] = symbol;
+                return 1;
+            });
+            return translated;
+        };
+        typed('3', true, L'#');
+        typed('4', true, L'$');
+        typed('3', false, L'\u0161');
+        Check(g_menuEditValue == L"#", "a prefix and non-HEX symbols cannot inject virtual-key digits");
+        typed('3', true, L'3');
+        Check(g_menuEditValue == L"#3", "a layout with shifted digits accepts Shift+3 as a digit");
+        ApplyMenuKey(VK_BACK, true);
+        for (wchar_t c : std::wstring(L"ff88Z")) typed(int(std::towupper(c)), false, c);
         ApplyMenuKey(VK_RETURN, true);
         Check(g_menuEditing && g_mainColor == 0xaabbcc && LoadMainColor(config.Path()) == 0xaabbcc,
             "short or malformed input cannot change the active or saved color");
-        ApplyMenuKey(VK_NUMPAD0, true);
-        ApplyMenuKey('0', true);
+        typed(VK_NUMPAD0, false, L'0');
+        typed('0', false, L'0');
+        Check(g_menuEditing && MenuView().mainColor == 0xff8800 && LoadMainColor(config.Path()) == 0xff8800,
+            "six typed digits update and save the accent without waiting for Enter");
+        EditMenuValue(MainColor, 'V', true, 0, [] { return std::wstring(L"#00BaFF"); });
+        Check(g_menuEditValue == L"#00BAFF" && MenuView().mainColor == 0x00baff &&
+            LoadMainColor(config.Path()) == 0x00baff, "Ctrl+V replaces existing digits and immediately updates the accent");
+        for (const auto invalid : {L"#12", L"###1234", L"#11223X", L"11223344", L"#123456x", L""})
+            Check(!PasteMenuColor(invalid) && g_menuEditValue == L"#00BAFF", "invalid paste leaves the value intact");
+        EditMenuValue(MainColor, 'V', true, 0, [] { return std::wstring(L"FF8800"); });
         ApplyMenuKey(VK_RETURN, true);
         Check(!g_menuEditing && MenuView().mainColor == 0xff8800 && LoadMainColor(config.Path()) == 0xff8800,
             "confirmation changes the live accent and saves the HEX value");
+        g_menuHasSelection = true;
+        g_menuKeysPending.emplace_back(VK_RETURN);
+        Check(typed('3', true, L'3') && g_menuEditing && g_menuEditValue == L"#3",
+            "Enter and a shifted digit queued before the same drain start the edit with the captured digit");
+        for (const wchar_t c : std::wstring(L"ABC12")) typed(c, false, c);
+        Check(g_mainColor == 0x3abc12 && LoadMainColor(config.Path()) == 0x3abc12,
+            "all six digits including the queued first digit update and save the accent");
+        g_menuKeysPending.emplace_back(VK_ESCAPE);
+        Check(!typed('4', false, L'4') && !g_menuEditing && g_mainColor == 0x3abc12,
+            "a digit queued after Escape is not translated outside the color editor");
+        const auto displayed = g_displayedPage;
+        const bool drawing = menupresent::drawing.exchange(true);
+        g_displayedPage = MenuPage{MenuView(), 0, 0};
+        for (const bool paste : {false, true})
+        for (const bool clickFirst : {true, false})
+        {
+            const auto click = [&]
+            {
+                QueueMenuMouse({MenuMouseEvent::Left, int(color.value.X + 8), int(color.value.Y + 8), 0, FixtureInput()});
+            };
+            if (clickFirst) click();
+            KBDLLHOOKSTRUCT press{};
+            press.vkCode = paste ? 'V' : 'A';
+            const bool ctrl = std::exchange(g_menuKeysDown[VK_LCONTROL], paste);
+            QueueMenuPress(press, reinterpret_cast<HKL>(1));
+            g_menuKeysDown[VK_LCONTROL] = ctrl;
+            if (!clickFirst) click();
+            DrainMenuKeys(true, [](UINT, UINT, const BYTE*, wchar_t* buffer, int, UINT, HKL)
+            {
+                buffer[0] = L'a';
+                return 1;
+            }, [] { return std::wstring(L"#112233"); });
+            DrainMenuMouse();
+            Check(g_menuEditing && g_menuEditValue == (!clickFirst ? L"#" : paste ? L"#112233" : L"#A"),
+                "click, typed digit and Ctrl+V retain their order across both queues");
+            if (paste && clickFirst)
+                Check(g_mainColor == 0x112233 && LoadMainColor(config.Path()) == 0x112233,
+                    "an immediate paste after a click updates and saves the accent");
+            ApplyMenuKey(VK_ESCAPE, true);
+        }
+        g_displayedPage = displayed;
+        menupresent::drawing.store(drawing);
         g_mainColor = savedColor;
         g_menuOpen.store(savedOpen);
         const RowParts blur(general.Find(BlurStrength)->rect, BlurStrength);
@@ -4049,8 +4279,8 @@ namespace
                 {
                     const double sample = LogFovProjection(InterpolateZoomFov(zoom, step * zoom.transitionDurationMs / 20));
                     const double delta = (sample - last) / (zoom.transitionTargetProjection - zoom.transitionStartProjection);
-                    Check(delta >= 0 && (step == 1 || delta <= speed + .00002),
-                        "press and release progressively approach the endpoint smoothly");
+                    Check(delta >= 0 && (step <= 12 ? delta + .00002 >= speed : step == 13 || delta <= speed + .00002),
+                        "press and release move monotonically and decelerate over the final 40 percent");
                     speed = delta;
                     last = sample;
                 }
@@ -4686,7 +4916,7 @@ namespace
                 const auto progress = SampleZoomCurve(state, .5).progress;
                 Check((mode == ZoomTransition::Wheel ? progress == .6875 : progress > previous) &&
                     SampleZoomCurve(state, 0).progress == 0 &&
-                    SampleZoomCurve(state, 1).progress == 1 && SampleZoomCurve(state, 1).slope == 0,
+                    SampleZoomCurve(state, 1).progress == 1 && SampleZoomCurve(state, 1).slope >= 0,
                     "each strength progressively increases easing and retains the endpoints");
                 previous = progress;
                 if (mode == ZoomTransition::Wheel)
@@ -4972,9 +5202,34 @@ namespace
             Check(state.transitionDurationMs == 300 && InterpolateZoomFov(state, 0) == fov,
                 "wheel depth cannot alter the release duration or its visible origin");
         }
-        Check(zoom::motion::KeyCurve(.75, 1).progress < .76 &&
-            zoom::motion::KeyCurve(.75, 10).progress > .89 &&
-            zoom::motion::KeyCurve(.95, 10).slope < .2, "strength controls a pronounced final slowdown");
+        using zoom::motion::KeyCurve;
+        Check(KeyCurve(.75, 1).progress < .76 && KeyCurve(.75, 10).progress > .89 &&
+            KeyCurve(.95, 10).slope < .2, "strength controls a pronounced final slowdown");
+        g_zoomConfig.transitionDurationMs = g_zoomConfig.zoomOutDurationMs = 150;
+        for (int strength = 1; strength <= 10; ++strength)
+        {
+            Check(KeyCurve(0, strength).slope == 1 &&
+                KeyCurve(.59, strength).slope < KeyCurve(.6, strength).slope &&
+                KeyCurve(.61, strength).slope < KeyCurve(.6, strength).slope,
+                "every strength starts at the same speed and begins decelerating at 60 percent");
+            for (const bool ease : {false, true})
+            for (const bool release : {false, true})
+            {
+                g_zoomConfig.easeOut = ease;
+                g_zoomConfig.easeOutStrength = float(strength);
+                FovZoomState state;
+                const float from = release ? 25.f : 70.f, to = release ? 70.f : 25.f;
+                state.displayedValue = from;
+                StartZoomTransition(state, to, 1000, release ? ZoomTransition::Restore : ZoomTransition::Preset);
+                Check(state.transitionStartedAt == 1000 && state.transitionDurationMs == 150 &&
+                    InterpolateZoomFov(state, 149) != to && InterpolateZoomFov(state, 150) == to,
+                    "the key edge owns exactly 150 ms for every curve and direction");
+                for (int ms = 1; ms < 150 && !ease; ++ms)
+                    Check(InterpolateZoomFov(state, ms) == zoom::motion::ProjectedFov(
+                        LogFovProjection(from), LogFovProjection(to), ms / 150.),
+                        "Ease Out off matches v1.5.17 linear projection at every millisecond");
+            }
+        }
         for (const bool ease : {false, true})
         {
             g_zoomConfig.easeOut = ease;
@@ -4989,6 +5244,7 @@ namespace
                 state.displayedValue = 25;
             }
         }
+        g_zoomConfig.zoomOutDurationMs = 300;
         for (const float preset : {20.f, 100.f})
             for (const double fraction : {0., .1, .5, .9, 1.})
             {

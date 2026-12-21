@@ -14,14 +14,14 @@ internal readonly record struct NoticeLayout(double Left, double Top, double Wid
     }
 
     internal static NoticeLayout At(double left, double top, double width, double height,
-        double dipPerPixelX, double dipPerPixelY, double progress)
+        double dipPerPixelX, double dipPerPixelY, double progress, double aspect)
     {
-        var h = Math.Min(height * .135, width * .92 / 3.06);
+        var h = Math.Min(height * .135, width * .92 / aspect);
         var y = (-1.32 + 1.4 * Arrival(progress)) * h;
         return new NoticeLayout(
-            (left + width / 2 - 1.53 * h) * dipPerPixelX,
+            (left + width / 2 - aspect * h / 2) * dipPerPixelX,
             (top + Math.Max(0, y)) * dipPerPixelY,
-            3.06 * h * dipPerPixelX, 1.32 * h * dipPerPixelY, Math.Min(0, y) * dipPerPixelY)
+            aspect * h * dipPerPixelX, 1.32 * h * dipPerPixelY, Math.Min(0, y) * dipPerPixelY)
             { ShowsLabel = Expansion(progress) >= .99 };
     }
 }

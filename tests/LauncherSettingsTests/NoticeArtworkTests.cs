@@ -37,10 +37,10 @@ internal static class NoticeArtworkTests
         Console.WriteLine($"Notice font fallback resolved {Path.GetFileName(glyph.FontUri.LocalPath)}.");
 
         if (NoticeArtwork.Accent("#ff8800") != Color.FromRgb(255,136,0) ||
-            NoticeArtwork.Accent("#00k000") != Color.FromRgb(0,204,255))
+            NoticeArtwork.Accent("#00k000") != Color.FromRgb(0,186,255))
             throw new InvalidOperationException("HEX validation failed");
         foreach (var oldVersion in new[] { false, true })
-        foreach (var (width, height) in new[] { (960,540), (640,360), (320,720), (1920,1080) })
+        foreach (var (width, height) in new[] { (960,540), (640,360), (480,800), (320,720), (1920,1080) })
         foreach (var dpi in new[] { 1.0, 1.5, 2.0 })
         {
             var canvas = new NoticeArtwork(font, dpi,
@@ -49,7 +49,7 @@ internal static class NoticeArtworkTests
             var priorWidth = 0;
             foreach (var progress in new[] { 0, .25, .5, .75, 1 })
             {
-                var layout = NoticeLayout.At(0, 0, width, height, 1/dpi, 1/dpi, progress);
+                var layout = NoticeLayout.At(0, 0, width, height, 1/dpi, 1/dpi, progress, canvas.Aspect);
                 canvas.Position(layout, progress);
                 var size = new Size(layout.Width, layout.Height);
                 canvas.Measure(size);
@@ -68,7 +68,7 @@ internal static class NoticeArtworkTests
                     var x = i / 4 % w;
                     left = Math.Min(left, x);
                     right = Math.Max(right, x);
-                    if (x < w * .38) continue;
+                    if (x < left + 168 * h / 264) continue;
                     var b = pixels[i];
                     var g = pixels[i + 1];
                     var r = pixels[i + 2];

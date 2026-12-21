@@ -21,17 +21,17 @@ internal static class StartupErrorNotice
     [DllImport("user32.dll")] private static extern nint GetWindowLongPtrW(nint window, int index);
     [DllImport("user32.dll")] private static extern nint SetWindowLongPtrW(nint window, int index, nint value);
 
-    private static NoticeLayout Layout(nint game, Matrix toDip, double progress)
+    private static NoticeLayout Layout(nint game, Matrix toDip, double progress, double aspect)
     {
         var origin = new System.Drawing.Point();
         if (game != 0 && !IsIconic(game) && GetClientRect(game, out var client) &&
             client.Right >= 120 && client.Bottom >= 120 && ClientToScreen(game, ref origin))
         {
             return NoticeLayout.At(origin.X, origin.Y, client.Right, client.Bottom,
-                toDip.M11, toDip.M22, progress);
+                toDip.M11, toDip.M22, progress, aspect);
         }
         return NoticeLayout.At(0, 0, SystemParameters.PrimaryScreenWidth / toDip.M11,
-            SystemParameters.PrimaryScreenHeight / toDip.M22, toDip.M11, toDip.M22, progress);
+            SystemParameters.PrimaryScreenHeight / toDip.M22, toDip.M11, toDip.M22, progress, aspect);
     }
 
     internal static async Task ShowAsync(nint game, bool oldVersion)
@@ -85,7 +85,7 @@ internal static class StartupErrorNotice
             void AfterRender(Action confirm) => window.Dispatcher.InvokeAsync(confirm, DispatcherPriority.Loaded);
             void Position(double progress)
             {
-                var layout = Layout(game, source.CompositionTarget.TransformFromDevice, progress);
+                var layout = Layout(game, source.CompositionTarget.TransformFromDevice, progress, viewport.Aspect);
                 viewport.Position(layout, progress);
                 window.Width = layout.Width;
                 window.Height = layout.Height;

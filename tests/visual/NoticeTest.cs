@@ -69,7 +69,7 @@ internal static class NoticeTest
         var handle = new WindowInteropHelper(host).Handle;
         Task? running = null;
         foreach (var (x, y, width, height) in new[] {
-            (50, 45, 960, 540), (160, 115, 1280, 720), (280, 40, 640, 360), (80, 70, 1024, 680) })
+            (50, 45, 960, 540), (160, 115, 1280, 720), (280, 40, 640, 360), (80, 70, 1024, 680), (90, 40, 480, 800) })
         {
             const uint noZOrderOrActivation = 0x14;
             if (!SetWindowPos(handle, 0, x, y, width, height, noZOrderOrActivation))
@@ -108,10 +108,12 @@ internal static class NoticeTest
 
         var w = area.Right - area.Left;
         var h = area.Bottom - area.Top;
-        var size = capsule ? Math.Min(h * .135, w * .92 / 3.06) : Math.Min(Math.Max(36, h * .068), Math.Min(h * .14, w * .18));
+        var aspect = notice.Content.GetType().GetProperty("Aspect", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.GetValue(notice.Content) as double? ?? 3.06;
+        var size = capsule ? Math.Min(h * .135, w * .92 / aspect) : Math.Min(Math.Max(36, h * .068), Math.Min(h * .14, w * .18));
         var dx = (panel.Left + panel.Right - area.Left - area.Right) / 2.0;
         var dy = panel.Top - area.Top - (capsule ? .08 : .24) * size;
-        var dw = panel.Right - panel.Left - (capsule ? 3.06 : 4.32) * size;
+        var dw = panel.Right - panel.Left - (capsule ? aspect : 4.32) * size;
         var dh = panel.Bottom - panel.Top - 1.32 * size;
         Console.WriteLine($"{w}x{h} pixel errors: center={dx:F2}, top={dy:F2}, width={dw:F2}, height={dh:F2}");
         if (new[] { dx, dy, dw, dh }.Any(delta => Math.Abs(delta) > 2))

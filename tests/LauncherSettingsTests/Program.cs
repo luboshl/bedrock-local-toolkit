@@ -89,16 +89,20 @@ try
 
     foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0, 2.5 })
     {
-        var banner = NoticeLayout.At(-960, 50, 960, 540, 1 / scale, 1 / scale, 1);
+        const double aspect = 3.9;
+        var banner = NoticeLayout.At(-960, 50, 960, 540, 1 / scale, 1 / scale, 1, aspect);
+        var portrait = NoticeLayout.At(0, 0, 480, 800, 1 / scale, 1 / scale, 1, aspect);
+        Check(Math.Abs(portrait.Height * scale / 1.32 - 108) < .001 && portrait.Width * scale < 480 * .92,
+            "a 3.9-height measured capsule fits portrait at the full height");
         Check(Math.Abs(banner.Height * scale / 1.32 - 72.9) < .001 &&
               Math.Abs((banner.Left + banner.Width / 2) * scale + 480) < .001 &&
               Math.Abs(banner.Top * scale - (50 + .08 * 72.9)) < .001,
             "ERROR matches the native 960x540 panel and top-center anchor at each DPI");
         foreach (var progress in new[] { 0, .005, .25, .6, .84, .85, 1, .7, .1, 0 })
         {
-            var moved = NoticeLayout.At(70, -90, 640, 360, 1 / scale, 1 / scale, progress);
+            var moved = NoticeLayout.At(70, -90, 640, 360, 1 / scale, 1 / scale, progress, aspect);
             var artworkY = (-1.32 + 1.4 * NoticeLayout.Arrival(progress)) * 48.6;
-            Check(Math.Abs(moved.Width * scale / 3.06 - 48.6) < .001 &&
+            Check(Math.Abs(moved.Width * scale / aspect - 48.6) < .001 &&
                   Math.Abs((moved.Left + moved.Width / 2) * scale - 390) < .001 &&
                   Math.Abs(moved.Top * scale - (-90 + Math.Max(0, artworkY))) < .001 &&
                   Math.Abs(moved.Height * scale - 1.32 * 48.6) < .001 &&
@@ -383,7 +387,7 @@ static async Task TestNoticePresentation()
         {
             foreach (var progress in frames)
             {
-                var frame = NoticeLayout.At(0, 0, 1280, 720, 1 / 1.5, 1 / 1.5, progress);
+                var frame = NoticeLayout.At(0, 0, 1280, 720, 1 / 1.5, 1 / 1.5, progress, 3.9);
                 presentation.Observe(frame, confirm => { if (rendered) confirm(); });
             }
             presentation.RequireShown();

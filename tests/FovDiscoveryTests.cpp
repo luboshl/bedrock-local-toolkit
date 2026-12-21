@@ -6035,6 +6035,55 @@ namespace
         AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
         Check(fixture.Value() == 70.0f && !g_zoom.active, "the queued tap returns to the original FOV");
         g_zoomConfig.transitionDurationMs = previousDuration;
+
+        const auto previous = std::exchange(g_zoomConfig, ZoomConfig{});
+        const float previousScale = g_cameraTurnScale.load();
+        for (const bool restart : {false, true})
+        {
+            const float published = restart ? .45f : 1.f;
+            g_cameraTurnScale.store(published);
+            g_zoom = {};
+            g_zoom.target = fixture.target;
+            g_zoom.originalValue = g_zoom.displayedValue = 70;
+            g_zoom.active = true;
+            Check(CompareExchangeFloat(fixture.target.pattern, 30, kZoomMinimumFov), "lower the tap fixture minimum");
+            ZoomPress queued;
+            if (restart)
+            {
+                StartZoomPreset(25, 900);
+                Check(ZoomCameraScale(g_zoom, g_zoomConfig) == 1, "fresh activation ignores a previous camera sample");
+                AdvanceZoomTransition(960);
+                queued.Observe(window, false, true, 970);
+            }
+            queued.Observe(window, true, true, 1000);
+            queued.Observe(window, false, true, 1040);
+            const float from = fixture.Value();
+            const auto checkTurn = [&] {
+                const double depth = (LogFovProjection(fixture.Value()) - LogFovProjection(70)) /
+                    (LogFovProjection(25) - LogFovProjection(70));
+                const double expected = 1 + (ConfiguredTurnScale(25, g_zoomConfig) - 1.) * depth;
+                const auto turn = ScaleZoomTurn({8, -4}, g_zoom.active ? ZoomCameraScale(g_zoom, g_zoomConfig) : 1.f);
+                Check(std::abs(turn.yaw - 8 * expected) < 1e-6 && std::abs(turn.pitch + 4 * expected) < 1e-6 &&
+                    g_cameraTurnScale.load() == published, "queued key edges track both axes before camera publication");
+            };
+            ProcessZoomKeyEdges(window, queued, false, restart, true, false,
+                [&](HWND, double started, std::optional<double> held) {
+                    StartZoomPreset(25, started);
+                    checkTurn();
+                    FinishReleasedZoomPress(held);
+                });
+            Check(g_zoom.restoring && g_zoom.transitionStartedAt == 1040 && fixture.Value() ==
+                zoom::motion::ProjectedFov(LogFovProjection(from), LogFovProjection(25),
+                    zoom::motion::KeyCurve(.2, 7).progress), "a 40 ms tap turns around on its recorded release");
+            checkTurn();
+            AdvanceZoomTransition(1140);
+            checkTurn();
+            AdvanceZoomTransition(1240);
+            Check(!g_zoom.active && fixture.Value() == 70, "queued tap and restart restore native FOV");
+            checkTurn();
+        }
+        g_cameraTurnScale.store(previousScale);
+        g_zoomConfig = previous;
     }
 
     void CompleteScan()

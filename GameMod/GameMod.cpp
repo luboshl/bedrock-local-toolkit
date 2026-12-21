@@ -266,15 +266,22 @@ namespace
                 SampleZoomCurve(zoom, t).slope / zoom.transitionDurationMs;
         }
         const bool restoring = transition == ZoomTransition::Restore || transition == ZoomTransition::ForcedRestore;
+        // A queued tap can write the turnaround FOV before this worker
+        // iteration publishes a camera sample. Capture its matching scale
+        // before replacing the outgoing transition or perspective preset.
+        const bool press = transition == ZoomTransition::Preset;
+        if (restoring || (press && zoom.restoring))
+            zoom.startScale = ZoomCameraScale(zoom, g_zoomConfig);
+        else
+            zoom.startScale = press ? 1.f : g_cameraTurnScale.load();
         if (!wheel && !restoring)
         {
             if (zoom.originalValue > 0) target = (std::min)(target, zoom.originalValue);
             zoom.presetValue = target;
         }
-        const bool configurable = wheel || transition == ZoomTransition::Restore || transition == ZoomTransition::Preset;
+        const bool configurable = wheel || transition == ZoomTransition::Restore || press;
         zoom.easeOut = !configurable || g_zoomConfig.easeOut;
         zoom.easeOutStrength = g_zoomConfig.easeOutStrength;
-        zoom.startScale = g_cameraTurnScale.load();
         // Native settings can extend beyond the responsive camera range.
         // Keep displayedValue as the exact CAS expectation until the first write.
         zoom.transitionStartValue = (std::min)(zoom.displayedValue, kZoomMaximumFov);

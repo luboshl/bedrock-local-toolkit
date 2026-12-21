@@ -4862,6 +4862,43 @@ namespace
         };
         for (const bool ease : {false, true})
         {
+            for (const SHORT notches : {SHORT{1}, SHORT{4}})
+            {
+                start(70, 25, ease);
+                checkMotion(0, 40, false);
+                QueueZoomWheel(-150);
+                Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
+                    "outward input alone cannot retarget key entry");
+                QueueZoomWheel(notches * WHEEL_DELTA);
+                auto inward = TakeZoomWheelInput();
+                inward.receivedAt = 40;
+                Check(inward.Schedule(g_zoom) && g_zoom.transitionTargetValue < 25 &&
+                    (g_zoom.transitionTargetValue == 5) == (notches == 4),
+                    "entry accepts both intermediate and saturated destinations");
+                PublishWheelLimit(g_zoom);
+                checkMotion(40, 60, false);
+                const auto shown = fixture.Value();
+                const auto scale = g_cameraTurnScale.load();
+                Check(shown > 25, "reversal occurs before crossing the preset");
+                QueueZoomWheel(-60);
+                Check(!TakeZoomWheelInput().steps && g_zoomWheelRemainder == -60,
+                    "an unfinished counter-notch survives a drain during entry");
+                QueueZoomWheel(-60);
+                const int drain = notches == 1 ? 239 : 60;
+                AdvanceZoomTransition(drain);
+                Check(fixture.Value() == shown, "a queued reversal prevents a delayed write past the preset");
+                auto outward = TakeZoomWheelInput();
+                outward.receivedAt = 60;
+                Check(outward.Schedule(g_zoom) && g_zoom.transitionTargetValue == 25 &&
+                    g_zoom.transitionStartValue == shown && ZoomCameraScale(g_zoom, g_zoomConfig) == scale,
+                    "the counter-notch cancels depth without jumping angle or sensitivity");
+                PublishWheelLimit(g_zoom);
+                checkMotion(drain, 260, false);
+                Check(fixture.Value() == 25 && !g_zoom.transitionActive &&
+                    std::abs(g_cameraTurnScale.load() - atPreset) < 1e-6,
+                    "the interrupted entry finishes at the preset on the In deadline");
+            }
+
             start(70, 25, ease);
             const int notch = ease ? 115 : 180;
             const int reverse = notch + (ease ? 30 : 50);
@@ -5240,6 +5277,45 @@ namespace
         g_zoom.target = fixture.target;
         g_zoom.active = true;
         g_zoomRestorePending = false;
+        g_zoom.originalValue = g_zoom.displayedValue = 70;
+        StartZoomPreset(25, 0);
+        QueueZoomWheel(4 * WHEEL_DELTA);
+        QueueZoomWheel(-60);
+        AdvanceZoomTransition(40);
+        QueueZoomWheel(-60);
+        const auto cancelled = TakeZoomWheelInput();
+        Check(cancelled.steps == -1 && !cancelled.Schedule(g_zoom) &&
+            g_zoom.transitionActive && g_zoom.transitionStartedAt == 0 && g_zoom.transitionTargetValue == 25,
+            "a reversal before the first drain keeps the original key entry running");
+        PublishWheelLimit(g_zoom);
+        AdvanceZoomTransition(200);
+        Check(fixture.Value() == 25 && !g_zoom.transitionActive, "cancelled wheel input cannot stall key entry");
+
+        fixture.Value(70);
+        g_zoom.displayedValue = 70;
+        StartZoomPreset(25, 0);
+        AdvanceZoomTransition(40);
+        QueueZoomWheel(4 * WHEEL_DELTA);
+        const auto burst = TakeZoomWheelInput();
+        QueueZoomWheel(-WHEEL_DELTA);
+        Check(burst.Schedule(g_zoom), "start a deeper burst with a reversal queued during validation");
+        PublishWheelLimit(g_zoom);
+        QueueZoomWheel(WHEEL_DELTA);
+        PublishWheelLimit(g_zoom);
+        Check(TakeZoomWheelInput().Schedule(g_zoom) &&
+            g_zoom.transitionTargetValue == zoom::motion::WheelTarget(25, 5, 1),
+            "a same-tick turn back above the preset starts fresh without the old burst");
+        PublishWheelLimit(g_zoom);
+        QueueZoomWheel(-WHEEL_DELTA);
+        Check(TakeZoomWheelInput().Schedule(g_zoom) && g_zoom.transitionTargetValue == 25,
+            "a whole counter-notch cancels the fresh destination before its first write");
+        PublishWheelLimit(g_zoom);
+        QueueZoomWheel(-150);
+        Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
+            "redundant input cannot restart the approach to the preset");
+        g_zoom = {};
+        g_zoom.target = fixture.target;
+        g_zoom.active = true;
         for (const SHORT direction : {SHORT{-1}, SHORT{1}})
         {
             ClearZoomWheelInput();

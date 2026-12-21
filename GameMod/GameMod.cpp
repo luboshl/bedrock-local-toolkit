@@ -320,11 +320,19 @@ namespace
             std::nextafter(sample, zoom.transitionStartValue) : sample;
     }
 
-    bool ScheduleZoomWheelTransition(FovZoomState& zoom, LONG steps, double startedAt)
+    bool EnteringDeeperZoom(const FovZoomState& zoom)
     {
-        // A wide native view may still be above the wheel ceiling as a
-        // press begins. Outward input cannot turn into an inward retarget.
-        if (steps == 0 || (steps < 0 && zoom.displayedValue >= zoom.presetValue)) return false;
+        return zoom.displayedValue > zoom.presetValue && zoom.transitionActive &&
+            zoom.transition == ZoomTransition::Wheel && zoom.transitionTargetValue < zoom.presetValue;
+    }
+
+    bool ScheduleZoomWheelTransition(FovZoomState& zoom, LONG steps, double startedAt, bool reversed = false)
+    {
+        // Above the preset, a counter-notch can cancel a deeper destination.
+        // If the inward batch never ran, keep the original entry and its clock.
+        if (steps == 0 || (steps < 0 && zoom.displayedValue >= zoom.presetValue && !EnteringDeeperZoom(zoom)))
+            return false;
+        if (reversed) zoom.transitionActive = false;
         const float direction = steps < 0 ? 1.f : -1.f;
         const float limit = steps < 0 ? zoom.presetValue : kZoomMinimumFov;
         // Retarget from the last successful write. Only unspent travel from
@@ -696,8 +704,7 @@ namespace
         {
             // A completed reversal cancels all unpainted travel, even when
             // another reversal returns to the original direction before drain.
-            if (reversed) zoom.transitionActive = false;
-            return ScheduleZoomWheelTransition(zoom, steps, receivedAt);
+            return ScheduleZoomWheelTransition(zoom, steps, receivedAt, reversed);
         }
     };
     ZoomWheelInput g_pendingZoomWheel;
@@ -718,13 +725,13 @@ namespace
 
     void PublishWheelLimitLocked(const FovZoomState& zoom)
     {
-        // A scheduled departure still displays the old stop until its first
-        // successful write. Only wheel travel can saturate an unfinished target.
-        const LONG reached = WheelLimitDirection(zoom.displayedValue, zoom.presetValue);
-        const LONG approaching = zoom.transitionActive && zoom.transition == ZoomTransition::Wheel
-            ? WheelLimitDirection(zoom.transitionTargetValue, zoom.presetValue) : 0;
-        const LONG blocked = reached ? reached : approaching;
-        g_approachingWheelLimit = !reached && blocked;
+        // Keep an actual stop blocked until the first successful departure
+        // write. Above the preset, an inward notch can still be cancelled.
+        LONG blocked = WheelLimitDirection(zoom.displayedValue, zoom.presetValue);
+        const bool atStop = blocked && zoom.displayedValue <= zoom.presetValue;
+        if (!atStop && zoom.transitionActive && zoom.transition == ZoomTransition::Wheel)
+            blocked = WheelLimitDirection(zoom.transitionTargetValue, zoom.presetValue);
+        g_approachingWheelLimit = !atStop && blocked;
         const auto pendingDirection = static_cast<long long>(blocked) * g_pendingZoomWheel.steps;
         if (g_approachingWheelLimit && QueuedReversalLocked(blocked))
         {
@@ -754,7 +761,7 @@ namespace
         g_pendingZoomWheel = {};
         g_zoomWheelRemainder = 0;
         g_blockedWheelDirection = WheelLimitDirection(displayedFov, g_zoom.presetValue);
-        g_approachingWheelLimit = false;
+        g_approachingWheelLimit = displayedFov > g_zoom.presetValue;
     }
 
     volatile LONG g_rawWheelEventLogged = 0;
@@ -4105,6 +4112,7 @@ namespace
                 // A reversal queued since the last drain supersedes this endpoint.
                 // Leave the displayed FOV unchanged for the next validated drain.
                 if (arriving && arriving != previous && QueuedReversalLocked(arriving)) return;
+                if (EnteringDeeperZoom(g_zoom) && QueuedReversalLocked(1)) return;
             }
             if (!CompareExchangeFloat(valueAddress, g_zoom.displayedValue, nextValue))
             {

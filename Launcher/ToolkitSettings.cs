@@ -51,7 +51,7 @@ internal sealed class ToolkitSettings
         Add(Zoom, "FirstPersonFov", "First-person FOV (5–107.4°)", legacyFov ?? "25", fov);
         Add(Zoom, "ThirdPersonFov", "Third-person FOV (5–107.4°)", legacyFov ?? "29", fov);
         Add(Zoom, "EaseOut", "Ease out", "true", NormalizeBoolean, toggle: true);
-        Add(Zoom, "EaseOutStrength", "Ease out strength (1–10)", "5", IntegerInRange(1, 10));
+        Add(Zoom, "EaseOutStrength", "Ease out strength (1–10)", "7", IntegerInRange(1, 10));
         Add(Zoom, "ShowCurrentFov", "Show current FOV", "false", NormalizeBoolean, toggle: true);
         Add(Zoom, "ZoomInAnimationEnabled", "Enable zoom-in animation", "true", NormalizeBoolean, toggle: true);
         AddDuration("ZoomInDurationMs", "In animation time (1–50 × 10 ms)", LegacyDuration("TransitionDurationMs", "200"));
@@ -61,8 +61,6 @@ internal sealed class ToolkitSettings
         var legacyMiddle = LegacySensitivity(document.Get(Zoom, "SensitivityAtFov45") ?? document.Get(Zoom, "SensitivityAtFov25"), "-10");
         var deepDefault = float.TryParse(legacyMiddle, NumberStyles.Float, CultureInfo.InvariantCulture, out var middle) &&
             middle < -45 ? legacyMiddle : "-45";
-        Add(Zoom, "SensitivityOffsetAtFov100", "100 FOV Sensitivity (−50 to 50)",
-            LegacySensitivity(document.Get(Zoom, "SensitivityAtFov100"), "30"), sensitivity);
         Add(Zoom, "SensitivityOffsetAtFov30", "30 FOV Sensitivity (−50 to 50)", legacyMiddle, sensitivity);
         Add(Zoom, "SensitivityOffsetAtFov1", "1 FOV Sensitivity (−50 to 50)",
             LegacySensitivity(document.Get(Zoom, "SensitivityAtFov1"), deepDefault), sensitivity);

@@ -106,7 +106,8 @@ namespace
             ClearMenuFrame();
             g_menuOpen.store(true);
             g_menuSize = {960, 540};
-            g_menuNavigation = {Page::Zoom, 9};
+            const auto& controls = Controls(Page::Zoom);
+            g_menuNavigation = {Page::Zoom, int(std::find(controls.begin(), controls.end(), MenuSensitivity30) - controls.begin())};
             g_menuHasSelection = g_menuKeyboardSelection = g_menuEditing = true;
             g_menuEditValue = L"-1.";
             const float scroll = static_cast<float>(Layout(960, 540, g_menuNavigation).maxScroll);

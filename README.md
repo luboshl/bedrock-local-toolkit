@@ -24,7 +24,7 @@ The launcher started Minecraft and reloaded the module in an existing session wi
 
 | Feature | Key (default) | Details and verification |
 | --- | --- | --- |
-| Zoom | T (hold), mouse wheel | Hold to zoom, scroll to adjust the FOV, and release to return to the original view. Zoom scales horizontal and vertical mouse turns according to the displayed FOV. |
+| Zoom | T (hold), mouse wheel | Hold to zoom, scroll to adjust the FOV, and release to return to the original view. Zoom adjusts horizontal and vertical mouse sensitivity throughout each transition. |
 | Toggle Sneak | Minecraft sneak key or a custom key (default V) | Enable it on Home. Press once to sneak and again to stand. |
 | Always day | F6 | Keeps the rendered sun at noon and the moon below the horizon, with daytime sky colours. World time keeps progressing normally. Day/night toggling was visually checked in a local world; exact celestial position still needs a dedicated check. |
 | Nametag | F7 | Displays your name in both third-person views, including when F1 hides the HUD. Both third-person views, hidden HUD, F7 toggling, and first-person suppression were checked in a local world. |
@@ -80,11 +80,10 @@ Nametag changes immediately. FPS position updates as you move either slider. Fon
 
 Use the in-game Client Menu for module settings, or edit `bedrock-toolkit.ini` next to the launcher. Manual edits use the same format as [`config/bedrock-toolkit.ini`](config/bedrock-toolkit.ini). Shortcuts and feature settings reload during gameplay. Experimental compatibility applies at the next module startup. The build script copies the packaged default INI only when the destination has no INI. Individual missing settings use their built-in defaults, and the older `Fov` setting remains a fallback for both perspectives.
 
-Under `[Zoom]`, set mouse sensitivity at each displayed field of view. Each value accepts decimals from −50 to +50. Add 50 to obtain the percentage of normal rotation. Sensitivity interpolates linearly between these points, holds the nearest endpoint outside them, and eases back to normal on release.
+Under `[Zoom]`, set the mouse sensitivity for each destination field of view. Each value accepts decimals from −50 to +50. Add 50 to obtain the percentage of normal rotation. The destination uses linear interpolation between the two settings and holds the nearest endpoint outside them. Sensitivity follows the displayed FOV throughout key and wheel motion. It reaches the preset scale as you cross the preset, even if you scroll during entry. Releasing T follows the same path back to normal. When the preset equals your original view, the final 5° of the last wheel notch blend back to normal sensitivity. Older 100 FOV values are ignored.
 
 | Setting | Default | Normal mouse rotation | Legacy percentage fallback |
 | --- | ---: | ---: | --- |
-| `SensitivityOffsetAtFov100` | 30 | 80% | `SensitivityAtFov100` |
 | `SensitivityOffsetAtFov30` | −10 | 40% | `SensitivityAtFov45`, then `SensitivityAtFov25` |
 | `SensitivityOffsetAtFov1` | −45 | 5% | `SensitivityAtFov1` |
 
@@ -92,9 +91,11 @@ If an older INI sets a midpoint below 5% and omits the deep sensitivity, the dee
 
 The **In animation time** and **Out animation time** sliders show whole numbers from 1 to 50. Multiply by 10 for milliseconds. For example, 25 means 250 ms. The INI stores whole milliseconds (0–500). An older value between steps keeps its exact timing until edited and displays the nearest selectable unit. The switches disable each direction independently without changing the saved time. Older INIs supply `TransitionDurationMs` and `ZoomOutDurationAtFov1Ms` as fallbacks, capped at 500 ms.
 
-Pressing T takes `ZoomInDurationMs` to reach your preset. Releasing it uses `ZoomOutDurationMs` from the last displayed FOV, including after a partial press or wheel adjustment. Wheel and live preset adjustments use In for a lower FOV and Out for a higher one. With **Ease out** enabled, Zoom moves fastest when you press or release the key and slows down throughout the animation. Adjust `EaseOutStrength` from 1 (almost linear) to 10 (strong slowdown). The default is 5. Turn it off for constant speed in projection space. Changing strength keeps both animation times intact. Mouse wheel motion and sensitivity stay independent of this setting.
+Pressing T takes `ZoomInDurationMs` to reach your perspective preset. When you release T, the displayed FOV determines how long it takes to return to your original view, even if you pressed T again during a return. At or above the active preset, the return takes the full In time. Below the preset, the time changes linearly in degrees from In at the preset to Out at 5°. With a 25° preset and 200/300 ms, releasing at 15° takes 250 ms. The Out switch disables the return animation at any depth. Wheel and live preset adjustments use In for a lower FOV and Out for a higher one.
 
-The two perspective presets support 5°–107.4°. The wheel uses the same range and can scroll past your original view. On the supported build, Minecraft can stop widening the scene earlier in flight than on foot. This range works across both tested views. For Minecraft settings above 107.4°, the animation starts and ends at 107.4°. Your exact setting (up to 110°) is restored immediately at the end. On foot you may see a small step at this boundary. Older presets outside this range are limited on load without rewriting the INI. Scrolling into a stop adds no travel. The first opposite notch moves away from the displayed FOV.
+With **Ease out** enabled, key and wheel motion starts fast and slows down toward the destination. Wheel motion eases to a full stop at every enabled strength. Adjust `EaseOutStrength` from 1 (almost linear) to 10 (strong slowdown). The default is 7. Turn it off for constant speed in projection space. Changing strength keeps the animation times intact.
+
+The two perspective presets support 5°–107.4°, capped at your original view. Scroll between 5° and the active preset. The default 25° range takes four notches in either direction. On the supported build, Minecraft can stop widening the scene earlier in flight than on foot. This range works across both tested views. For Minecraft settings above 107.4°, the animation starts and ends at 107.4°. Your exact setting (up to 110°) is restored immediately at the end. On foot you may see a small step at this boundary. Older presets outside this range are limited on load without rewriting the INI. Scrolling into a stop adds no travel. The first opposite notch moves away from the displayed FOV.
 
 Set `CameraSmoothingEnabled=true` under `[Zoom]` to smooth mouse-driven camera turns while holding Zoom. `CameraSmoothingStrength` accepts 1–10 and defaults to 5. Higher values spread each turn over a longer interval. The Zoom log reports whether the supported game's camera input profile validated.
 

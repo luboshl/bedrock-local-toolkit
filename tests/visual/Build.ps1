@@ -29,6 +29,9 @@ elseif (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '
 if ((Test-Path -LiteralPath (Join-Path $Module 'ZoomMotion.h')) -and
     (Select-String -LiteralPath (Join-Path $Module 'ZoomMotion.h') -Pattern 'KeyCurve\(double t, double strength' -Quiet)) {
     $options += '/DVISUAL_EASE_STRENGTH'
+    if (Select-String -LiteralPath (Join-Path $Module 'ZoomMotion.h') -Pattern 'double ReleaseDuration\(float current' -Quiet) {
+        $options += '/DVISUAL_ZOOM_DEPTH'
+    }
 }
 # Older checkouts expose the three-argument compositor without notification support.
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticePixels\b' -Quiet) {

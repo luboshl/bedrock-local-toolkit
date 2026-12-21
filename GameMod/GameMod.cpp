@@ -173,6 +173,7 @@ namespace
         float originalMaximumValue = fov::kNativeMaximumFov;
         float displayedValue = 0.0f;
         float presetValue = kZoomMaximumFov;
+        bool retainedPresetStop = false;
         float startScale = 1;
         bool easeOut = true;
         float easeOutStrength = zoom::motion::kDefaultStrength;
@@ -276,6 +277,11 @@ namespace
             zoom.startScale = press ? 1.f : g_cameraTurnScale.load();
         if (!wheel && !restoring)
         {
+            // A live edit or re-press can replace the ceiling before the
+            // first successful write away from the previous stop.
+            if (press && !zoom.restoring) zoom.retainedPresetStop = false;
+            else if (zoom.displayedValue == zoom.presetValue && zoom.displayedValue > kZoomMinimumFov)
+                zoom.retainedPresetStop = true;
             if (zoom.originalValue > 0) target = (std::min)(target, zoom.originalValue);
             zoom.presetValue = target;
         }
@@ -330,8 +336,8 @@ namespace
     {
         // Above the preset, a counter-notch can cancel a deeper destination.
         // If the inward batch never ran, keep the original entry and its clock.
-        if (steps == 0 || (steps < 0 && zoom.displayedValue >= zoom.presetValue && !EnteringDeeperZoom(zoom)))
-            return false;
+        if (steps == 0 || (steps < 0 && zoom.retainedPresetStop)) return false;
+        if (steps < 0 && zoom.displayedValue >= zoom.presetValue && !EnteringDeeperZoom(zoom)) return false;
         if (reversed) zoom.transitionActive = false;
         const float direction = steps < 0 ? 1.f : -1.f;
         const float limit = steps < 0 ? zoom.presetValue : kZoomMinimumFov;
@@ -727,8 +733,8 @@ namespace
     {
         // Keep an actual stop blocked until the first successful departure
         // write. Above the preset, an inward notch can still be cancelled.
-        LONG blocked = WheelLimitDirection(zoom.displayedValue, zoom.presetValue);
-        const bool atStop = blocked && zoom.displayedValue <= zoom.presetValue;
+        LONG blocked = zoom.retainedPresetStop ? -1 : WheelLimitDirection(zoom.displayedValue, zoom.presetValue);
+        const bool atStop = zoom.retainedPresetStop || (blocked && zoom.displayedValue <= zoom.presetValue);
         if (!atStop && zoom.transitionActive && zoom.transition == ZoomTransition::Wheel)
             blocked = WheelLimitDirection(zoom.transitionTargetValue, zoom.presetValue);
         g_approachingWheelLimit = !atStop && blocked;
@@ -755,13 +761,14 @@ namespace
         return std::exchange(g_pendingZoomWheel, {});
     }
 
-    void ClearZoomWheelInput(float displayedFov = 0)
+    void ClearZoomWheelInput(const FovZoomState* zoom = nullptr)
     {
         std::lock_guard lock(g_zoomWheelMutex);
         g_pendingZoomWheel = {};
         g_zoomWheelRemainder = 0;
-        g_blockedWheelDirection = WheelLimitDirection(displayedFov, g_zoom.presetValue);
-        g_approachingWheelLimit = displayedFov > g_zoom.presetValue;
+        g_blockedWheelDirection = 0;
+        g_approachingWheelLimit = false;
+        if (zoom) PublishWheelLimitLocked(*zoom);
     }
 
     volatile LONG g_rawWheelEventLogged = 0;
@@ -2035,7 +2042,7 @@ namespace
     void StartZoomPreset(float target, double startedAt)
     {
         StartZoomTransition(g_zoom, target, startedAt);
-        ClearZoomWheelInput(g_zoom.displayedValue);
+        ClearZoomWheelInput(&g_zoom);
         g_captureZoomWheel.store(true);
     }
 
@@ -4106,7 +4113,7 @@ namespace
             std::unique_lock limitLock(g_zoomWheelMutex, std::defer_lock);
             const LONG arriving = WheelLimitDirection(nextValue, g_zoom.presetValue);
             const LONG previous = WheelLimitDirection(g_zoom.displayedValue, g_zoom.presetValue);
-            if (!g_zoom.restoring && (arriving || previous))
+            if (!g_zoom.restoring && (arriving || previous || g_zoom.retainedPresetStop))
             {
                 limitLock.lock();
                 // A reversal queued since the last drain supersedes this endpoint.
@@ -4120,6 +4127,7 @@ namespace
                 return;
             }
             g_zoom.displayedValue = nextValue;
+            g_zoom.retainedPresetStop = false;
             if (limitLock.owns_lock())
             {
                 PublishWheelLimitLocked(g_zoom);
@@ -4548,7 +4556,7 @@ namespace
         else if (retarget)
         {
             StartZoomTransition(g_zoom, target, ZoomTimeMs(), ZoomTransition::LivePreset);
-            ClearZoomWheelInput(g_zoom.displayedValue);
+            ClearZoomWheelInput(&g_zoom);
         }
     }
 

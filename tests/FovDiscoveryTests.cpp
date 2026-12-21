@@ -5605,6 +5605,72 @@ namespace
         Check(fixture.Value() < 25 && ZoomCameraScale(g_zoom, g_zoomConfig) ==
             ConfiguredTurnScale(fixture.Value(), g_zoomConfig), "a live edit rejoins the new profile by the preset");
         g_cameraTurnScale.store(1);
+
+        StartZoomPreset(25, 0);
+        AdvanceZoomTransition(125);
+        Check(fixture.Value() == 25 && !g_zoom.transitionActive, "settle at the old upper stop");
+        const auto checkOldStop = [] {
+            QueueZoomWheel(-150);
+            Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
+                "whole and partial outward input stay blocked until the old stop is left");
+        };
+        for (const float wider : {45.f, 55.f})
+        {
+            next.firstPersonFov = wider;
+            ApplyLiveZoomConfig(next);
+            AdvanceZoomTransition(g_zoom.transitionStartedAt);
+            checkOldStop();
+            Check(!ScheduleZoomWheelTransition(g_zoom, -1, 0) && fixture.Value() == 25 &&
+                g_zoom.transitionTargetValue == wider, "a wider preset survives outward input before departure");
+        }
+        QueueZoomWheel(WHEEL_DELTA);
+        Check(TakeZoomWheelInput().Schedule(g_zoom), "a notch away from the old stop is allowed");
+        PublishWheelLimit(g_zoom);
+        checkOldStop();
+        next.firstPersonFov = 45;
+        ApplyLiveZoomConfig(next);
+        checkOldStop();
+        const auto widerAt = g_zoom.transitionStartedAt;
+        AdvanceZoomTransition(widerAt + 10);
+        QueueZoomWheel(-WHEEL_DELTA);
+        Check(fixture.Value() > 25 && fixture.Value() < 45 && TakeZoomWheelInput().steps == -1,
+            "the first successful interior write immediately permits outward input");
+        AdvanceZoomTransition(widerAt + 400);
+        Check(fixture.Value() == 45, "the wider preset is reached on its original deadline");
+
+        BeginZoomRestoreTransition(0);
+        ClearZoomWheelInput();
+        StartZoomPreset(55, 0);
+        checkOldStop();
+        fixture.Value(60);
+        AdvanceZoomTransition(10);
+        Check(g_zoomRestorePending && g_zoom.displayedValue == 45 && fixture.Value() == 60,
+            "a failed departure keeps the old owned sample and leaves the foreign value untouched");
+        checkOldStop();
+        g_zoomRestorePending = false;
+        fixture.Value(45);
+        BeginZoomRestoreTransition(0);
+        ClearZoomWheelInput();
+        StartZoomPreset(60, 0);
+        checkOldStop();
+        BeginZoomRestoreTransition(0);
+        ClearZoomWheelInput();
+        AdvanceZoomTransition(10);
+        StartZoomPreset(60, 10);
+        QueueZoomWheel(-WHEEL_DELTA);
+        Check(fixture.Value() > 45 && fixture.Value() < 60 && TakeZoomWheelInput().steps == -1,
+            "a successful restoration write releases the old stop before a re-press");
+
+        AdvanceZoomTransition(135);
+        next.firstPersonFov = 65;
+        ApplyLiveZoomConfig(next);
+        checkOldStop();
+        fixture.Value(70);
+        g_zoom.displayedValue = 70;
+        StartZoomPreset(25, 0);
+        QueueZoomWheel(WHEEL_DELTA);
+        QueueZoomWheel(-WHEEL_DELTA);
+        Check(TakeZoomWheelInput().steps == -1, "a fresh press permits reversal without inheriting the old stop");
         for (const SHORT direction : {SHORT{-1}, SHORT{1}})
         {
             const auto stop = direction > 0 ? kZoomMinimumFov : 70.f;

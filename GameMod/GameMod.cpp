@@ -13,6 +13,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <fstream>
+#include <functional>
 #include <deque>
 #include <iterator>
 #include <sstream>
@@ -1464,6 +1465,32 @@ namespace
         return true;
     }
 
+    autoreq::Settings ReadAutoReqSettings(const std::wstring& path, const std::wstring& decoded)
+    {
+        const auto read = [&](const wchar_t* key, const std::wstring& fallback)
+        {
+            std::wstring value;
+            if (!decoded.empty())
+                return ReadDecodedConfigValue(decoded, L"AutoReq", key, value) ? value : fallback;
+
+            // Only a missing key gets the default. Empty and truncated values
+            // must reach validation as invalid, just like UTF-8 BOM entries.
+            wchar_t buffer[128]{};
+            const DWORD size = GetPrivateProfileStringW(L"AutoReq", key, fallback.c_str(), buffer,
+                static_cast<DWORD>(std::size(buffer)), path.c_str());
+            return size >= std::size(buffer) - 1 ? std::wstring{} : TrimWhitespace(buffer);
+        };
+        autoreq::Settings settings;
+        const auto delay = read(L"RequeueDelaySeconds", std::to_wstring(settings.delaySeconds));
+        if (delay.empty() || delay.size() > 2 || delay.find_first_not_of(L"0123456789") != std::wstring::npos)
+            return {};
+        const auto seconds = std::wcstoul(delay.c_str(), nullptr, 10);
+        if (seconds > autoreq::kMaxDelaySeconds) return {};
+        settings.delaySeconds = seconds;
+        settings.enabled = _wcsicmp(read(L"Enabled", L"false").c_str(), L"true") == 0;
+        return settings;
+    }
+
     bool ReadZoomConfig(const std::wstring& configPath, ZoomConfig& config)
     {
         std::wstring decoded;
@@ -1567,16 +1594,7 @@ namespace
             !readBoolean(L"Zoom", L"ZoomOutAnimationEnabled", loaded.zoomOutEnabled) ||
             !readBoolean(L"Zoom", L"CameraSmoothingEnabled", loaded.cameraSmoothingEnabled) ||
             !readBoolean(L"nametag", L"show_when_hud_hidden", loaded.showNametagWhenHudHidden)) return false;
-        // An invalid Auto Req setting must not reject unrelated shortcuts.
-        if (!readBoolean(L"AutoReq", L"Enabled", loaded.autoReq.enabled)) loaded.autoReq.enabled = false;
-        if (readValue(L"AutoReq", L"RequeueDelaySeconds", value))
-        {
-            value = TrimWhitespace(value);
-            const auto delay = std::wcstoul(value.c_str(), nullptr, 10);
-            if (value.empty() || value.size() > 2 || value.find_first_not_of(L"0123456789") != std::wstring::npos ||
-                delay > autoreq::kMaxDelaySeconds) loaded.autoReq = {};
-            else loaded.autoReq.delaySeconds = delay;
-        }
+        loaded.autoReq = ReadAutoReqSettings(configPath, decoded);
         if (readValue(L"Compatibility", L"AllowUnsupportedGameVersion", value))
         {
             value = TrimWhitespace(value);
@@ -4653,17 +4671,27 @@ namespace
         }
 
         const std::wstring value = setting.step == 0 ? (next != 0 ? L"true" : L"false") : MenuNumber(next);
-        if (!toolkitini::SaveValue(g_toolkitConfigPath, setting.section, setting.key, value.c_str()))
+        auto nextConfig = g_zoomConfig;
+        std::function<bool(const std::wstring&)> validate;
+        if (row == AutoReqEnabled || row == RequeueDelay)
+        {
+            validate = [&](const std::wstring& candidate)
+            {
+                std::wstring decoded;
+                if (!ReadUtf8BomConfig(candidate, decoded)) return false;
+                nextConfig.autoReq = ReadAutoReqSettings(candidate, decoded);
+                return row == AutoReqEnabled ? nextConfig.autoReq.enabled == (next != 0) :
+                    nextConfig.autoReq.delaySeconds == next;
+            };
+        }
+        if (!toolkitini::SaveValue(g_toolkitConfigPath, setting.section, setting.key, value.c_str(), validate))
         {
             g_menuFeedback = L"Could not save bedrock-toolkit.ini";
             return false;
         }
 
-        auto nextConfig = g_zoomConfig;
         switch (row)
         {
-        case AutoReqEnabled: nextConfig.autoReq.enabled = next != 0; break;
-        case RequeueDelay: nextConfig.autoReq.delaySeconds = static_cast<unsigned>(next); break;
         case BlurStrength: g_menuBlur = static_cast<int>(next); break;
         case MenuFirstFov: nextConfig.firstPersonFov = static_cast<float>(next); break;
         case MenuThirdFov: nextConfig.thirdPersonFov = static_cast<float>(next); break;

@@ -56,6 +56,15 @@ namespace
             frame.result = {4, 7, outcome, ResultSource::PlayerResults};
             frame.queueAvailable = true;
             Check(controller.Update({true, 0}, frame, 0).command.empty(), "still playing never triggers replay");
+            frame.result = {};
+            Check(controller.Update(enabled, frame, 1000).command.empty(), "wait for the results UI");
+            frame.phase = Phase::Results;
+            Check(controller.Update(enabled, frame, 1999).command.empty() &&
+                controller.Update(enabled, frame, 2000).command == "/q SKY-DUOS",
+                "a one-frame terminal result starts the delay even before the phase change");
+
+            controller = {};
+            controller.Update(enabled, Playing("SKY-DUOS"), 0);
             frame = Results(Outcome::Unknown);
             Check(controller.Update(enabled, frame, 10).command.empty(), "results need a confirmed outcome");
             frame.result = {3, 7, outcome, ResultSource::PlayerResults};
@@ -92,7 +101,9 @@ namespace
         frame.controlsFree = true;
         frame.mode.source = Source::ConnectionReply;
         frame.mode.text = "You are connected to server name SKY";
-        Check(controller.Update(enabled, frame, 10).command == "/connection", "unsolicited reply is not evidence");
+        const auto probeDecision = controller.Update(enabled, frame, 10);
+        Check(probeDecision.command == "/connection" && controller.ConfirmDispatch(probeDecision),
+            "unsolicited reply is not evidence");
         frame.mode.source = Source::Untrusted;
         Check(controller.Update(enabled, frame, 20).command.empty(), "ordinary chat cannot supply the mode");
         frame.mode.source = Source::ConnectionReply;
@@ -109,7 +120,8 @@ namespace
             Controller invalid;
             auto probe = Playing("");
             probe.mode = {};
-            Check(invalid.Update(enabled, probe, 0).command == "/connection", "query an unknown game once");
+            const auto request = invalid.Update(enabled, probe, 0);
+            Check(request.command == "/connection" && invalid.ConfirmDispatch(request), "query an unknown game once");
             probe.mode = {4, 7, Source::ConnectionReply, text};
             Check(invalid.Update(enabled, probe, 1).command.empty() &&
                 invalid.Update({true, 0}, Results(), 2).command.empty(), "never guess a reply format or suffix");
@@ -150,13 +162,42 @@ namespace
             controller.Update({true, 0}, Results(), 1).command.empty(), "no action on an unverified server");
     }
 
+    void TestDiscardedDecisions()
+    {
+        Controller controller;
+        auto frame = Playing("SKY");
+        frame.mode = {};
+        const auto probe = controller.Update(enabled, frame, 0);
+        frame.mode = {4, 7, Source::ConnectionReply, "You are connected to server name SKY"};
+        Check(probe.command == "/connection" && controller.Update(enabled, frame, 1).command.empty() &&
+            !controller.ConfirmDispatch(probe) && controller.Update({true, 0}, Results(), 2).command.empty(),
+            "a dropped probe cannot authorize a reply or be confirmed late");
+
+        controller = {};
+        controller.Update(enabled, Playing("SKY"), 0);
+        const auto dropped = controller.Update({true, 0}, Results(), 1);
+        Check(dropped.command == "/q SKY" && controller.Update({true, 0}, Results(), 2).command.empty() &&
+            !controller.ConfirmDispatch(dropped), "a discarded queue decision consumes the attempt");
+        auto next = Playing("SKY");
+        ++next.match;
+        ++next.mode.match;
+        Check(controller.Update(enabled, next, 3).arrival == Arrival::None,
+            "entering a match manually after a dropped decision is not an arrival");
+        auto end = Results();
+        ++end.match;
+        ++end.result.match;
+        const auto fresh = controller.Update({true, 0}, end, 4);
+        Check(!controller.ConfirmDispatch(dropped) && controller.ConfirmDispatch(fresh) &&
+            !controller.ConfirmDispatch(fresh), "only the current decision may be confirmed once");
+    }
+
     void TestArrival()
     {
         for (bool same : {true, false})
         {
             Controller controller;
             controller.Update(enabled, Playing("SKY-DUOS"), 0);
-            controller.Update({true, 0}, Results(), 1);
+            Check(controller.ConfirmDispatch(controller.Update({true, 0}, Results(), 1)), "confirm queue dispatch");
             auto lobby = Results();
             lobby.phase = Phase::Lobby;
             Check(controller.Update(enabled, lobby, 2).arrival == Arrival::None, "lobby alone cannot confirm success");
@@ -171,6 +212,26 @@ namespace
             ++end.result.match;
             Check(controller.Update({true, 0}, end, 6).command == (same ? "/q SKY-DUOS" : "/q SKY"),
                 "each new round needs its own detection");
+
+            controller = {};
+            controller.Update(enabled, Playing("SKY-DUOS"), 0);
+            Check(controller.ConfirmDispatch(controller.Update({true, 0}, Results(), 1)), "confirm prior queue");
+            end.mode = next.mode;
+            next.mode = {};
+            next.controlsFree = false;
+            Check(controller.Update(enabled, next, 2).arrival == Arrival::None, "wait for verified mode evidence");
+            const auto late = controller.Update({true, 0}, end, 3);
+            Check(late.arrival == (same ? Arrival::SameMode : Arrival::DifferentMode) &&
+                late.command == (same ? "/q SKY-DUOS" : "/q SKY") &&
+                controller.Update({true, 0}, end, 4).arrival == Arrival::None,
+                "a mode first seen in Results confirms arrival once, even alongside a fresh request");
+
+            controller = {};
+            controller.Update(enabled, Playing("SKY-DUOS"), 0);
+            Check(controller.ConfirmDispatch(controller.Update({true, 0}, Results(), 1)), "confirm prior request");
+            const auto missedPlay = controller.Update({true, 0}, end, 2);
+            Check(missedPlay.arrival == (same ? Arrival::SameMode : Arrival::DifferentMode) &&
+                missedPlay.command.empty(), "seeing only results can confirm arrival but cannot replay an unseen match");
         }
     }
 }
@@ -181,6 +242,7 @@ int main()
     TestDetection();
     TestOutcomes();
     TestCancellation();
+    TestDiscardedDecisions();
     TestArrival();
     std::puts("Auto Req offline tests passed.");
 }

@@ -22,6 +22,10 @@ The [queue command list](https://support.playhive.com/commands/) supplies 27 ind
 
 The [native tests](../tests/AutoReqTests.cpp) replay match transitions, wins, losses, eliminations, final deaths and placements. The observer must distinguish a terminal death from a respawn and a team loss from another team's elimination. Results and modes have independent provenance and session and match identifiers. The controller checks both against the current frame. No result or code can arm a later round. The next observed mode is compared with the requested variant, without using the previous code as a fallback.
 
+The first trusted terminal result starts the delay even if the results screen appears later. A queue decision still requires the results phase and replay availability. A decision consumes the attempt. The caller must pass the returned decision to `ConfirmDispatch` only after successful dispatch and before the next update. Dropping a probe leaves subsequent connection replies ineligible. Dropping a queue decision leaves no pending arrival. After a confirmed queue request, the next match's first verified mode can confirm or contradict the requested variant even when it first appears in the results phase.
+
+An absent delay uses two seconds. An explicitly empty, malformed or out-of-range delay disables Auto Req in ANSI, UTF-16 and UTF-8 BOM files. Both controls use the same validation on save and reload. Enabling with an invalid delay fails without changing the saved switch. Correcting a delay makes the existing switch value effective immediately.
+
 ## Remaining verification
 
 Find a validated local source for the current server identity, match generations, trusted result, exact game variant and replay availability. A future local input binding must recheck the session, foreground gameplay, menu and chat state at dispatch and discard an unsafe request. No network hooks are authorized. Do not enable live behavior without a permitted test environment under [The Hive's client modification rules](https://support.playhive.com/allowed-and-denied-mods/).

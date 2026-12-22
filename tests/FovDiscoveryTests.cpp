@@ -542,6 +542,36 @@ namespace
         g_homeMotion = {};
     }
 
+    void TestAutoReqIni()
+    {
+        enum class Encoding { Ansi, Utf8Bom, Utf16 };
+        for (auto encoding : {Encoding::Ansi, Encoding::Utf8Bom, Encoding::Utf16})
+        {
+            for (const auto& delay : {std::string{}, std::string("RequeueDelaySeconds="),
+                std::string("RequeueDelaySeconds=") + std::string(200, '9'), std::string("RequeueDelaySeconds=31")})
+            {
+                TemporaryToolkitConfig temp;
+                const std::string text = "[AutoReq]\r\nEnabled=true\r\n" + delay + "\r\n[Zoom]\r\nFirstPersonFov=19\r\n";
+                std::ofstream file(temp.Path(), std::ios::binary);
+                if (encoding == Encoding::Utf16)
+                {
+                    const std::wstring wide = L"\uFEFF" + std::wstring(text.begin(), text.end());
+                    file.write(reinterpret_cast<const char*>(wide.data()), wide.size() * sizeof(wchar_t));
+                }
+                else
+                {
+                    if (encoding == Encoding::Utf8Bom) file << "\xEF\xBB\xBF";
+                    file << text;
+                }
+                file.close();
+                ZoomConfig loaded;
+                Check(file && ReadZoomConfig(temp.Path(), loaded) && loaded.firstPersonFov == 19 &&
+                    loaded.autoReq.enabled == delay.empty() && loaded.autoReq.delaySeconds == 2,
+                    "only an absent delay enables the default across all INI encodings");
+            }
+        }
+    }
+
     void TestAutoReqMenu()
     {
         TemporaryToolkitConfig temp;
@@ -595,6 +625,20 @@ namespace
         temp.Set(L"AutoReq", L"Enabled", L"1");
         Check(ReadZoomConfig(temp.Path(), saved) && !saved.autoReq.enabled,
             "only an explicit true enables Auto Req");
+        temp.Set(L"AutoReq", L"Enabled", L"false");
+        temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"31");
+        Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !SaveMenuNumber(AutoReqEnabled, 1) &&
+            !MenuView().enabled[AutoReqEnabled] && ReadZoomConfig(temp.Path(), saved) && !saved.autoReq.enabled,
+            "an invalid delay prevents enabling Auto Req in memory and on disk");
+        Check(SaveMenuNumber(RequeueDelay, 5) && ReadZoomConfig(temp.Path(), saved) &&
+            !saved.autoReq.enabled && !MenuView().enabled[AutoReqEnabled] && saved.autoReq.delaySeconds == 5 &&
+            SaveMenuNumber(AutoReqEnabled, 1) && ReadZoomConfig(temp.Path(), saved) && saved.autoReq.enabled &&
+            MenuView().enabled[AutoReqEnabled], "fixing a malformed delay preserves the disabled setting until enabled");
+        temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"31");
+        Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
+            SaveMenuNumber(RequeueDelay, 6) && MenuView().enabled[AutoReqEnabled] &&
+            ReadZoomConfig(temp.Path(), saved) && saved.autoReq.enabled && saved.autoReq.delaySeconds == 6,
+            "correcting the delay applies both persisted settings immediately");
         g_zoomConfig = previousConfig;
         g_menuNavigation = navigation;
         g_toolkitConfigPath = previousPath;
@@ -6303,6 +6347,7 @@ int wmain(int argc, wchar_t** argv)
         TestMenuIniEdit();
         TestMenuHookRecovery();
         TestSneak();
+        TestAutoReqIni();
         TestAutoReqMenu();
         TestMenuEditor();
         TestMenuShortcutBeforeRefresh();

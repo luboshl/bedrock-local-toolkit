@@ -80,15 +80,17 @@ namespace autoreq
     {
         std::string_view command;
         Arrival arrival = Arrival::None;
+        uint64_t session = 0, match = 0;
     };
 
-    // Offline policy only. The caller must consume a decision synchronously or
-    // discard it. No command is retried and no input or network access occurs here.
+    // Offline policy only. Confirm a dispatched command before the next frame.
+    // Dropping a decision consumes its attempt without implying that it was sent.
     class Controller
     {
         uint64_t session_ = 0, match_ = 0, finishedAt_ = 0;
-        std::string_view command_, awaiting_;
-        bool tracking_ = false, queried_ = false, finished_ = false, issued_ = false;
+        std::string_view command_, pending_, awaiting_;
+        bool tracking_ = false, probeOffered_ = false, probeSent_ = false;
+        bool finished_ = false, resultsSeen_ = false, issued_ = false;
 
         void Cancel()
         {
@@ -97,8 +99,19 @@ namespace autoreq
         }
 
     public:
+        bool ConfirmDispatch(const Decision& decision)
+        {
+            if (pending_.empty() || decision.command != pending_ ||
+                decision.session != session_ || decision.match != match_) return false;
+            if (issued_) awaiting_ = pending_;
+            else probeSent_ = true;
+            pending_ = {};
+            return true;
+        }
+
         Decision Update(const Settings& settings, const Frame& frame, uint64_t nowMs)
         {
+            pending_ = {};
             if (!settings.enabled || settings.delaySeconds > kMaxDelaySeconds || !frame.verifiedHive ||
                 !frame.session || frame.phase == Phase::Unknown || frame.phase == Phase::Left)
             {
@@ -129,15 +142,15 @@ namespace autoreq
                 if (!issued_) awaiting_ = {};
                 match_ = frame.match;
                 tracking_ = frame.phase == Phase::Playing;
-                queried_ = finished_ = issued_ = false;
+                probeOffered_ = probeSent_ = finished_ = resultsSeen_ = issued_ = false;
                 command_ = {};
             }
-            if (!tracking_ || issued_) return {};
+            if (issued_ || (!tracking_ && awaiting_.empty())) return {};
 
             Decision result;
             const auto& mode = frame.mode;
             if (mode.session == session_ && mode.match == match_ &&
-                (mode.source == Source::MatchUi || (mode.source == Source::ConnectionReply && queried_)))
+                (mode.source == Source::MatchUi || (mode.source == Source::ConnectionReply && probeSent_)))
             {
                 const auto next = mode.Command();
                 if (next.empty() || (!command_.empty() && next != command_))
@@ -146,25 +159,17 @@ namespace autoreq
                     return {};
                 }
                 command_ = next;
-            }
-
-            if (frame.phase == Phase::Playing)
-            {
-                if (finished_) Cancel();
-                else if (command_.empty() && !queried_ && frame.controlsFree)
-                {
-                    queried_ = true;
-                    result.command = "/connection";
-                }
-                else if (!command_.empty() && !awaiting_.empty())
+                // A late mode may confirm the previous request and supply this
+                // match's destination in the very same Results frame.
+                if (!awaiting_.empty())
                 {
                     result.arrival = command_ == awaiting_ ? Arrival::SameMode : Arrival::DifferentMode;
                     awaiting_ = {};
                 }
-                return result;
             }
+            if (!tracking_) return result;
 
-            if (frame.phase != Phase::Results) return {};
+            // A terminal message can precede the transition to the results UI.
             if (!finished_ && frame.result.session == session_ && frame.result.match == match_ &&
                 (frame.result.source == ResultSource::PlayerResults || frame.result.source == ResultSource::TeamResults) &&
                 frame.result.outcome != Outcome::Unknown)
@@ -172,13 +177,26 @@ namespace autoreq
                 finished_ = true;
                 finishedAt_ = nowMs;
             }
-            if (!finished_ || command_.empty() || !frame.controlsFree || !frame.queueAvailable ||
-                nowMs < finishedAt_ || nowMs - finishedAt_ < settings.delaySeconds * 1000ULL)
-                return {};
-
-            issued_ = true;
-            awaiting_ = command_;
-            result.command = command_;
+            if (frame.phase == Phase::Playing)
+            {
+                if (resultsSeen_) Cancel();
+                else if (command_.empty() && !probeOffered_ && frame.controlsFree)
+                {
+                    probeOffered_ = true;
+                    pending_ = "/connection";
+                }
+            }
+            else if (frame.phase == Phase::Results)
+            {
+                resultsSeen_ = true;
+                if (finished_ && !command_.empty() && frame.controlsFree && frame.queueAvailable &&
+                    nowMs >= finishedAt_ && nowMs - finishedAt_ >= settings.delaySeconds * 1000ULL)
+                {
+                    issued_ = true;
+                    pending_ = command_;
+                }
+            }
+            if (!pending_.empty()) return {pending_, result.arrival, session_, match_};
             return result;
         }
     };

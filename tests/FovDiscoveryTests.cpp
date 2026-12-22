@@ -280,15 +280,22 @@ namespace
         g_zoomConfig = {};
         g_sneakEnabled = false;
         ResetSneak();
-        constexpr auto normal = "keyboard_type_0_key.sneak:17\r\nkeyboard_type_1_key.sneak:16\n";
-        Check(sneak::KeyboardBinding(std::string(normal) + "ctrl_fullkeyboardgameplay:0\nctrl_type_0_key.sneak:3") == VK_CONTROL &&
-            sneak::KeyboardBinding(std::string(normal) + "ctrl_fullkeyboardgameplay:1") == VK_SHIFT,
+        constexpr auto normal = "ctrl_togglecrouch_mouse:0\nkeyboard_type_0_key.sneak:17\r\nkeyboard_type_1_key.sneak:16\n";
+        Check(sneak::KeyboardBinding(std::string(normal) + "ctrl_fullkeyboardgameplay:0\nctrl_type_0_key.sneak:3").key == VK_CONTROL &&
+            sneak::KeyboardBinding(std::string(normal) + "ctrl_fullkeyboardgameplay:1").key == VK_SHIFT,
             "the selected keyboard layout supplies the native virtual key");
+        const std::string layout = "ctrl_fullkeyboardgameplay:0\nkeyboard_type_0_key.sneak:72\n";
+        Check(sneak::KeyboardBinding(layout + "ctrl_togglecrouch_mouse:0\nkeyboard_type_1_key.sneak:\nkeyboard_type_1_key.sneak:16").key == 'H',
+            "a stale inactive layout cannot disable the valid active binding");
+        Check(sneak::KeyboardBinding(layout + "ctrl_togglecrouch_mouse:1").problem == sneak::Problem::ToggleCrouch &&
+            !sneak::KeyboardBinding(layout).key && !sneak::KeyboardBinding(layout + "ctrl_togglecrouch_mouse:2").key,
+            "only a verified keyboard hold can be released with key-up");
         for (const auto invalid : {"", "0", "-99", "17,16", "17x", "999", "18", "17\nkeyboard_type_0_key.sneak:16"})
-            Check(!sneak::KeyboardBinding(std::string("ctrl_fullkeyboardgameplay:0\nkeyboard_type_0_key.sneak:") + invalid),
+            Check(!sneak::KeyboardBinding(std::string("ctrl_togglecrouch_mouse:0\nctrl_fullkeyboardgameplay:0\nkeyboard_type_0_key.sneak:") + invalid).key,
                 "invalid or ambiguous native bindings cannot arm a keyboard latch");
-        Check(!sneak::KeyboardBinding(normal) && !SneakBindingAvailable(0, g_zoomConfig) &&
-            !SneakBindingAvailable(g_zoomConfig.menuKey, g_zoomConfig), "no guessing the layout or taking a shortcut");
+        Check(!sneak::KeyboardBinding(normal).key && !SneakBindingAvailable(0, g_zoomConfig) &&
+            !SneakBindingAvailable(g_zoomConfig.menuKey, g_zoomConfig) && !SneakBindingAvailable('V', g_zoomConfig),
+            "no guessing the layout or taking a shortcut");
         TemporaryToolkitConfig temp;
         const std::filesystem::path users = temp.Path() + L"-profiles";
         Check(std::filesystem::create_directory(users), "create synthetic Bedrock profile root");
@@ -296,18 +303,23 @@ namespace
         {
             const auto directory = users / name / L"games/com.mojang/minecraftpe";
             std::filesystem::create_directories(directory);
-            std::ofstream(directory / "options.txt") << "ctrl_fullkeyboardgameplay:0\nkeyboard_type_0_key.sneak:" << vk;
+            std::ofstream(directory / "options.txt") << "ctrl_togglecrouch_mouse:0\nctrl_fullkeyboardgameplay:0\nkeyboard_type_0_key.sneak:" << vk;
         };
         profile(L"Shared", VK_SHIFT);
         profile(L"first", VK_CONTROL);
-        Check(sneak::LoadBinding(users.wstring()) == VK_CONTROL, "only player profiles supply the binding");
+        Check(sneak::LoadBinding(users.wstring()).key == VK_CONTROL, "only player profiles supply the binding");
         profile(L"second", VK_SHIFT);
-        Check(!sneak::LoadBinding(users.wstring()), "conflicting profiles cannot select an arbitrary key");
+        Check(sneak::LoadBinding(users.wstring()).problem == sneak::Problem::Profiles, "conflicting profiles cannot select an arbitrary key");
         profile(L"second", VK_CONTROL);
-        Check(sneak::LoadBinding(users.wstring()) == VK_CONTROL, "matching profiles have one unambiguous binding");
+        Check(sneak::LoadBinding(users.wstring()).key == VK_CONTROL, "matching profiles have one unambiguous binding");
         std::filesystem::remove_all(users);
 
-        const auto oldBinding = g_nativeSneakKey.exchange(VK_CONTROL);
+        const auto oldBinding = g_sneakBinding.exchange({0, sneak::Problem::Missing});
+        Check(MenuView().values[MenuSneak] == L"Options missing", "explain missing Bedrock options");
+        g_menuDirty = false;
+        PollSneakBinding([] { return sneak::Binding{VK_CONTROL, sneak::Problem::None}; });
+        ApplyPendingSettings();
+        Check(g_menuDirty && MenuView().values[MenuSneak].empty(), "a binding refresh clears the stale menu warning");
         MSG message{nullptr, WM_KEYDOWN, VK_SHIFT, SneakInput::KeyBits(VK_SHIFT, true)};
         Check(!FilterSneakMessage(message), "disabled sneak leaves the keyboard alone");
         ActivateMenuControl(MenuSneak);
@@ -320,27 +332,16 @@ namespace
             return message.message;
         };
         input.native = VK_CONTROL;
-        Check(key(VK_CONTROL, VK_CONTROL, true) == WM_KEYDOWN && message.wParam == VK_CONTROL &&
-            message.lParam == (1 | (0x1d << 16)) && key(VK_CONTROL, VK_CONTROL, true, true, true) == WM_NULL &&
-            key(VK_CONTROL, VK_CONTROL, false) == WM_NULL && input.latched &&
-            key(VK_CONTROL, VK_CONTROL, true) == WM_KEYUP && message.wParam == VK_CONTROL &&
-            key(VK_CONTROL, VK_CONTROL, false) == WM_NULL && !input.latched,
-            "OFF toggles the remapped Ctrl hold exactly once per press");
+        Check(key('V', VK_CONTROL, true) == WM_KEYDOWN && key('V', VK_CONTROL, false) == WM_KEYUP && !input.latched,
+            "native Ctrl stays a regular hold");
         Check(key('V', 'V', true) == WM_KEYDOWN && message.wParam == VK_CONTROL &&
             key('V', 'V', false) == WM_NULL && key('V', VK_SHIFT, true) == WM_KEYDOWN &&
             key('V', VK_CONTROL, true, true) == WM_NULL && key('V', 'V', true, true) == WM_NULL &&
             !input.latched && key('V', 'V', false, true) == WM_NULL && key('V', VK_CONTROL, false) == WM_KEYUP,
             "Custom emits Ctrl and preserves a physical Ctrl hold after unlatching without touching Shift");
         input.native = VK_SHIFT;
-        Check(key(VK_SHIFT, VK_SHIFT, true) == WM_KEYDOWN && message.lParam == SneakInput::KeyBits(VK_SHIFT, true) &&
-            key(VK_SHIFT, VK_SHIFT, true, true, true) == WM_NULL &&
-            key(VK_SHIFT, VK_SHIFT, false) == WM_NULL && input.latched,
-            "first Shift latches through repeats and release");
-        Check(key(VK_SHIFT, VK_SHIFT, true) == WM_KEYUP && message.lParam == SneakInput::KeyBits(VK_SHIFT, false) &&
-            key(VK_SHIFT, VK_SHIFT, false) == WM_NULL && !input.latched,
-            "a second Shift press releases immediately");
-        Check(key(VK_SHIFT, VK_SHIFT, true, true, true) == WM_KEYDOWN && !input.latched &&
-            key(VK_SHIFT, VK_SHIFT, false) == WM_KEYUP, "a held key from outside gameplay cannot latch");
+        Check(key('V', 'V', true, false, true) == WM_KEYDOWN && !input.latched &&
+            key('V', 'V', false) == WM_KEYUP, "a held key from outside gameplay cannot latch");
 
         message = {nullptr, WM_SYSKEYDOWN, 'J'};
         Check(!input.Filter(message, 'J', false) && !input.latched, "Alt shortcuts pass unchanged");
@@ -371,7 +372,9 @@ namespace
         TemporaryToolkitConfig config;
         auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         g_menuNavigation.Show(Page::Sneak);
-        ActivateMenuControl(SneakMode);
+        config.Set(L"ToggleSneak", L"Custom", L"obsolete");
+        Check(Controls(Page::Sneak) == std::vector<Control>{Avatar, SneakKey, SneakEnabled} &&
+            MenuView().enabled[SneakEnabled], "Custom Key and the session switch are the only settings");
         ActivateMenuControl(SneakKey);
         for (int conflict : {VK_SHIFT, int('T'), int('6'), VK_F6, VK_F7, VK_F8, VK_F10})
         {
@@ -381,9 +384,9 @@ namespace
         EditMenuValue(SneakKey, VK_NEXT);
         ZoomConfig saved;
         const auto view = MenuView();
-        Check(ReadZoomConfig(config.Path(), saved) && saved.customSneak && saved.sneakKey == VK_NEXT &&
-            !g_menuEditing && view.enabled[SneakMode] && view.values[SneakKey] == L"PAGEDOWN",
-            "the selected mode and supported key persist and update immediately");
+        Check(ReadZoomConfig(config.Path(), saved) && saved.sneakKey == VK_NEXT &&
+            !g_menuEditing && view.enabled[SneakEnabled] && view.values[SneakKey] == L"PAGEDOWN",
+            "the supported key persists without changing the session switch");
         Check(key(VK_NEXT, VK_SHIFT, true) == WM_KEYDOWN && !input.latched &&
             key(VK_NEXT, VK_NEXT, true, true) == WM_NULL && input.latched &&
             key(VK_NEXT, VK_NEXT, false, true) == WM_NULL && key(VK_NEXT, VK_SHIFT, false) == WM_NULL,
@@ -400,35 +403,33 @@ namespace
         Check(game != nullptr, "create a local keyboard message target");
         const auto worker = InterlockedExchange(&g_workerState, WorkerActive);
         const auto hooks = std::exchange(g_gameInputHooks, std::vector<GameInputHook>{{GetCurrentThreadId(), nullptr}});
-        g_zoomConfig.customSneak = false;
         UpdateSneak(game);
-        PollSneakBinding([] { return VK_SHIFT; });
+        PollSneakBinding([] { return sneak::Binding{VK_SHIFT, sneak::Problem::None}; });
         UpdateSneak(game);
-        Check(g_sneakArmed && g_sneak.trigger == VK_SHIFT, "fresh settings arm the original native binding");
+        Check(g_sneakArmed && g_sneak.trigger == VK_NEXT && g_sneak.input.native == VK_SHIFT, "fresh settings arm the custom trigger");
         PollSneakBinding([&]
         {
             UpdateSneak(nullptr);
             UpdateSneak(game);
-            return VK_SHIFT; // A read already in flight when settings were saved.
+            return sneak::Binding{VK_SHIFT, sneak::Problem::None}; // A read already in flight when settings were saved.
         });
         UpdateSneak(game);
         message = {game, WM_KEYDOWN, VK_SHIFT};
         Check(!g_sneakArmed && !FilterSneakMessage(message) && message.message == WM_KEYDOWN,
             "after gameplay resumes the cached key and any stale read pass through");
-        PollSneakBinding([] { return VK_CONTROL; });
+        PollSneakBinding([] { return sneak::Binding{VK_CONTROL, sneak::Problem::None}; });
         UpdateSneak(game);
-        message = {game, WM_KEYDOWN, VK_CONTROL, 0, g_sneak.began};
-        Check(g_sneakArmed && g_sneak.trigger == VK_CONTROL && g_sneak.Filter(message, true) &&
+        message = {game, WM_KEYDOWN, VK_NEXT, 0, g_sneak.began};
+        Check(g_sneakArmed && g_sneak.trigger == VK_NEXT && g_sneak.Filter(message, false) &&
             message.wParam == VK_CONTROL && message.message == WM_KEYDOWN && g_sneak.input.latched,
             "the first eligible press after a refresh toggles the new Ctrl binding");
         UpdateSneak(nullptr);
         Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_CONTROL,
             "suspension releases the freshly selected binding");
-        g_zoomConfig.customSneak = true;
         const auto rearm = [&](int native = VK_CONTROL)
         {
             UpdateSneak(game);
-            PollSneakBinding([=] { return native; });
+            PollSneakBinding([=] { return sneak::Binding{native, sneak::Problem::None}; });
             UpdateSneak(game);
             Check(g_sneakArmed && g_sneak.input.native == WPARAM(native), "rearm the verified native binding");
         };
@@ -464,24 +465,14 @@ namespace
         UpdateSneak(nullptr);
         for (const int native : {VK_CONTROL, int('H')})
         {
-            g_zoomConfig.customSneak = false;
             rearm(native);
-            Check(deliver(WM_KEYDOWN, native, true) == WM_KEYDOWN && deliver(WM_KEYUP, native, false) == WM_NULL &&
-                deliver(WM_KEYDOWN, native, true) == WM_KEYUP, "hold the second OFF press after it releases sneak");
-            if (native == 'H')
-                Check(deliver(WM_KEYDOWN, native, true, repeat) == WM_NULL, "consume the held OFF repeat");
-            auto nextConfig = g_zoomConfig;
-            nextConfig.customSneak = true;
-            ApplyLiveZoomConfig(nextConfig);
-            UpdateSneak(game);
-            Check(deliver(WM_KEYDOWN, custom, true) == WM_KEYDOWN && deliver(WM_KEYUP, custom, true) == WM_NULL,
-                "a live switch to Custom cannot mistake the held OFF press for a game hold");
-            if (native == 'H')
-                Check(deliver(WM_KEYDOWN, native, true, repeat) == WM_NULL && !g_sneak.input.physicalHold,
-                    "later repeats cannot take ownership of the new Custom hold");
-            Check(deliver(WM_KEYUP, native, false) == WM_NULL && g_sneak.input.latched &&
-                deliver(WM_KEYDOWN, custom, false) == WM_KEYUP && deliver(WM_KEYUP, custom, false) == WM_NULL,
-                "releasing the old key leaves Custom active until the next toggle");
+            Check(deliver(WM_KEYDOWN, custom, false) == WM_KEYDOWN &&
+                deliver(WM_KEYUP, custom, false) == WM_NULL && g_sneak.input.latched,
+                "a custom press holds the active native binding");
+            PollSneakBinding([] { return sneak::Binding{VK_SHIFT, sneak::Problem::None}; });
+            Check(!g_sneakArmed && PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) &&
+                message.wParam == WPARAM(native), "a native rebind immediately releases the original key");
+            rearm(native);
             Check(deliver(WM_KEYDOWN, native, true) == WM_KEYDOWN &&
                 deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
                 deliver(WM_KEYDOWN, custom, true) == WM_NULL && deliver(WM_KEYUP, custom, true) == WM_NULL &&
@@ -496,7 +487,7 @@ namespace
         Check(ReadZoomConfig(config.Path(), saved) && saved.sneakKey == VK_F10 && saved.exitKey == VK_F9,
             "F10 is available after moving Safe Detach");
 
-        for (const int next : {VK_SHIFT, int('K')})
+        for (const int next : {int('B'), int('K')})
         for (const bool shiftFirst : {true, false})
         {
             SneakSession session{game, GetCurrentThreadId(), 'J'};
@@ -511,12 +502,12 @@ namespace
             Check(session.Rebind(next, true) && session.trigger == WPARAM(next) &&
                 !session.input.latched && !session.input.held && session.input.physicalHold &&
                 !PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
-                "changing mode or binding clears only the latch while Shift is held");
+                "changing the custom binding clears only the latch while Shift is held");
             message = {game, WM_KEYDOWN, WPARAM(next), 0, session.began - 1};
             Check(!session.Filter(message, true) && !session.input.latched, "rebind rejects stale key presses");
             message = {game, WM_KEYUP, VK_SHIFT, 0, session.began - DWORD(shiftFirst)};
             Check(!session.Filter(message, false) && !session.input.physicalHold &&
-                send(WM_KEYDOWN, next, next == VK_SHIFT) && message.message == WM_KEYDOWN && session.input.latched,
+                send(WM_KEYDOWN, next, false) && message.message == WM_KEYDOWN && session.input.latched,
                 "the physical release reaches the game and the next press uses the new binding");
             Check(session.Rebind('B', true) && PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
                 "rebinding a latch without physical Shift queues its release");
@@ -526,7 +517,7 @@ namespace
             message.wParam == VK_CONTROL && message.lParam == (0xc0000001u | (0x1d << 16)),
             "reset releases the original native key, including its scan code");
         SneakSession interrupted{game, GetCurrentThreadId(), 'J', 0, {false, true, true}};
-        Check(interrupted.Rebind(VK_SHIFT, true) && interrupted.Release() &&
+        Check(interrupted.Rebind('B', true) && interrupted.Release() &&
             PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_SHIFT,
             "an interruption retires an inherited hold without waiting for physical Shift-up");
         g_sneak = {game, GetCurrentThreadId(), VK_NEXT, 0, {false, true}};
@@ -546,7 +537,7 @@ namespace
         g_sneak.input.latched = true;
         ActivateMenuControl(MenuSneak);
         Check(!g_sneak.input.latched && !g_sneakEnabled, "disabling clears the latch");
-        g_nativeSneakKey.store(oldBinding);
+        g_sneakBinding.store(oldBinding);
         g_toolkitConfigPath = previousPath;
         g_homeMotion = {};
     }
@@ -2801,15 +2792,15 @@ namespace
         const bool savedOpen = g_menuOpen.exchange(true);
         const unsigned savedColor = g_mainColor;
         Check(LoadMainColor(config.Path()) == 0x00baff, "missing Main Color defaults to #00BAFF");
-        const auto custom = g_zoomConfig.customSneak;
         g_menuNavigation.Show(Page::Sneak);
         const Layout sneakLayout(640, 360, g_menuNavigation);
-        const auto choices = RowParts(sneakLayout.Find(SneakMode)->rect, SneakMode).toggle;
-        for (const bool selectCustom : {true, true, false, false, custom})
+        const auto toggle = RowParts(sneakLayout.Find(SneakEnabled)->rect, SneakEnabled).toggle;
+        const bool initial = g_sneakEnabled;
+        for (const bool enabled : {!initial, initial})
         {
-            UseFixtureMouse({MenuMouseEvent::Left, int(choices.X + choices.Width * (selectCustom ? .25f : .75f)),
-                int(choices.Y + choices.Height / 2)});
-            Check(g_zoomConfig.customSneak == selectCustom, "each mode selects its own value even on repeated clicks");
+            UseFixtureMouse({MenuMouseEvent::Left, int(toggle.X + toggle.Width / 2), int(toggle.Y + toggle.Height / 2)});
+            Check(g_sneakEnabled == enabled && MenuView().enabled[MenuSneak] == enabled,
+                "the settings switch and Home tile share the session state");
         }
         g_menuNavigation.Show(Page::General);
         for (const wchar_t* invalid : {L"000000", L"#ABCDE", L"#GGGGGG", L"#AA 123", L"#1234567"})

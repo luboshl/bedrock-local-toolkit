@@ -35,8 +35,7 @@ internal sealed class ToolkitSettings
 
         var sneakDefault = "VBNMJHG".Select(key => key.ToString())
             .First(candidate => !ShortcutsFields.Any(field => field.Normalized == candidate));
-        AddShortcut("Sneak Key", "ToggleSneak", sneakDefault);
-        Add("ToggleSneak", "Custom", "Custom sneak key", "false", NormalizeBoolean, toggle: true);
+        AddShortcut("Toggle Sneak (Custom Key)", "ToggleSneak", sneakDefault);
 
         var fov = NumberInRange(5, 107.4f);
         // Older presets may exceed the useful projection range. Clamp them

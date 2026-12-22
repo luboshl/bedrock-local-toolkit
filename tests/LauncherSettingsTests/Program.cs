@@ -142,12 +142,12 @@ try
           Find(savedDefaults.ZoomFields, "EaseOutStrength").Value == "10" &&
           Find(savedDefaults.FpsFields, "x_position").Value == "100" &&
           Find(savedDefaults.FpsFields, "y_position").Value == "37", "new values survive a round trip");
-    File.WriteAllText(path, "[Shortcuts]\nZoom=V\n");
+    File.WriteAllText(path, "[ToggleSneak]\nCustom=obsolete\n[Shortcuts]\nZoom=V\n");
     var legacyShortcuts = ToolkitSettings.Load(path);
     Check(legacyShortcuts.Validate() && Find(legacyShortcuts.ShortcutsFields, "ToggleSneak").Value == "B",
-        "legacy shortcuts reserve a free Sneak Key");
+        "obsolete mode is ignored and legacy shortcuts reserve a free Custom Key");
     Find(legacyShortcuts.ShortcutsFields, "ToggleSneak").Value = "v";
-    Check(!legacyShortcuts.Validate(), "Sneak Key conflicts are rejected");
+    Check(!legacyShortcuts.Validate(), "Custom Key conflicts are rejected");
     File.WriteAllText(path, "[Shortcuts]\nZoom=6\n");
     Check(Find(ToolkitSettings.Load(path).ShortcutsFields, "ClientMenu").Value == "K",
           "legacy implicit menu binding does not steal an existing 6");

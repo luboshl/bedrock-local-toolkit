@@ -38,7 +38,7 @@ namespace clientmenu
             const float center = row.Y + h / 2;
             thumb = h * .44f;
             float limit = right;
-            const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov || control == SneakMode;
+            const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov || control == SneakEnabled;
             if (!switchOnly)
             {
                 const bool key = control == SneakKey || control == ActivationKey || control == OpenKey || control == CloseKeys || control == MainColor;
@@ -52,12 +52,7 @@ namespace clientmenu
                     limit = start - thumb / 2 - h * .035f;
                 }
             }
-            if (control == SneakMode)
-            {
-                toggle = {right - h * 4.5f, center - h * .35f, h * 4.5f, h * .70f};
-                limit = toggle.X - gap;
-            }
-            else if (switchOnly || RowSwitch(control) != control)
+            if (switchOnly || RowSwitch(control) != control)
             {
                 toggle = {limit - h * 1.55f, center - h * .35f, h * 1.55f, h * .70f};
                 limit = toggle.X - gap;
@@ -221,7 +216,6 @@ namespace clientmenu
                 if (!tile && item.control != Avatar)
                 {
                     const RowParts parts(rect, item.control);
-                    if (item.control == SneakMode && !parts.toggle.Contains(x, y)) return -1;
                     if (RowSwitch(item.control) != item.control && parts.toggle.Contains(x, y))
                         return item.index - 1;
                     if (!parts.track.IsEmptyArea() && !parts.OnSlider(x, y) && !parts.OnValue(x, y))
@@ -260,10 +254,10 @@ namespace clientmenu
         bool Sample(View& view, double now, View* outgoing = nullptr)
         {
             bool moving = false;
-            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, SneakMode})
+            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, SneakEnabled})
             {
                 const auto page = control == MenuNametagHud ? Page::Nametag :
-                    control == SneakMode ? Page::Sneak : Page::Zoom;
+                    control == SneakEnabled ? Page::Sneak : Page::Zoom;
                 auto* layer = view.navigation.page == page ? &view : outgoing;
                 auto& position = positions[control];
                 if (!layer || layer->navigation.page != page)
@@ -537,21 +531,6 @@ namespace clientmenu
                 {
                     box(rect, rect.Height * .28f, controlFill);
                     const RowParts parts(rect, item.control, view.values[item.control].size());
-                    if (item.control == SneakMode)
-                    {
-                        text(Label(SneakMode), parts.label, layout.fontSize, StringAlignmentNear, white);
-                        auto option = parts.toggle;
-                        box(option, option.Height * .27f, Color(alpha(36),255,255,255));
-                        option.Width /= 2;
-                        const float t = view.switchPosition[SneakMode].value_or(view.enabled[SneakMode] ? 1.f : 0.f);
-                        auto active = option;
-                        active.X += (1 - t) * option.Width;
-                        box(active, active.Height * .27f, Color(alpha(65),255,255,255));
-                        text(L"Custom", option, layout.fontSize, StringAlignmentCenter, view.enabled[SneakMode] ? accent : white);
-                        option.X += option.Width;
-                        text(L"OFF", option, layout.fontSize, StringAlignmentCenter, view.enabled[SneakMode] ? white : accent);
-                        continue;
-                    }
                     DrawSettingLabel(graphics, item.control, parts.label, layout.fontSize, accent, white);
                     if (!parts.toggle.IsEmptyArea())
                     {

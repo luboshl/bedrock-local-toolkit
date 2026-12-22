@@ -1,5 +1,7 @@
 # Build Diagnostics
 
+For the resource-pack investigation, see [Pack switching on Bedrock 1.26.7101.0](PackSwitcher.md). It compares the saved selection, effective client stack and rendered textures during live reload and recovery tests.
+
 For the **1.26.7101.0** port, run the standard-library static inspector against the installed executable:
 
 ```powershell

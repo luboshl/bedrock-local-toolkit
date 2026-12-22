@@ -191,6 +191,34 @@ namespace
             !controller.ConfirmDispatch(fresh), "only the current decision may be confirmed once");
     }
 
+    void TestModeAfterDispatch()
+    {
+        for (std::string_view code : {"SKY-DUOS", "SKY-TRIOS", "SKY"})
+        {
+            Controller controller;
+            controller.Update(enabled, Playing("SKY"), 0);
+            const auto request = controller.Update({true, 0}, Results(), 1);
+            Check(request.command == "/q SKY" && controller.ConfirmDispatch(request), "confirm source match request");
+
+            auto end = Results();
+            end.mode = {4, 7, Source::MatchUi, code};
+            const auto observed = controller.Update({true, 0}, end, 2);
+            end.mode.text = "SKY";
+            const auto repeated = controller.Update({true, 0}, end, 3);
+            Check(observed.command.empty() && observed.arrival == Arrival::None &&
+                repeated.command.empty() && repeated.arrival == Arrival::None,
+                "the source match cannot confirm arrival or issue a second request");
+
+            auto next = Playing("SKY");
+            ++next.match;
+            ++next.mode.match;
+            const auto expected = code == "SKY" ? Arrival::SameMode : Arrival::None;
+            Check(controller.Update(enabled, next, 4).arrival == expected &&
+                controller.Update(enabled, next, 5).arrival == Arrival::None,
+                "a conflicting or invalid source mode cancels an otherwise valid arrival");
+        }
+    }
+
     void TestArrival()
     {
         for (bool same : {true, false})
@@ -243,6 +271,7 @@ int main()
     TestOutcomes();
     TestCancellation();
     TestDiscardedDecisions();
+    TestModeAfterDispatch();
     TestArrival();
     std::puts("Auto Req offline tests passed.");
 }

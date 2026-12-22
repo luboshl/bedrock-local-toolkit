@@ -145,7 +145,7 @@ namespace autoreq
                 probeOffered_ = probeSent_ = finished_ = resultsSeen_ = issued_ = false;
                 command_ = {};
             }
-            if (issued_ || (!tracking_ && awaiting_.empty())) return {};
+            if (!tracking_ && awaiting_.empty()) return {};
 
             Decision result;
             const auto& mode = frame.mode;
@@ -159,15 +159,15 @@ namespace autoreq
                     return {};
                 }
                 command_ = next;
-                // A late mode may confirm the previous request and supply this
-                // match's destination in the very same Results frame.
-                if (!awaiting_.empty())
+                // The source match can still invalidate a request after dispatch.
+                // Only a new match can confirm arrival, even on its Results frame.
+                if (!issued_ && !awaiting_.empty())
                 {
                     result.arrival = command_ == awaiting_ ? Arrival::SameMode : Arrival::DifferentMode;
                     awaiting_ = {};
                 }
             }
-            if (!tracking_) return result;
+            if (issued_ || !tracking_) return result;
 
             // A terminal message can precede the transition to the results UI.
             if (!finished_ && frame.result.session == session_ && frame.result.match == match_ &&

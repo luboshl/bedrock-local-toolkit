@@ -16,10 +16,13 @@ Only the orchestrator pushes and publishes to GitHub. Each revision gets a fresh
 
 | Request | Action |
 | --- | --- |
+| `$issue-workflow` | Implement the first open Todo issue for this repository, reading [Bedrock Local Toolkit](https://github.com/users/luboshl/projects/3/views/1) from top to bottom and skipping In Progress. |
 | `$issue-workflow 135` | Implement issue #135, run checks, push its branch, open a PR and publish review rounds on GitHub. |
 | `$issue-workflow resume 135` | Continue the same issue on this machine with its existing branch and remaining attempts. |
 | `$issue-workflow review 136` | Publish one independent review of PR #136 without changing code. |
 
 These are example numbers. For issue #135, the workflow includes `Closes #135` in the PR description so GitHub closes the issue when the maintainer merges the PR into `main`. Standalone reviews leave the description unchanged.
+
+Automatic selection uses the local GitHub CLI with `read:project` access. To add it, run `gh auth refresh --hostname github.com --scopes read:project`. To preview the selection without starting work, run `python .agents/skills/issue-workflow/scripts/workflow.py next` from the main checkout. The command returns a null issue for an empty queue and stops on access errors or an unsupported view order.
 
 The workflow pauses for unresolved decisions, required live checks the implementer cannot complete or exhausted limits. Run `python tests/IssueWorkflowTests.py` to test the workflow locally with temporary repositories.

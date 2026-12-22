@@ -37,6 +37,7 @@ def require(condition, message):
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
+    modes.add_parser("next", help="Read the first Todo issue in Bedrock Local Toolkit view 1.")
     for action in ("start", "resume", "check-publish", "review", "prepare", "record", "fix", "complete"):
         command = modes.add_parser(action)
         command.add_argument("issue", type=int)
@@ -67,6 +68,71 @@ def parse_args():
             command.add_argument("ids", nargs="*")
             command.add_argument("--dispute", nargs="+", default=[])
     return parser.parse_args()
+
+
+PROJECT_QUERY = """
+query($after: String) {
+  user(login: "luboshl") {
+    projectV2(number: 3) {
+      title
+      view(number: 1) {
+        filter
+        sortByFields(first: 1) { totalCount }
+        groupByFields(first: 1) { totalCount nodes { ... on ProjectV2FieldCommon { name } } }
+        verticalGroupByFields(first: 1) { totalCount nodes { ... on ProjectV2FieldCommon { name } } }
+      }
+      items(first: 50, after: $after, query: "status:Todo", orderBy: {field: POSITION, direction: ASC}) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          type
+          status: fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+          content { ... on Issue { number state repository { nameWithOwner } } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def status_group_only(group):
+    return group["totalCount"] == 0 or (group["totalCount"] == 1 and group["nodes"][0]["name"] == "Status")
+
+
+def next_issue():
+    cursor = None
+    while True:
+        result = subprocess.run(
+            ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"],
+            input=json.dumps({"query": PROJECT_QUERY, "variables": {"after": cursor}}),
+            encoding="utf-8", stdout=subprocess.PIPE, check=True)
+        response = json.loads(result.stdout)
+        require(not response.get("errors"), "Incomplete GitHub project result.")
+        project = response["data"]["user"]["projectV2"]
+        require(project and project["title"] == "Bedrock Local Toolkit", "Unexpected project.")
+        view = project["view"]
+        # Grouping by Status preserves the relative position within Todo.
+        require(view and (view["filter"] or "").strip() == 'status:Todo,"In Progress"'
+                and view["sortByFields"]["totalCount"] == 0
+                and status_group_only(view["groupByFields"])
+                and status_group_only(view["verticalGroupByFields"]),
+                "Cannot verify the filter or manual Todo order in view 1. Specify an issue number.")
+        items = project["items"]
+        for item in items["nodes"]:
+            require(item["type"] != "REDACTED", "Cannot identify a project item.")
+            if not item["status"] or item["status"]["name"] != "Todo":
+                continue
+            if item["type"] == "ISSUE":
+                issue = item["content"]
+                if issue["repository"]["nameWithOwner"] == REPO and issue["state"] == "OPEN":
+                    return issue["number"]
+        page = items["pageInfo"]
+        if not page["hasNextPage"]:
+            return None
+        require(page["endCursor"] and page["endCursor"] != cursor, "Invalid project cursor.")
+        cursor = page["endCursor"]
 
 
 def check_origin(root):
@@ -307,10 +373,14 @@ def advance(state, path, args):
 
 
 def main(args):
-    require(args.issue > 0, "Expected a positive issue number.")
     root = Path(git(".", "rev-parse", "--show-toplevel")).resolve()
     common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     require(common.resolve() == root / ".git", "Run from the main checkout.")
+    if args.action == "next":
+        check_origin(root)
+        print(json.dumps({"issue": next_issue()}))
+        return
+    require(args.issue > 0, "Expected a positive issue number.")
     path = root / ".worktrees" / f"issue-{args.issue}"
     require(path.resolve() == path, "Unexpected worktree redirection.")
     history = common / "issue-workflow" / str(args.issue)

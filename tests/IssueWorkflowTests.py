@@ -31,6 +31,43 @@ def commit(root, text):
     return git(root, "rev-parse", "HEAD")
 
 
+class ProjectSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.view = dict(filter='status:Todo,"In Progress"', sortByFields=dict(totalCount=0),
+                         groupByFields=dict(totalCount=0),
+                         verticalGroupByFields=dict(totalCount=1, nodes=[dict(name="Status")]))
+
+    def item(self, number, status="Todo", repo=wf.REPO, state="OPEN", kind="ISSUE"):
+        return dict(type=kind, status=dict(name=status),
+                    content=dict(number=number, state=state, repository=dict(nameWithOwner=repo)))
+
+    def page(self, nodes, cursor=None):
+        project = dict(title="Bedrock Local Toolkit", view=self.view,
+                       items=dict(nodes=nodes, pageInfo=dict(hasNextPage=bool(cursor), endCursor=cursor)))
+        return subprocess.CompletedProcess([], 0, stdout=json.dumps(dict(data=dict(user=dict(projectV2=project)))))
+
+    def test_first_todo_in_position_order_across_pages(self):
+        first = self.page([self.item(3, "In Progress"), self.item(4, kind="PULL_REQUEST"),
+                           self.item(5, kind="DRAFT_ISSUE"), self.item(6, repo="someone/else"),
+                           self.item(7, state="CLOSED")], "more")
+        second = self.page([self.item(42), self.item(1), self.item(99)])
+        with patch.object(subprocess, "run", side_effect=[first, second]) as gh:
+            self.assertEqual(wf.next_issue(), 42)
+            self.assertEqual(json.loads(gh.call_args.kwargs["input"])["variables"], {"after": "more"})
+
+    def test_no_todo(self):
+        with patch.object(subprocess, "run", return_value=self.page([self.item(7, "In Progress")])):
+            self.assertIsNone(wf.next_issue())
+
+    def test_cannot_infer_view_order(self):
+        for field in ("sortByFields", "groupByFields", "verticalGroupByFields", "filter"):
+            changed = 'status:Done' if field == "filter" else dict(totalCount=1, nodes=[dict(name="Priority")])
+            with self.subTest(field=field), patch.dict(self.view, {field: changed}), \
+                    patch.object(subprocess, "run", return_value=self.page([self.item(42)])):
+                with self.assertRaisesRegex(ValueError, "Cannot verify"):
+                    wf.next_issue()
+
+
 class IssueWorkflowTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -88,6 +125,15 @@ class IssueWorkflowTests(unittest.TestCase):
 
     def publish(self, verdict="ChangesRequested"):
         return self.workflow("record", str(self.prepare(verdict)))
+
+    def test_next_does_not_reserve_or_start_issue(self):
+        output = io.StringIO()
+        with (chdir(self.main), redirect_stdout(output), patch.object(sys, "argv", ["workflow.py", "next"]),
+              patch.object(wf, "ORIGINS", self.origins), patch.object(wf, "next_issue", return_value=42)):
+            wf.main(wf.parse_args())
+        self.assertEqual(json.loads(output.getvalue()), {"issue": 42})
+        self.assertFalse(self.history.exists())
+        self.assertFalse(self.issue.exists())
 
     def test_isolation_and_resume(self):
         latest = commit(self.origin, "updated main")

@@ -1,6 +1,6 @@
 ---
 name: issue-workflow
-description: Run or resume the interactive Codex implementation and GitHub review cycle for a Bedrock Local Toolkit issue, or request a single independent Sol PR review. Use for this workflow, not ordinary edits, discussion or generic PR questions.
+description: Run the Bedrock Local Toolkit implementation and GitHub review cycle for a specified issue or the first Todo in project order, resume an issue, or request one independent Sol PR review. Use for this workflow, not ordinary edits, discussion or generic PR questions.
 ---
 
 # Issue workflow
@@ -41,6 +41,18 @@ Link the issue and PR in T3 when available.
 
 ## Entry points
 
+- `$issue-workflow` without an issue number automatically selects one issue. Check the
+  working tree per AGENTS.md first. From trusted main run `python $wf next` once.
+  It reads [Bedrock Local Toolkit, view 1](https://github.com/users/luboshl/projects/3/views/1)
+  through the local GitHub CLI. With the saved filter `status:Todo,"In Progress"`,
+  priority is top to bottom. Take the first open `Todo` issue in this repository,
+  skipping `In Progress`, drafts and PRs. Announce the selected number and continue
+  exactly as for an explicit issue. Keep that number through handoff and retries.
+  If `issue` is null, report that no Todo issue is available and stop. If lookup fails,
+  report the blocker and stop. For a missing scope, suggest
+  `gh auth refresh --hostname github.com --scopes read:project` to the maintainer.
+  Never use a browser for selection or infer priority from issue numbers.
+  Explicit numbers, `review` and `resume` bypass selection.
 - `$issue-workflow review 136` means **PR**. Read the PR and linked issue. Use the review
   procedure below once, without the issue ledger. Publish only to that PR after rechecking
   base and head. Verify the actual review receipt. No worktree, fixes or automatic retry.

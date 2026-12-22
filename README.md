@@ -66,11 +66,11 @@ Choose **Settings â†’ Main Color** and click the color value. Type six hexadecim
 
 Choose **Settings â†’ Open Client menu key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **6**. Existing bindings stay in place. If an older file omits the menu key and already assigns 6 elsewhere, the menu keeps K.
 
-**Toggle Sneak** starts disabled each session. Right-click its Home tile to set **Custom Key** and turn **Toggle Sneak** on or off. Left-clicking the tile operates the same switch. Tap the custom key once to hold Minecraft’s configured **Sneak / Fly Down** key and again to release it. You can still physically hold that key. In Creative flight, the same action descends. Chat, inventory, menus, focus loss, rebinding, disabling and detaching clear the toggle.
+**Toggle Sneak** starts disabled each session. Right-click its Home tile to set **Custom Key** and turn **Toggle Sneak** on or off. Left-clicking the tile operates the same switch. Tap the custom key once to hold Minecraft's configured **Sneak / Fly Down** key and again to release it. You can still physically hold that key. In Creative flight, the same action descends. Chat, inventory, menus, focus loss, rebinding, disabling and detaching clear the toggle.
 
-Use one keyboard key for Sneak with Minecraft’s keyboard toggle crouch option off. Save control changes in Minecraft. The toolkit follows the active keyboard layout automatically. If Home reports a problem, check that Bedrock can save its options, that each player profile has the same Sneak binding and that the key is separate from all toolkit shortcuts. A conflicting or unreadable binding leaves game input alone.
+Use one keyboard key for Sneak with Minecraft's keyboard toggle crouch option off. Save control changes in Minecraft. The toolkit follows the active keyboard layout automatically. If Home reports a problem, check that Bedrock can save its options, that each player profile has the same Sneak binding and that the key is separate from all toolkit shortcuts. A conflicting or unreadable binding leaves game input alone.
 
-Choose an unused **Custom Key** distinct from Minecraft’s own controls. It is saved in `[Shortcuts] ToggleSneak`. When omitted, the toolkit uses the first free toolkit shortcut from V, B, N, M, J, H and G. The old `[ToggleSneak] Custom` setting is ignored.
+Choose an unused **Custom Key** distinct from Minecraft's own controls. It is saved in `[Shortcuts] ToggleSneak`. When omitted, the toolkit uses the first free toolkit shortcut from V, B, N, M, J, H and G. The old `[ToggleSneak] Custom` setting is ignored.
 
 All toolkit shortcuts must be distinct. The launcher logs invalid feature settings, including conflicting shortcuts. The module uses validated startup defaults when the Zoom or shortcut configuration is invalid. Legacy `[Shortcuts] StatusIndicator` entries are ignored.
 

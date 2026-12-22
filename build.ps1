@@ -100,7 +100,7 @@ if ($Test) {
     $dayBridgeTestObject = Join-Path $artifacts 'AlwaysDayBridgeTests.obj'
     & (Join-Path $compilerBin 'ml64.exe') /nologo /c "/Fo$dayBridgeTestObject" (Join-Path $repoRoot 'tests\AlwaysDayBridgeTests.asm')
     if ($LASTEXITCODE -ne 0) { throw "Always day bridge test assembly failed: $LASTEXITCODE" }
-    foreach ($testName in @('FovDiscoveryTests', 'NametagTests', 'FullBrightTests', 'AlwaysDayTests', 'ClientMenuTests')) {
+    foreach ($testName in @('FovDiscoveryTests', 'NametagTests', 'FullBrightTests', 'AlwaysDayTests', 'ClientMenuTests', 'AutoReqTests')) {
         $testExecutable = Join-Path $artifacts "$testName.exe"
         $testArgs = @('/nologo', '/MT', '/EHsc', '/std:c++17', '/O2', '/W4',
             '/DWIN32_LEAN_AND_MEAN', '/DUNICODE', '/D_UNICODE',

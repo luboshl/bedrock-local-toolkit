@@ -171,17 +171,18 @@ namespace clientmenu
         }
     };
 
-    enum class Page { Home, General, Zoom, Nametag, Fps, Sneak };
+    enum class Page { Home, General, Zoom, Nametag, Fps, Sneak, AutoReq };
     enum Control {
-        Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, Settings,
+        Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
         MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize, MenuFpsX, MenuFpsY,
-        OpenKey, CloseKeys, MainColor, SneakEnabled, SneakKey, BlurStrength
+        OpenKey, CloseKeys, MainColor, SneakEnabled, SneakKey, AutoReqEnabled, RequeueDelay, BlurStrength
     };
 
     inline const std::vector<Control>& Controls(Page page)
     {
         static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak};
+        static const std::vector<Control> autoReq{Avatar, AutoReqEnabled, RequeueDelay};
         static const std::vector<Control> sneak{Avatar, SneakKey, SneakEnabled};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov,
             MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
@@ -196,6 +197,7 @@ namespace clientmenu
         case Page::Nametag: return nametag;
         case Page::Fps: return fps;
         case Page::Sneak: return sneak;
+        case Page::AutoReq: return autoReq;
         default: return general;
         }
     }
@@ -279,6 +281,7 @@ namespace clientmenu
             case MenuNametag: Show(Page::Nametag); return true;
             case MenuFps: Show(Page::Fps); return true;
             case MenuSneak: Show(Page::Sneak); return true;
+            case MenuAutoReq: Show(Page::AutoReq); return true;
             case Avatar: if (page == Page::Home) { Show(Page::General); return true; } return false;
             default: return false;
             }
@@ -305,11 +308,12 @@ namespace clientmenu
     inline const wchar_t* Label(Control control)
     {
         static constexpr const wchar_t* labels[] = {
-            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Toggle Sneak", L"Settings",
+            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Toggle Sneak", L"Auto Req", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV",
             L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
             L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
-            L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Main Color", L"Toggle Sneak", L"Custom Key", L"Background blur"
+            L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Main Color", L"Toggle Sneak", L"Custom Key",
+            L"Auto Req enabled", L"Requeue delay (s)", L"Background blur"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

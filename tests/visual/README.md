@@ -19,6 +19,7 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | --- | --- |
 | `Home`, `General`, `Main-Color`, `Zoom`, `Zoom-Bottom`, `Fps`, `Nametag` | Menu layout, text, controls and scrolling limits. Main-Color shows an orange accent and HEX preview. Fps shows the settings page. |
 | `Home-Scroll` | With three or more frames inspect the top, both clipped edges and the bottom. A seventh Settings tile is supplied only by the fixture. The avatar stays fixed. |
+| `Auto-Req` | Three frames show the switch and requeue delay at 0, 15 and 30 seconds. Only the fixture adds the seventh tile and navigates to it after scrolling. |
 | `Sneak` | Use three frames to see the switch off, halfway and on with an orange Main Color and a long key name. |
 | `Hover`, `Press` | Zoom tile scale on the Home page |
 | `Open-Press` | Hover over Zoom during opening, then press at 48 ms and release while the panel is still scaling. Use ten frames for the full motion. |

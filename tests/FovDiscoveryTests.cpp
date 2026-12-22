@@ -542,6 +542,134 @@ namespace
         g_homeMotion = {};
     }
 
+    void TestAutoReqIni()
+    {
+        enum class Encoding { Ansi, Utf8Bom, Utf16 };
+        struct IniCase
+        {
+            std::string entries;
+            bool enabled;
+            unsigned seconds;
+        };
+        const IniCase cases[] = {
+            {"Enabled=true", true, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=" + std::string(200, '9'), false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=31", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"2\"", true, 2},
+            {"Enabled='true'\r\nRequeueDelaySeconds=\"17\"", true, 17},
+            {"Enabled=\" TrUe \"\r\nRequeueDelaySeconds=' 0 '", true, 0},
+            {"Enabled=\"false\"\r\nRequeueDelaySeconds='30'", false, 30},
+            {"Enabled='true\"\r\nRequeueDelaySeconds=7", false, 7},
+            {"Enabled=\"true!\"\r\nRequeueDelaySeconds=7", false, 7},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"\"", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds='31'", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"7'", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"'7'\"", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"" + std::string(125, ' ') + "7\"", true, 7},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"" + std::string(126, ' ') + "2\"", false, 2},
+        };
+        for (auto encoding : {Encoding::Ansi, Encoding::Utf8Bom, Encoding::Utf16})
+        {
+            const std::string name = encoding == Encoding::Ansi ? "ANSI" :
+                encoding == Encoding::Utf8Bom ? "UTF-8 BOM" : "UTF-16";
+            for (const auto& test : cases)
+            {
+                TemporaryToolkitConfig temp;
+                const std::string text = "[AutoReq]\r\n" + test.entries + "\r\n[Zoom]\r\nFirstPersonFov=19\r\n";
+                std::ofstream file(temp.Path(), std::ios::binary);
+                if (encoding == Encoding::Utf16)
+                {
+                    const std::wstring wide = L"\uFEFF" + std::wstring(text.begin(), text.end());
+                    file.write(reinterpret_cast<const char*>(wide.data()), wide.size() * sizeof(wchar_t));
+                }
+                else
+                {
+                    if (encoding == Encoding::Utf8Bom) file << "\xEF\xBB\xBF";
+                    file << text;
+                }
+                file.close();
+                ZoomConfig loaded;
+                Check(file && ReadZoomConfig(temp.Path(), loaded) && loaded.firstPersonFov == 19 &&
+                    loaded.autoReq.enabled == test.enabled && loaded.autoReq.delaySeconds == test.seconds,
+                    ("unexpected Auto Req settings for " + name + " " + test.entries).c_str());
+            }
+        }
+    }
+
+    void TestAutoReqMenu()
+    {
+        TemporaryToolkitConfig temp;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, temp.Path());
+        const auto previousConfig = g_zoomConfig;
+        const auto navigation = g_menuNavigation;
+        auto home = Controls(Page::Home);
+        Check(std::find(home.begin(), home.end(), MenuAutoReq) == home.end(),
+            "a live Home tile needs a verified Hive observer");
+        home.push_back(MenuAutoReq);
+        g_menuNavigation.home = home;
+        g_menuNavigation.Show(Page::Home);
+        g_menuNavigation.index = static_cast<int>(home.size()) - 1;
+        Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
+            g_zoomConfig.autoReq.delaySeconds == 2, "Auto Req is opt-in with a two-second delay");
+        ActivateMenuControl(MenuAutoReq);
+        Check(MenuView().enabled[MenuAutoReq] && g_menuNavigation.OpenSettings() &&
+            g_menuNavigation.Selected() == AutoReqEnabled && MenuView().enabled[AutoReqEnabled],
+            "tile and settings switch share the saved Auto Req value");
+        ActivateMenuControl(AutoReqEnabled);
+        Check(!MenuView().enabled[AutoReqEnabled], "settings toggle disables Auto Req");
+        ActivateMenuControl(AutoReqEnabled);
+        g_menuNavigation.Move(0, 1);
+        Check(g_menuNavigation.Selected() == RequeueDelay &&
+            SettingForRow(RequeueDelay).SliderValue(.5f) == 15 &&
+            !SaveMenuNumber(RequeueDelay, -1) && !SaveMenuNumber(RequeueDelay, 1.25) &&
+            !SaveMenuNumber(RequeueDelay, 31) && SaveMenuNumber(RequeueDelay, 0),
+            "Auto Req slider and editor use whole seconds in range");
+        ActivateMenuControl(RequeueDelay);
+        for (const int key : {int('3'), int('0'), int(VK_RETURN)}) EditMenuValue(RequeueDelay, key);
+        ZoomConfig saved;
+        Check(!g_menuEditing && MenuView().values[RequeueDelay] == L"30" &&
+            MenuView().progress[RequeueDelay] == 1 && ReadZoomConfig(temp.Path(), saved) &&
+            saved.autoReq.enabled && saved.autoReq.delaySeconds == 30, "Auto Req persists both controls");
+        autoreq::Controller controller;
+        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, true, {1, 1, autoreq::Source::MatchUi, "SKY"}};
+        controller.Update(saved.autoReq, frame, 0);
+        frame.phase = autoreq::Phase::Results;
+        frame.result = {1, 1, autoreq::Outcome::Win, autoreq::ResultSource::PlayerResults};
+        Check(controller.Update(saved.autoReq, frame, 100).command.empty() &&
+            controller.Update(saved.autoReq, frame, 30099).command.empty() &&
+            controller.Update(saved.autoReq, frame, 30100).command == "/q SKY",
+            "the controller consumes the exact saved menu delay");
+        for (auto invalid : {L"-1", L"31", L"1.2", L"5s"})
+        {
+            temp.Set(L"AutoReq", L"RequeueDelaySeconds", invalid);
+            Check(ReadZoomConfig(temp.Path(), saved) && !saved.autoReq.enabled,
+                "invalid Auto Req delays disable only Auto Req");
+        }
+        temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"0");
+        temp.Set(L"AutoReq", L"Enabled", L"1");
+        Check(ReadZoomConfig(temp.Path(), saved) && !saved.autoReq.enabled,
+            "only an explicit true enables Auto Req");
+        temp.Set(L"AutoReq", L"Enabled", L"false");
+        temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"31");
+        Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !SaveMenuNumber(AutoReqEnabled, 1) &&
+            !MenuView().enabled[AutoReqEnabled] && ReadZoomConfig(temp.Path(), saved) && !saved.autoReq.enabled,
+            "an invalid delay prevents enabling Auto Req in memory and on disk");
+        Check(SaveMenuNumber(RequeueDelay, 5) && ReadZoomConfig(temp.Path(), saved) &&
+            !saved.autoReq.enabled && !MenuView().enabled[AutoReqEnabled] && saved.autoReq.delaySeconds == 5 &&
+            SaveMenuNumber(AutoReqEnabled, 1) && ReadZoomConfig(temp.Path(), saved) && saved.autoReq.enabled &&
+            MenuView().enabled[AutoReqEnabled], "fixing a malformed delay preserves the disabled setting until enabled");
+        temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"31");
+        Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
+            SaveMenuNumber(RequeueDelay, 6) && MenuView().enabled[AutoReqEnabled] &&
+            ReadZoomConfig(temp.Path(), saved) && saved.autoReq.enabled && saved.autoReq.delaySeconds == 6,
+            "correcting the delay applies both persisted settings immediately");
+        g_zoomConfig = previousConfig;
+        g_menuNavigation = navigation;
+        g_toolkitConfigPath = previousPath;
+        g_homeMotion = {};
+    }
+
     void TestMenuEditor()
     {
         TemporaryToolkitConfig config;
@@ -6244,6 +6372,8 @@ int wmain(int argc, wchar_t** argv)
         TestMenuIniEdit();
         TestMenuHookRecovery();
         TestSneak();
+        TestAutoReqIni();
+        TestAutoReqMenu();
         TestMenuEditor();
         TestMenuShortcutBeforeRefresh();
         TestMenuKeyboardInput();

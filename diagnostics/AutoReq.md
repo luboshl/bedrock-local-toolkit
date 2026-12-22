@@ -24,7 +24,7 @@ The [native tests](../tests/AutoReqTests.cpp) replay match transitions, wins, lo
 
 The first trusted terminal result starts the delay even if the results screen appears later. A queue decision still requires the results phase and replay availability. A decision consumes the attempt. The caller must pass the returned decision to `ConfirmDispatch` only after successful dispatch and before the next update. Dropping a probe leaves subsequent connection replies ineligible. Dropping a queue decision leaves no pending arrival. After a confirmed queue request, the next match's first verified mode can confirm or contradict the requested variant even when it first appears in the results phase.
 
-An absent delay uses two seconds. An explicitly empty, malformed or out-of-range delay disables Auto Req in ANSI, UTF-16 and UTF-8 BOM files. Both controls use the same validation on save and reload. Enabling with an invalid delay fails without changing the saved switch. Correcting a delay makes the existing switch value effective immediately.
+In ANSI, UTF-16 and UTF-8 BOM files, both Auto Req settings accept one matching pair of single or double quotes around the value. The reader rejects values of 127 or more characters after removing the quotes and before trimming whitespace inside them. An absent delay uses two seconds. An explicitly empty, malformed or out-of-range delay disables Auto Req. Both controls use the same validation on save and reload. Enabling with an invalid delay fails without changing the saved switch. Correcting a delay makes the existing switch value effective immediately.
 
 ## Remaining verification
 

@@ -1469,16 +1469,25 @@ namespace
     {
         const auto read = [&](const wchar_t* key, const std::wstring& fallback)
         {
+            constexpr DWORD capacity = 128;
             std::wstring value;
             if (!decoded.empty())
-                return ReadDecodedConfigValue(decoded, L"AutoReq", key, value) ? value : fallback;
-
-            // Only a missing key gets the default. Empty and truncated values
-            // must reach validation as invalid, just like UTF-8 BOM entries.
-            wchar_t buffer[128]{};
-            const DWORD size = GetPrivateProfileStringW(L"AutoReq", key, fallback.c_str(), buffer,
-                static_cast<DWORD>(std::size(buffer)), path.c_str());
-            return size >= std::size(buffer) - 1 ? std::wstring{} : TrimWhitespace(buffer);
+            {
+                if (!ReadDecodedConfigValue(decoded, L"AutoReq", key, value)) return fallback;
+                // The Windows profile reader already removes one matching pair.
+                if (value.size() >= 2 && value.front() == value.back() &&
+                    (value.front() == L'"' || value.front() == L'\''))
+                    value = value.substr(1, value.size() - 2);
+            }
+            else
+            {
+                wchar_t buffer[capacity]{};
+                const DWORD size = GetPrivateProfileStringW(L"AutoReq", key, fallback.c_str(), buffer,
+                    capacity, path.c_str());
+                value.assign(buffer, size);
+            }
+            // Reject possible truncation before trimming whitespace inside quotes.
+            return value.size() >= capacity - 1 ? std::wstring{} : TrimWhitespace(value);
         };
         autoreq::Settings settings;
         const auto delay = read(L"RequeueDelaySeconds", std::to_wstring(settings.delaySeconds));
@@ -1487,7 +1496,8 @@ namespace
         const auto seconds = std::wcstoul(delay.c_str(), nullptr, 10);
         if (seconds > autoreq::kMaxDelaySeconds) return {};
         settings.delaySeconds = seconds;
-        settings.enabled = _wcsicmp(read(L"Enabled", L"false").c_str(), L"true") == 0;
+        const auto enabled = read(L"Enabled", L"false");
+        settings.enabled = enabled.size() == 4 && _wcsicmp(enabled.c_str(), L"true") == 0;
         return settings;
     }
 

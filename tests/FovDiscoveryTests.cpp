@@ -545,13 +545,38 @@ namespace
     void TestAutoReqIni()
     {
         enum class Encoding { Ansi, Utf8Bom, Utf16 };
+        struct IniCase
+        {
+            std::string entries;
+            bool enabled;
+            unsigned seconds;
+        };
+        const IniCase cases[] = {
+            {"Enabled=true", true, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=" + std::string(200, '9'), false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=31", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"2\"", true, 2},
+            {"Enabled='true'\r\nRequeueDelaySeconds=\"17\"", true, 17},
+            {"Enabled=\" TrUe \"\r\nRequeueDelaySeconds=' 0 '", true, 0},
+            {"Enabled=\"false\"\r\nRequeueDelaySeconds='30'", false, 30},
+            {"Enabled='true\"\r\nRequeueDelaySeconds=7", false, 7},
+            {"Enabled=\"true!\"\r\nRequeueDelaySeconds=7", false, 7},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"\"", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds='31'", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"7'", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"'7'\"", false, 2},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"" + std::string(125, ' ') + "7\"", true, 7},
+            {"Enabled=true\r\nRequeueDelaySeconds=\"" + std::string(126, ' ') + "2\"", false, 2},
+        };
         for (auto encoding : {Encoding::Ansi, Encoding::Utf8Bom, Encoding::Utf16})
         {
-            for (const auto& delay : {std::string{}, std::string("RequeueDelaySeconds="),
-                std::string("RequeueDelaySeconds=") + std::string(200, '9'), std::string("RequeueDelaySeconds=31")})
+            const std::string name = encoding == Encoding::Ansi ? "ANSI" :
+                encoding == Encoding::Utf8Bom ? "UTF-8 BOM" : "UTF-16";
+            for (const auto& test : cases)
             {
                 TemporaryToolkitConfig temp;
-                const std::string text = "[AutoReq]\r\nEnabled=true\r\n" + delay + "\r\n[Zoom]\r\nFirstPersonFov=19\r\n";
+                const std::string text = "[AutoReq]\r\n" + test.entries + "\r\n[Zoom]\r\nFirstPersonFov=19\r\n";
                 std::ofstream file(temp.Path(), std::ios::binary);
                 if (encoding == Encoding::Utf16)
                 {
@@ -566,8 +591,8 @@ namespace
                 file.close();
                 ZoomConfig loaded;
                 Check(file && ReadZoomConfig(temp.Path(), loaded) && loaded.firstPersonFov == 19 &&
-                    loaded.autoReq.enabled == delay.empty() && loaded.autoReq.delaySeconds == 2,
-                    "only an absent delay enables the default across all INI encodings");
+                    loaded.autoReq.enabled == test.enabled && loaded.autoReq.delaySeconds == test.seconds,
+                    ("unexpected Auto Req settings for " + name + " " + test.entries).c_str());
             }
         }
     }

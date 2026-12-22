@@ -35,6 +35,7 @@
 #include "FullBright.h"
 #include "ScreenInput.h"
 #include "SneakBinding.h"
+#include "AutoReq.h"
 #include "DiagnosticWriter.h"
 #include "ToolkitIni.h"
 #include "FpsCounter.h"
@@ -112,6 +113,7 @@ namespace
         int fullBrightKey = VK_F8;
         int exitKey = VK_F10;
         bool allowUnsupportedGameVersion = false;
+        autoreq::Settings autoReq;
     };
     ZoomConfig g_zoomConfig;
     std::atomic<int> g_liveZoomKey{'T'};
@@ -1565,6 +1567,16 @@ namespace
             !readBoolean(L"Zoom", L"ZoomOutAnimationEnabled", loaded.zoomOutEnabled) ||
             !readBoolean(L"Zoom", L"CameraSmoothingEnabled", loaded.cameraSmoothingEnabled) ||
             !readBoolean(L"nametag", L"show_when_hud_hidden", loaded.showNametagWhenHudHidden)) return false;
+        // An invalid Auto Req setting must not reject unrelated shortcuts.
+        if (!readBoolean(L"AutoReq", L"Enabled", loaded.autoReq.enabled)) loaded.autoReq.enabled = false;
+        if (readValue(L"AutoReq", L"RequeueDelaySeconds", value))
+        {
+            value = TrimWhitespace(value);
+            const auto delay = std::wcstoul(value.c_str(), nullptr, 10);
+            if (value.empty() || value.size() > 2 || value.find_first_not_of(L"0123456789") != std::wstring::npos ||
+                delay > autoreq::kMaxDelaySeconds) loaded.autoReq = {};
+            else loaded.autoReq.delaySeconds = delay;
+        }
         if (readValue(L"Compatibility", L"AllowUnsupportedGameVersion", value))
         {
             value = TrimWhitespace(value);
@@ -4593,6 +4605,9 @@ namespace
         const auto& config = g_zoomConfig;
         switch (row)
         {
+        case AutoReqEnabled: return {L"AutoReq", L"Enabled", double(config.autoReq.enabled), 0, 1, 0};
+        case RequeueDelay: return {L"AutoReq", L"RequeueDelaySeconds", double(config.autoReq.delaySeconds),
+            0, autoreq::kMaxDelaySeconds, 1};
         case BlurStrength: return {L"ClientMenu", L"BackgroundBlurStrength", double(g_menuBlur), 0, kMaxBlur, 1};
         case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
         case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
@@ -4631,7 +4646,7 @@ namespace
         if (!setting.key || !std::isfinite(next) || next < setting.minimum || next > setting.maximum ||
             ((row == MenuTransition || row == MenuZoomOutDuration) && std::fmod(next, 10.) != 0) ||
             ((row == MenuFpsSize || row == MenuFpsX || row == MenuFpsY ||
-                row == MenuEaseStrength || row == BlurStrength) && next != std::trunc(next)))
+                row == MenuEaseStrength || row == RequeueDelay || row == BlurStrength) && next != std::trunc(next)))
         {
             g_menuFeedback = L"Enter a value within the supported range.";
             return false;
@@ -4647,6 +4662,8 @@ namespace
         auto nextConfig = g_zoomConfig;
         switch (row)
         {
+        case AutoReqEnabled: nextConfig.autoReq.enabled = next != 0; break;
+        case RequeueDelay: nextConfig.autoReq.delaySeconds = static_cast<unsigned>(next); break;
         case BlurStrength: g_menuBlur = static_cast<int>(next); break;
         case MenuFirstFov: nextConfig.firstPersonFov = static_cast<float>(next); break;
         case MenuThirdFov: nextConfig.thirdPersonFov = static_cast<float>(next); break;
@@ -4861,7 +4878,8 @@ namespace
             if (g_menuFpsReady) SaveMenuNumber(control, !g_menuFpsEnabled);
             break;
         case MenuSneak: case SneakEnabled: g_sneakEnabled = !g_sneakEnabled; ResetSneak(); break;
-        case MenuEaseOut: case MenuShowCurrentFov:
+        case MenuAutoReq: SaveMenuNumber(AutoReqEnabled, !g_zoomConfig.autoReq.enabled); break;
+        case AutoReqEnabled: case MenuEaseOut: case MenuShowCurrentFov:
         case MenuInEnabled: case MenuOutEnabled: case MenuNametagHud: case MenuSmoothing:
             SaveMenuNumber(control, !setting.value); break;
         default:
@@ -5462,6 +5480,7 @@ namespace
             if (readiness != 2) view.values[control] = L"(unavailable)";
         };
         const auto binding = g_sneakBinding.load();
+        view.enabled[MenuAutoReq] = g_zoomConfig.autoReq.enabled;
         view.enabled[SneakEnabled] = view.enabled[MenuSneak] = g_sneakEnabled;
         if (!SneakBindingAvailable(binding.key, g_zoomConfig))
         {

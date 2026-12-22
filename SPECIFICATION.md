@@ -4,7 +4,7 @@
 
 Local add-on for official Minecraft Bedrock on Windows. Opening the C# launcher starts or reuses Minecraft, verifies the game, starts the custom C++ module, and exits silently on success. The module modifies only local controls and rendering; it is not a replacement client. This repository maintains an auditable implementation of Zoom and local rendering add-ons that can be built from the included source without third-party binary clients or modifications to the server or saved world.
 
-Toolkit features must work in local single-player worlds and on multiplayer servers when playing as a regular player. All toolkit changes must stay within the local client. Server play must require no server changes, server-side packs or plugins, or operator privileges.
+Toolkit features must work in local single-player worlds and on multiplayer servers when playing as a regular player. [Auto Req](#auto-req) is the only exception to the single-player requirement and must remain inactive outside The Hive. All toolkit changes must stay within the local client. Server play must require no server changes, server-side packs or plugins, or operator privileges.
 
 The launcher targets `Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe`, with PE timestamp `0x6B1C57C1` and image size `0x149EE000`. All native feature profiles target this build and retain the security and restoration requirements below. The opt-in `[Compatibility] AllowUnsupportedGameVersion=true` setting permits experimental module startup on other versions without bypassing feature validation.
 
@@ -137,6 +137,14 @@ Read the active keyboard layout and hold-to-sneak key from saved Bedrock options
 While enabled, each fresh Custom Key press alternates between pressing and releasing the configured native key. Preserve physical native holds independently. Either source keeps sneak active. Release alone cannot invert a toggle. During verified gameplay, changing the custom binding clears the latch while preserving a physical native hold through its release. Plain F10 is a valid Custom Key after Safe Detach moves elsewhere. Leave Alt shortcuts available to Windows. Clear the latch on disable, rebind, focus loss, loss of verified gameplay, Client Menu, keyboard hook recovery and shutdown. Require release before accepting a held key again. Restrict changes to Minecraft's verified local keyboard input. Never synthesize desktop input, change player state directly or require server modifications.
 
 Local third-person checks on 1.26.7101.0 confirmed crouch and release with Sneak mapped to Ctrl, H and Shift, using V and J as custom keys. Changing controls took effect without restarting. The active hold descended in Creative flight. Chat, inventory, pause, Client Menu, focus loss and safe detach left the player standing on return to gameplay. J did not trigger a crouch while the module was disabled. Six Home tiles fit without scrolling. Seven-tile overflow was verified in offline fixtures only. The revised Zoom timing, color editing, notices and HUD have offline coverage only. Multiplayer, including The Hive, remains unverified.
+
+## Auto Req
+
+Auto Req is limited to The Hive. Only two requests are in scope, `/connection` and `/q <code>` with an exact supported game and variant. Both must use Minecraft's local controls. All existing restrictions on hooks, network communication, the server protocol and saved worlds apply. Never send editable chat content, conceal messages or act on player-supplied text.
+
+The offline controller defaults to disabled. The Client Menu settings use `[AutoReq] Enabled` and `RequeueDelaySeconds` (0 to 30 whole seconds, default 2). The delay starts at the first verified terminal result in the current match. Submit at most one queue request per match and only while a replay is available, controls are free and the current Hive session is still verified. Manual departure, loss of identity, conflicting game codes or disabling the module cancel pending work. Check the next match's exact game and variant independently.
+
+**Offline only.** The current build has no verified Hive observer or native command binding. Production Home omits the tile and the toolkit cannot send either command. The [offline investigation](diagnostics/AutoReq.md) describes the menu fixture, evidence requirements and outstanding checks.
 
 ## Security and Implementation Requirements
 

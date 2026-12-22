@@ -307,6 +307,13 @@ namespace
         auto home = SampleView(Page::Home, blur);
 #ifdef VISUAL_SNEAK
         auto overflow = Controls(Page::Home);
+#ifdef VISUAL_AUTO_REQ
+        if (scene == L"auto-req")
+        {
+            overflow.push_back(MenuAutoReq);
+            home.navigation.home = overflow;
+        }
+#endif
         if (scene == L"home-scroll")
         {
             overflow.push_back(Settings); // Stand-in for the next module, only in this fixture.
@@ -359,10 +366,14 @@ namespace
 #ifdef VISUAL_SNEAK
                 scene == L"sneak" ? MenuSneak :
 #endif
+#ifdef VISUAL_AUTO_REQ
+                scene == L"auto-req" ? MenuAutoReq :
+#endif
                 scene == L"general" || scene == L"main-color" ? general : scene == L"fps" || scene == L"fps-position" ? MenuFps :
                 scene == L"nametag" || scene == L"switch" ? MenuNametag : MenuZoom;
             auto nav = home.navigation;
-            nav.index = hit(start, tile);
+            nav.index = scene == L"auto-req" ?
+                hit(Layout(width, height, nav, float(start.maxScroll)), tile) : hit(start, tile);
             Require(nav.OpenSettings(), "Cannot navigate to settings");
             page = nav.page;
         }
@@ -376,6 +387,21 @@ namespace
         }
 #endif
         float scroll = 0;
+#ifdef VISUAL_AUTO_REQ
+        if (scene == L"auto-req")
+        {
+            const Layout layout(width, height, view.navigation);
+            hit(layout, AutoReqEnabled);
+            hit(layout, RequeueDelay);
+            SwitchMotion motion;
+            motion.Sample(view, 0);
+            view.enabled[AutoReqEnabled] = t > 0;
+            motion.Sample(view, 0);
+            motion.Sample(view, t * 120);
+            view.values[RequeueDelay] = std::to_wstring(std::lround(30 * t));
+            view.progress[RequeueDelay] = t;
+        }
+#endif
 #ifdef VISUAL_SNEAK
         if (scene == L"home-scroll")
         {
@@ -729,6 +755,9 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_SNEAK
         scenes.emplace_back(L"home-scroll");
         scenes.emplace_back(L"sneak");
+#ifdef VISUAL_AUTO_REQ
+        scenes.emplace_back(L"auto-req");
+#endif
 #endif
 #endif
         const bool privateFont = AddFontResourceExW(argv[11], FR_PRIVATE, nullptr) != 0;
@@ -745,7 +774,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"auto-req" || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"open-press" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)

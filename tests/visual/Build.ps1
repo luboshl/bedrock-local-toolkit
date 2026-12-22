@@ -17,6 +17,9 @@ if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
         }
     }
 }
+if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuAutoReq\b' -Quiet) {
+    $options += '/DVISUAL_AUTO_REQ'
+}
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuSneak\b' -Quiet) {
     $options += '/DVISUAL_SNEAK'
 }

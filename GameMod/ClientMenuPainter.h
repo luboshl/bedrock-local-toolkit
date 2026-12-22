@@ -38,7 +38,8 @@ namespace clientmenu
             const float center = row.Y + h / 2;
             thumb = h * .44f;
             float limit = right;
-            const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov || control == SneakEnabled;
+            const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov ||
+                control == SneakEnabled || control == AutoReqEnabled;
             if (!switchOnly)
             {
                 const bool key = control == SneakKey || control == ActivationKey || control == OpenKey || control == CloseKeys || control == MainColor;
@@ -254,10 +255,10 @@ namespace clientmenu
         bool Sample(View& view, double now, View* outgoing = nullptr)
         {
             bool moving = false;
-            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, SneakEnabled})
+            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, SneakEnabled, AutoReqEnabled})
             {
                 const auto page = control == MenuNametagHud ? Page::Nametag :
-                    control == SneakEnabled ? Page::Sneak : Page::Zoom;
+                    control == SneakEnabled ? Page::Sneak : control == AutoReqEnabled ? Page::AutoReq : Page::Zoom;
                 auto* layer = view.navigation.page == page ? &view : outgoing;
                 auto& position = positions[control];
                 if (!layer || layer->navigation.page != page)
@@ -460,7 +461,8 @@ namespace clientmenu
                     {
                         const auto page = view.navigation.page;
                         const auto heading = page == Page::Zoom ? MenuZoom : page == Page::Fps ? MenuFps :
-                            page == Page::Nametag ? MenuNametag : page == Page::Sneak ? MenuSneak : Settings;
+                            page == Page::Nametag ? MenuNametag : page == Page::Sneak ? MenuSneak :
+                            page == Page::AutoReq ? MenuAutoReq : Settings;
                         GraphicsPath title;
                         title.AddString(Label(heading), -1, headingFont, FontStyleRegular,
                             layout.fontSize * 2.75f, PointF(0, 0), nullptr);

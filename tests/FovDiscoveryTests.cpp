@@ -542,6 +542,65 @@ namespace
         g_homeMotion = {};
     }
 
+    void TestAutoReqMenu()
+    {
+        TemporaryToolkitConfig temp;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, temp.Path());
+        const auto previousConfig = g_zoomConfig;
+        const auto navigation = g_menuNavigation;
+        auto home = Controls(Page::Home);
+        Check(std::find(home.begin(), home.end(), MenuAutoReq) == home.end(),
+            "a live Home tile needs a verified Hive observer");
+        home.push_back(MenuAutoReq);
+        g_menuNavigation.home = home;
+        g_menuNavigation.Show(Page::Home);
+        g_menuNavigation.index = static_cast<int>(home.size()) - 1;
+        Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
+            g_zoomConfig.autoReq.delaySeconds == 2, "Auto Req is opt-in with a two-second delay");
+        ActivateMenuControl(MenuAutoReq);
+        Check(MenuView().enabled[MenuAutoReq] && g_menuNavigation.OpenSettings() &&
+            g_menuNavigation.Selected() == AutoReqEnabled && MenuView().enabled[AutoReqEnabled],
+            "tile and settings switch share the saved Auto Req value");
+        ActivateMenuControl(AutoReqEnabled);
+        Check(!MenuView().enabled[AutoReqEnabled], "settings toggle disables Auto Req");
+        ActivateMenuControl(AutoReqEnabled);
+        g_menuNavigation.Move(0, 1);
+        Check(g_menuNavigation.Selected() == RequeueDelay &&
+            SettingForRow(RequeueDelay).SliderValue(.5f) == 15 &&
+            !SaveMenuNumber(RequeueDelay, -1) && !SaveMenuNumber(RequeueDelay, 1.25) &&
+            !SaveMenuNumber(RequeueDelay, 31) && SaveMenuNumber(RequeueDelay, 0),
+            "Auto Req slider and editor use whole seconds in range");
+        ActivateMenuControl(RequeueDelay);
+        for (const int key : {int('3'), int('0'), int(VK_RETURN)}) EditMenuValue(RequeueDelay, key);
+        ZoomConfig saved;
+        Check(!g_menuEditing && MenuView().values[RequeueDelay] == L"30" &&
+            MenuView().progress[RequeueDelay] == 1 && ReadZoomConfig(temp.Path(), saved) &&
+            saved.autoReq.enabled && saved.autoReq.delaySeconds == 30, "Auto Req persists both controls");
+        autoreq::Controller controller;
+        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, true, {1, 1, autoreq::Source::MatchUi, "SKY"}};
+        controller.Update(saved.autoReq, frame, 0);
+        frame.phase = autoreq::Phase::Results;
+        frame.result = {1, 1, autoreq::Outcome::Win, autoreq::ResultSource::PlayerResults};
+        Check(controller.Update(saved.autoReq, frame, 100).command.empty() &&
+            controller.Update(saved.autoReq, frame, 30099).command.empty() &&
+            controller.Update(saved.autoReq, frame, 30100).command == "/q SKY",
+            "the controller consumes the exact saved menu delay");
+        for (auto invalid : {L"-1", L"31", L"1.2", L"5s"})
+        {
+            temp.Set(L"AutoReq", L"RequeueDelaySeconds", invalid);
+            Check(ReadZoomConfig(temp.Path(), saved) && !saved.autoReq.enabled,
+                "invalid Auto Req delays disable only Auto Req");
+        }
+        temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"0");
+        temp.Set(L"AutoReq", L"Enabled", L"1");
+        Check(ReadZoomConfig(temp.Path(), saved) && !saved.autoReq.enabled,
+            "only an explicit true enables Auto Req");
+        g_zoomConfig = previousConfig;
+        g_menuNavigation = navigation;
+        g_toolkitConfigPath = previousPath;
+        g_homeMotion = {};
+    }
+
     void TestMenuEditor()
     {
         TemporaryToolkitConfig config;
@@ -6244,6 +6303,7 @@ int wmain(int argc, wchar_t** argv)
         TestMenuIniEdit();
         TestMenuHookRecovery();
         TestSneak();
+        TestAutoReqMenu();
         TestMenuEditor();
         TestMenuShortcutBeforeRefresh();
         TestMenuKeyboardInput();

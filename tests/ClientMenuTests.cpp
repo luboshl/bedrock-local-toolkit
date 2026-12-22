@@ -167,7 +167,7 @@ void TestLayout()
             tile.Width / tile.Height > 1.8f && tile.Width / tile.Height < 2.1f &&
             home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == 0,
             "centered Home portrait stays larger than startup without compressing the grid");
-        for (auto page : {Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak})
+        for (auto page : {Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak, Page::AutoReq})
         {
             Navigation settings;
             settings.Show(page);
@@ -184,7 +184,7 @@ void TestLayout()
             }
         }
     }
-    for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak})
+    for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak, Page::AutoReq})
     {
         nav.Show(page);
         Layout compact(480, 320, nav);

@@ -219,9 +219,7 @@ void TestLayout()
                 ((std::min)(rect.GetBottom(), compact.viewport.GetBottom()) - (std::max)(rect.Y, compact.viewport.Y)) / 2;
             const RowParts parts(rect, item.control);
             const bool numeric = page != Page::Home && !header && !parts.track.IsEmptyArea();
-            const auto& hit = numeric ? parts.value : item.control == SneakMode ? parts.toggle : rect;
-            if (item.control == SneakMode)
-                Check(compact.Hit(parts.label.X + 1, y) < 0, "the mode label cannot change the active binding");
+            const auto& hit = numeric ? parts.value : rect;
             const int index = compact.Hit(hit.X + hit.Width / 2, header ? rect.Y + rect.Height / 2 : y);
             if (numeric)
             {

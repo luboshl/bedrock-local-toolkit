@@ -107,7 +107,6 @@ namespace
         int zoomKey = 'T';
         int menuKey = '6';
         int sneakKey = 'V';
-        bool customSneak = false;
         int nametagKey = VK_F7;
         int alwaysDayKey = VK_F6;
         int fullBrightKey = VK_F8;
@@ -1560,8 +1559,7 @@ namespace
             else return false;
             return true;
         };
-        if (!readBoolean(L"ToggleSneak", L"Custom", loaded.customSneak) ||
-            !readBoolean(L"Zoom", L"EaseOut", loaded.easeOut) ||
+        if (!readBoolean(L"Zoom", L"EaseOut", loaded.easeOut) ||
             !readBoolean(L"Zoom", L"ShowCurrentFov", loaded.showCurrentFov) ||
             !readBoolean(L"Zoom", L"ZoomInAnimationEnabled", loaded.zoomInEnabled) ||
             !readBoolean(L"Zoom", L"ZoomOutAnimationEnabled", loaded.zoomOutEnabled) ||
@@ -3488,7 +3486,7 @@ namespace
                     if (!down) physicalHold = false;
                     return false;
                 }
-                if (trigger != native && latched) physicalHold = down;
+                if (latched) physicalHold = down;
             }
             if (message.wParam == trigger)
             {
@@ -3499,7 +3497,7 @@ namespace
                     if (message.lParam & (1u << 30)) return false;
                     held = true;
                     latched = !latched;
-                    physicalHold = trigger != native && physicalDown;
+                    physicalHold = physicalDown;
                     if (!physicalHold)
                     {
                         message.message = latched ? WM_KEYDOWN : WM_KEYUP;
@@ -3518,7 +3516,8 @@ namespace
         }
     };
 
-    std::atomic<int> g_nativeSneakKey{0};
+    std::atomic<sneak::Binding> g_sneakBinding{};
+    std::atomic<bool> g_sneakStatusChanged{false};
     bool g_sneakEnabled = false; // Worker only.
     std::atomic<bool> g_sneakArmed{false};
     std::mutex g_sneakMutex;
@@ -3591,7 +3590,7 @@ namespace
         {
             if (!gameplay || !trigger || !input.physicalHold) return Release();
             // The game already has the native key down. Hand the hold back to the
-            // physical key without a release/repress pair, even in OFF mode.
+            // physical key without a release/repress pair.
             input.held = input.latched = false;
             trigger = next;
             began = GetTickCount();
@@ -3613,15 +3612,20 @@ namespace
     void PollSneakBinding(Read read)
     {
         const auto generation = g_sneakRefresh.generation.load();
-        const int key = read(); // Never perform file IO under the input lock.
+        const auto binding = read(); // Never perform file IO under the input lock.
         std::lock_guard lock(g_sneakMutex);
         if (generation != g_sneakRefresh.generation.load()) return;
-        const int previous = g_nativeSneakKey.exchange(key);
-        if (g_sneakRefresh.game && (!g_sneakRefresh.ready || previous != key))
+        const auto previous = g_sneakBinding.exchange(binding);
+        const bool changed = previous.key != binding.key || previous.problem != binding.problem;
+        if (changed)
         {
-            g_sneakRefresh.ready = true;
-            WakeZoomWorker();
+            // The menu can remain open while the initial read or a repair finishes.
+            g_sneakStatusChanged.store(true);
+            if (g_sneakArmed.load()) g_sneakArmed.store(!g_sneak.Release());
         }
+        const bool resumed = g_sneakRefresh.game && !g_sneakRefresh.ready;
+        if (resumed) g_sneakRefresh.ready = true;
+        if (resumed || changed) WakeZoomWorker();
     }
 
     bool ResetSneak()
@@ -3635,7 +3639,7 @@ namespace
 
     bool SneakBindingAvailable(int key, const ZoomConfig& config)
     {
-        if (!key || (config.customSneak && config.sneakKey == key)) return false;
+        if (!key || config.sneakKey == key) return false;
         for (const int shortcut : {config.zoomKey, config.menuKey, config.nametagKey,
             config.alwaysDayKey, config.fullBrightKey, config.exitKey})
             if (shortcut == key) return false;
@@ -3659,13 +3663,13 @@ namespace
             ++g_sneakRefresh.generation;
             g_fpsCounter.RequestSettingsPoll();
         }
-        const int native = g_nativeSneakKey.load();
+        const int native = g_sneakBinding.load().key;
         if (!g_sneakRefresh.ready || !SneakBindingAvailable(native, g_zoomConfig))
         {
             if (g_sneakArmed.load()) g_sneakArmed.store(!g_sneak.Release());
             return;
         }
-        const WPARAM trigger = g_zoomConfig.customSneak ? g_zoomConfig.sneakKey : native;
+        const WPARAM trigger = g_zoomConfig.sneakKey;
         if (g_sneak.game == game && g_sneak.thread == owner && g_sneak.trigger == trigger &&
             g_sneak.input.native == WPARAM(native)) return;
         if (!g_sneak.Release()) return;
@@ -3681,7 +3685,7 @@ namespace
     {
         const bool down = SneakInput::IsDown(message);
         if (!down && message.message != WM_KEYUP && message.message != WM_SYSKEYUP) return false;
-        if (!g_sneakArmed.load() && (!down || message.wParam != WPARAM(g_nativeSneakKey.load()))) return false;
+        if (!g_sneakArmed.load() && (!down || message.wParam != WPARAM(g_sneakBinding.load().key))) return false;
         std::lock_guard lock(g_sneakMutex);
         // A normal press can pass through during the background binding read.
         if (!g_sneak.trigger || g_sneak.game != message.hwnd || g_sneak.thread != GetCurrentThreadId() ||
@@ -4506,11 +4510,11 @@ namespace
     {
         // The build compatibility policy is determined once, during startup.
         next.allowUnsupportedGameVersion = g_zoomConfig.allowUnsupportedGameVersion;
-        if (next.sneakKey != g_zoomConfig.sneakKey || next.customSneak != g_zoomConfig.customSneak)
+        if (next.sneakKey != g_zoomConfig.sneakKey)
         {
             std::lock_guard lock(g_sneakMutex);
             const bool gameplay = g_sneak.input.physicalHold && g_sneak.Eligible();
-            g_sneak.Rebind(next.customSneak ? WPARAM(next.sneakKey) : g_sneak.input.native, gameplay);
+            g_sneak.Rebind(next.sneakKey, gameplay);
             g_sneakArmed.store(g_sneak.game != nullptr);
         }
         const bool changedKey = next.zoomKey != g_zoomConfig.zoomKey;
@@ -4562,6 +4566,11 @@ namespace
 
     void ApplyPendingSettings()
     {
+        if (g_sneakStatusChanged.exchange(false))
+        {
+            g_menuOverlay.Invalidate();
+            g_menuDirty = true;
+        }
         std::optional<LiveSettings> settings;
         {
             std::unique_lock lock(g_liveSettingsMutex, std::try_to_lock);
@@ -4584,7 +4593,6 @@ namespace
         const auto& config = g_zoomConfig;
         switch (row)
         {
-        case SneakMode: return {L"ToggleSneak", L"Custom", double(config.customSneak), 0, 1, 0};
         case BlurStrength: return {L"ClientMenu", L"BackgroundBlurStrength", double(g_menuBlur), 0, kMaxBlur, 1};
         case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
         case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
@@ -4639,7 +4647,6 @@ namespace
         auto nextConfig = g_zoomConfig;
         switch (row)
         {
-        case SneakMode: nextConfig.customSneak = next != 0; break;
         case BlurStrength: g_menuBlur = static_cast<int>(next); break;
         case MenuFirstFov: nextConfig.firstPersonFov = static_cast<float>(next); break;
         case MenuThirdFov: nextConfig.thirdPersonFov = static_cast<float>(next); break;
@@ -4756,7 +4763,7 @@ namespace
             if (row == SneakKey) nextConfig.sneakKey = key;
             else if (row == OpenKey) nextConfig.menuKey = key;
             else nextConfig.zoomKey = key;
-            if (name.empty() || !DistinctShortcuts(nextConfig) || (row == SneakKey && key == g_nativeSneakKey.load()))
+            if (name.empty() || !DistinctShortcuts(nextConfig) || (row == SneakKey && key == g_sneakBinding.load().key))
             {
                 g_menuFeedback = L"Choose a supported, unused shortcut.";
                 return;
@@ -4853,8 +4860,8 @@ namespace
         case MenuFps:
             if (g_menuFpsReady) SaveMenuNumber(control, !g_menuFpsEnabled);
             break;
-        case MenuSneak: g_sneakEnabled = !g_sneakEnabled; ResetSneak(); break;
-        case SneakMode: case MenuEaseOut: case MenuShowCurrentFov:
+        case MenuSneak: case SneakEnabled: g_sneakEnabled = !g_sneakEnabled; ResetSneak(); break;
+        case MenuEaseOut: case MenuShowCurrentFov:
         case MenuInEnabled: case MenuOutEnabled: case MenuNametagHud: case MenuSmoothing:
             SaveMenuNumber(control, !setting.value); break;
         default:
@@ -5399,7 +5406,6 @@ namespace
                 g_menuHasSelection = true;
                 auto setting = SettingForRow(control);
                 if (g_menuNavigation.page == Page::Home || !setting.key) g_menuNavigation.Move(key == VK_RIGHT ? 1 : -1, 0);
-                else if (control == SneakMode) SaveMenuNumber(control, key == VK_LEFT);
                 else if (setting.step) SaveMenuNumber(control, std::clamp(setting.value +
                     (key == VK_RIGHT ? setting.step : -setting.step), setting.minimum, setting.maximum));
             }
@@ -5455,7 +5461,21 @@ namespace
             view.enabled[control] = enabled;
             if (readiness != 2) view.values[control] = L"(unavailable)";
         };
-        status(MenuSneak, SneakBindingAvailable(g_nativeSneakKey.load(), g_zoomConfig) ? 2 : 3, g_sneakEnabled);
+        const auto binding = g_sneakBinding.load();
+        view.enabled[SneakEnabled] = view.enabled[MenuSneak] = g_sneakEnabled;
+        if (!SneakBindingAvailable(binding.key, g_zoomConfig))
+        {
+            auto& reason = view.values[MenuSneak];
+            switch (binding.problem)
+            {
+            case sneak::Problem::Missing: reason = L"Options missing"; break;
+            case sneak::Problem::Unreadable: reason = L"Options unreadable"; break;
+            case sneak::Problem::Invalid: reason = L"Check Sneak key"; break;
+            case sneak::Problem::ToggleCrouch: reason = L"Use Hold to Sneak"; break;
+            case sneak::Problem::Profiles: reason = L"Profiles disagree"; break;
+            case sneak::Problem::None: reason = L"Shortcut conflict"; break;
+            }
+        }
         status(MenuZoom, g_zoomReadiness, g_zoomEnabled.load());
         status(MenuNametag, nametag::readiness, nametag::enabled != 0);
         status(MenuDay, alwaysday::readiness, alwaysday::enabled != 0);
@@ -5737,14 +5757,7 @@ namespace
                         return;
                     }
                 }
-                if (control == SneakMode)
-                {
-                    const auto* row = layout.Find(control);
-                    if (!row) return;
-                    const RowParts parts(row->rect, control);
-                    SaveMenuNumber(control, x < parts.toggle.X + parts.toggle.Width / 2);
-                }
-                else ActivateMenuControl(control);
+                ActivateMenuControl(control);
                 if (g_menuEditing)
                     SetMenuScroll(layout.ScrollToIndex(hit));
             }

@@ -391,7 +391,8 @@ namespace
             view.mainColor = 0xff8800;
             SwitchMotion motion;
             motion.Sample(view, 0);
-            view.enabled[SneakMode] = t > 0;
+            const auto& rows = Controls(Page::Sneak);
+            view.enabled[rows[1] == SneakKey ? rows[2] : rows[1]] = t > 0;
             motion.Sample(view, 0);
             motion.Sample(view, t * 120);
         }

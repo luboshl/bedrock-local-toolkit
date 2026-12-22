@@ -127,7 +127,8 @@ namespace autoreq
             }
             if (frame.phase == Phase::Lobby)
             {
-                // A lobby can follow an accepted request, but cannot originate one.
+                // Only the transfer lobby before the destination match preserves arrival tracking.
+                if (!issued_) awaiting_ = {};
                 tracking_ = false;
                 return {};
             }

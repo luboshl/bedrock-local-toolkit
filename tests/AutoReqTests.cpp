@@ -229,6 +229,8 @@ namespace
             auto lobby = Results();
             lobby.phase = Phase::Lobby;
             Check(controller.Update(enabled, lobby, 2).arrival == Arrival::None, "lobby alone cannot confirm success");
+            lobby = {4, 0, true, Phase::Lobby};
+            Check(controller.Update(enabled, lobby, 2).arrival == Arrival::None, "transfer can lose the source match ID");
             auto next = Playing(same ? "SKY-DUOS" : "SKY");
             ++next.match;
             ++next.mode.match;
@@ -248,6 +250,13 @@ namespace
             next.mode = {};
             next.controlsFree = false;
             Check(controller.Update(enabled, next, 2).arrival == Arrival::None, "wait for verified mode evidence");
+            auto departed = controller;
+            const auto departure = departed.Update(enabled, lobby, 3);
+            const auto delayed = departed.Update({true, 0}, end, 4);
+            Check(departure.arrival == Arrival::None && departure.command.empty() &&
+                delayed.arrival == Arrival::None && delayed.command.empty(),
+                "returning to the lobby cancels arrival even if the destination mode appears in delayed results");
+
             const auto late = controller.Update({true, 0}, end, 3);
             Check(late.arrival == (same ? Arrival::SameMode : Arrival::DifferentMode) &&
                 late.command == (same ? "/q SKY-DUOS" : "/q SKY") &&

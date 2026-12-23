@@ -339,6 +339,11 @@ namespace
             key('V', VK_CONTROL, true, true) == WM_NULL && key('V', 'V', true, true) == WM_NULL &&
             !input.latched && key('V', 'V', false, true) == WM_NULL && key('V', VK_CONTROL, false) == WM_KEYUP,
             "Custom emits Ctrl and preserves a physical Ctrl hold after unlatching without touching Shift");
+        Check(key('V', 'V', true) == WM_KEYDOWN && message.wParam == VK_CONTROL &&
+            key('V', 'V', true, false, true) == WM_NULL && input.latched &&
+            key('V', 'V', true) == WM_KEYUP && message.wParam == VK_CONTROL &&
+            key('V', 'V', false) == WM_NULL && !input.latched,
+            "a fresh press after a lost Custom release still stands up, while autorepeat stays suppressed");
         input.native = VK_SHIFT;
         Check(key('V', 'V', true, false, true) == WM_KEYDOWN && !input.latched &&
             key('V', 'V', false) == WM_KEYUP, "a held key from outside gameplay cannot latch");
@@ -604,12 +609,11 @@ namespace
         const auto previousConfig = g_zoomConfig;
         const auto navigation = g_menuNavigation;
         auto home = Controls(Page::Home);
-        Check(std::find(home.begin(), home.end(), MenuAutoReq) == home.end(),
-            "a live Home tile needs a verified Hive observer");
-        home.push_back(MenuAutoReq);
-        g_menuNavigation.home = home;
         g_menuNavigation.Show(Page::Home);
-        g_menuNavigation.index = static_cast<int>(home.size()) - 1;
+        const auto tile = std::find(home.begin(), home.end(), MenuAutoReq);
+        Check(tile != home.end() && MenuView().values[MenuAutoReq] == L"Offline only",
+            "production Home exposes the saved preference with an explicit live restriction");
+        g_menuNavigation.index = int(tile - home.begin());
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
             g_zoomConfig.autoReq.delaySeconds == 2, "Auto Req is opt-in with a two-second delay");
         ActivateMenuControl(MenuAutoReq);
@@ -1826,7 +1830,7 @@ namespace
             const int ax = screen(avatar.X + avatar.Width / 2, width);
             const int ay = screen(avatar.Y + avatar.Height / 2, height);
             const auto press = presentedMenu.Read();
-            Check(press.Hit(ax, ay, width, height) == 0 && next.Hit(ax, ay, width, height) == 0 &&
+            Check(press.Hit(ax, ay, width, height) == 0 && (opacity == 1 || next.Hit(ax, ay, width, height) != 0) &&
                 press.Hit(ax, ay, width + 1, height) < 0 && press.Hit(x, y, width, height) == 3,
                 "cursor follows the visible avatar and slider even after the worker prepares a new offset");
             const auto revision = g_settingsRevision.load();
@@ -1963,27 +1967,28 @@ namespace
             g_homeMotion = {};
             const auto input = FixtureInput(0, .35f);
             const auto& rect = input.geometry->layout.Find(MenuZoom)->rect;
-            const POINT pointer{LONG(width / 2 + (rect.GetRight() - width / 2) * MenuScale(input.opacity) - 1),
+            const POINT pointer{LONG(std::ceil(rect.X + 1)), LONG(height / 2)};
+            const POINT hovered{LONG(width / 2 + (rect.X + rect.Width / 2 - width / 2) * MenuScale(input.opacity)),
                 LONG(height / 2 + (rect.Y + rect.Height / 2 - height / 2) * MenuScale(input.opacity))};
             auto future = input;
             future.opacity = 1;
-            Check(input.Hit(pointer.x, pointer.y, width, height) == MenuZoom &&
-                future.Hit(pointer.x, pointer.y, width, height) != MenuZoom,
-                "opening pointer lies inside the presented tile only");
+            Check(input.Hit(pointer.x, pointer.y, width, height) != MenuZoom &&
+                future.Hit(pointer.x, pointer.y, width, height) == MenuZoom,
+                "opening pointer lies inside the future tile only");
             Check(!AdvanceHomeMotion({}, &pointer, width, height, 16) &&
                 !AdvanceHomeMotion(input, &pointer, width + 1, height, 16),
                 "an unconfirmed or resized page cannot start a hover");
-            Check(AdvanceHomeMotion(input, &pointer, width, height, 16) && g_homeMotion.scale[MenuZoom] > 0,
+            Check(AdvanceHomeMotion(input, &hovered, width, height, 16) && g_homeMotion.scale[MenuZoom] > 0,
                 "a confirmed, partially open Home page animates hover");
             g_homeMotion.Press(MenuZoom, 20);
-            Check(AdvanceHomeMotion(input, &pointer, width, height, 32) &&
-                AdvanceHomeMotion(input, &pointer, width, height, 48) && g_homeMotion.scale[MenuZoom] < 0,
+            Check(AdvanceHomeMotion(input, &hovered, width, height, 32) &&
+                AdvanceHomeMotion(input, &hovered, width, height, 48) && g_homeMotion.scale[MenuZoom] < 0,
                 "a press contracts before the opening finishes");
-            Check(AdvanceHomeMotion(input, &pointer, width, height, 80) &&
+            Check(AdvanceHomeMotion(input, &hovered, width, height, 80) &&
                 g_homeMotion.scale[MenuZoom] > 0 && g_homeMotion.pressed < 0,
                 "the tile rebounds while opening");
-            for (int time = 96; time <= 320; time += 16) AdvanceHomeMotion(input, &pointer, width, height, time);
-            Check(!AdvanceHomeMotion(input, &pointer, width, height, 336),
+            for (int time = 96; time <= 320; time += 16) AdvanceHomeMotion(input, &hovered, width, height, time);
+            Check(!AdvanceHomeMotion(input, &hovered, width, height, 336),
                 "a settled stationary pointer needs no new raster");
         }
         g_menuSize = size;
@@ -2613,16 +2618,60 @@ namespace
         lastDraw.store(oldLastDraw);
     }
 
+    void TestMenuTabsAndPacks()
+    {
+        TemporaryToolkitConfig temp;
+        const std::filesystem::path root = temp.Path() + L"-test";
+        const auto shared = root / L"Minecraft Bedrock/Users/Shared/games/com.mojang";
+        const auto packsRoot = shared / L"resource_packs";
+        std::filesystem::create_directories(packsRoot / "Base");
+        std::filesystem::create_directories(packsRoot / "Incomplete");
+        std::filesystem::create_directories(shared / L"development_resource_packs/Trial");
+        std::ofstream(packsRoot / "Base/manifest.json") << "{}";
+        std::ofstream(shared / "development_resource_packs/Trial/manifest.json") << "{}";
+        const auto rows = packs::Discover(root.wstring());
+        Check(rows.size() == 3 && rows[1] == L"Development / Trial" && rows[2] == L"Installed / Base",
+            "pack discovery lists both unpacked roots and ignores missing manifests");
+        std::filesystem::remove(shared / "development_resource_packs/Trial/manifest.json");
+        const auto retry = packs::Discover(root.wstring());
+        Check(retry.size() == 2 && retry.back() == rows.back() && !std::filesystem::exists(shared / "global_resource_packs.json"),
+            "loss of a candidate cannot mutate the saved selection or hide another directory");
+        std::filesystem::remove_all(root);
+        Navigation packPage;
+        packPage.Show(Page::Packs);
+        packPage.packRows = 10;
+        const Layout packsTop(1280,720,packPage);
+        const Layout packsEnd(1280,720,packPage,10000);
+        Check(packsTop.maxScroll == 4 * WHEEL_DELTA && packsEnd.scroll == packsTop.maxScroll &&
+            std::abs(packsEnd.scrollThumb.GetBottom() - packsTop.viewport.GetBottom()) < .01f,
+            "pack inventory can scroll all the way through ten rows");
+        for (auto tab : {1, 2, 0})
+        {
+            ClearMenuFrame();
+            g_menuSize = {1280, 720};
+            g_menuOpen.store(true);
+            g_menuNavigation.Show(tab ? Page::Home : Page::Packs);
+            auto input = FixtureInput(0, 1);
+            const auto& rect = input.geometry->layout.tabs[tab];
+            UseMenuMouseEvent({MenuMouseEvent::Left, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
+            Check(g_menuNavigation.page == kTabs[tab], "the visible tab opens its own page");
+            ApplyMenuKey(VK_TAB, false, input);
+            Check(g_menuNavigation.page == kTabs[(tab + 1) % 3], "Tab follows the latest requested destination");
+            CloseMenu();
+        }
+        g_menuNavigation = {};
+    }
+
     void TestHomeScroll()
     {
-        auto seven = Controls(Page::Home);
-        seven.insert(seven.end() - 1, Settings);
+        auto overflow = Controls(Page::Home);
+        overflow.insert(overflow.end(), {Settings, MenuDay, MenuBright});
         for (const int width : {480, 960, 1920})
         {
             ClearMenuFrame();
             g_menuSize = {width, width * 9 / 16};
             g_menuOpen.store(true);
-            g_menuNavigation = {Page::Home, 1, seven};
+            g_menuNavigation = {Page::Home, 1, overflow};
             g_menuHasSelection = true;
             SetMenuScroll(0);
             menuOpacity.store(1);
@@ -2643,11 +2692,11 @@ namespace
             const POINT pointer{int(last.X + last.Width / 2), int(last.Y + last.Height / 2)};
             g_homeMotion = {};
             Check(AdvanceHomeMotion(bottom, &pointer, width, g_menuSize.cy, 20) &&
-                g_homeMotion.scale[MenuSneak] > 0, "the seventh visible tile receives hover feedback");
+                g_homeMotion.scale[MenuSneak] > 0, "the visible tile receives hover feedback");
             SetMenuScroll(0);
             UseMenuMouseEvent({MenuMouseEvent::Left, pointer.x, pointer.y, 0, bottom});
             Check(g_sneakEnabled && g_menuNavigation.Selected() == MenuSneak,
-                "queued press activates the seventh tile from the displayed frame");
+                "queued press activates the displayed tile from the displayed frame");
             ActivateMenuControl(MenuSneak);
             CloseMenu();
         }
@@ -6410,6 +6459,7 @@ int wmain(int argc, wchar_t** argv)
         TestIdleMenuOverlay();
         g_menuPainter.Stop();
         TestMenuCommitFocusLoss();
+        TestMenuTabsAndPacks();
         TestHomeScroll();
         TestSuspendedMenuScroll();
         TestPresentedMenuOpening();

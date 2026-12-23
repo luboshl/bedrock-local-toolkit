@@ -1,22 +1,22 @@
 # Auto Req on Bedrock 1.26.7101.0
 
-[Issue #183](https://github.com/luboshl/bedrock-local-toolkit/issues/183) targets repeat matchmaking on The Hive. The [controller](../GameMod/AutoReq.h) processes synthetic observations and returns command strings to tests. It has no connection to the running game. The existing Client Menu settings editor and INI reader handle the two controls. The normal Home page omits this tile until the game can supply trustworthy observations and accept a command safely.
+[Issue #183](https://github.com/luboshl/bedrock-local-toolkit/issues/183) targets repeat matchmaking on The Hive. The [controller](../GameMod/AutoReq.h) processes synthetic observations and returns command strings to tests. It has no connection to the running game. The existing Client Menu settings editor and INI reader handle the two controls. Home exposes the saved preference under Auto RQ with an explicit offline status. No live command can be emitted.
 
 ## Evidence and limits
 
 [Onix Hive Autoqueue](https://github.com/OnixClient-Scripts/OnixClient_Scripts/blob/master/Modules/HiveAutoQueue.lua) keeps a mode from a connection reply and recognizes several chat outcomes. The offline implementation accepts an exact canonical code from match UI or an independently authenticated, correlated response to its own probe. The English reply fixture uses the Onix prefix followed by an exact code. No captured server transcript establishes the current reply format. Do not strip arbitrary suffixes or treat a formatting match as proof of origin.
 
-Flarial's [mode listener](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/Misc/HiveModeCatcher/HiveModeCatcherListener.hpp) and [HiveUtils](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/HiveUtils/HiveUtils.cpp) use packet events for transitions, titles and chat. Direct packet submission and interception are outside the [toolkit's scope](../SPECIFICATION.md#auto-req).
+Flarial's [mode listener](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/Misc/HiveModeCatcher/HiveModeCatcherListener.hpp) and [HiveUtils](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/HiveUtils/HiveUtils.cpp) use packet events for transitions, titles and chat. The [historical AutoRQ module](https://github.com/flarialmc/dll-oss/blob/d037de37b6bf47e7d0d58524b2c2c88714ff1456/src/Client/Module/Modules/AutoRQ/AutoRQ.cpp) relies on packet events and team colors. Direct packet submission and interception are outside the [toolkit's scope](../SPECIFICATION.md#auto-req).
 
 Inspection of the packaged English localization, executable string references and existing screen profile found the following limits.
 
 - Join metadata includes third-party server information. It cannot establish the active destination after a transfer.
 - The local HUD title and chat views display text. A known gameplay screen establishes input eligibility only. Neither display strings nor the foreground window establish that an event came from The Hive or belongs to the current match.
-- The native party matchmaking state includes a requeue option. Its presence does not identify a replay control for a completed Hive match.
+- The packaged English resource `matchmaking.toast.requeueAsParty` describes a party queue notification. Its presence does not identify a replay control for a completed Hive match.
 
 ## Offline checks
 
-Run `python tests/visual/isolated.py build` for the native tests and `.\visual-test.ps1 -Scene Auto-Req -Frames 3` for the settings page. The latter uses a fixture with the extra Home tile. The editor test saves both settings to a temporary INI, reloads them and checks that the controller uses the persisted delay.
+Run `python tests/visual/isolated.py build` for the native tests and `.\visual-test.ps1 -Scene Auto-Req -Frames 3` for the settings page. The latter uses the production Home registry. The editor test saves both settings to a temporary INI, reloads them and checks that the controller uses the persisted delay.
 
 The [queue command list](https://support.playhive.com/commands/) supplies 27 individual game and variant codes, including `SKY`, `SKY-DUOS`, `SKY-SQUADS`, `SKY-MEGA` and `BUILD-DUOSX`. Only one canonical code per destination is accepted. Availability of limited-time games still requires a positive replay indication. Random choices, hubs, unlisted variants and conflicting observations cannot trigger a queue request.
 

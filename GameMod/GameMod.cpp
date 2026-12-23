@@ -37,6 +37,7 @@
 #include "ScreenInput.h"
 #include "SneakBinding.h"
 #include "AutoReq.h"
+#include "PackInventory.h"
 #include "DiagnosticWriter.h"
 #include "ToolkitIni.h"
 #include "FpsCounter.h"
@@ -552,7 +553,8 @@ namespace
                     GetClientRect(wanted_, &client) && PtInRect(&client, point);
                 // Windows selects caption and sizing cursors in the nonclient area.
                 const bool clickable = inside && hand_ &&
-                    input.Hit(point.x, point.y, client.right, client.bottom) >= 0;
+                    (input.Hit(point.x, point.y, client.right, client.bottom) >= 0 ||
+                     input.TabAt(point.x, point.y, client.right, client.bottom) >= 0);
                 const auto cursor = clickable ? hand_ : arrow_;
                 if (!GetCursor() || (inside && GetCursor() != cursor)) SetCursor(cursor);
             }
@@ -623,7 +625,7 @@ namespace
 
         QueuedMenuKey(int value) : key(value)
         {
-            if (key == VK_RETURN || key == VK_APPS) input = menupresent::presentedMenu.Read();
+            if (key == VK_RETURN || key == VK_APPS || key == VK_TAB) input = menupresent::presentedMenu.Read();
         }
     };
     std::deque<QueuedMenuKey> g_menuKeysPending;
@@ -3530,11 +3532,11 @@ namespace
             }
             if (message.wParam == trigger)
             {
-                if (down && !held)
+                if (down)
                 {
-                    // A repeat may be the first event after leaving an editor,
-                    // switching windows or changing the binding.
-                    if (message.lParam & (1u << 30)) return false;
+                    // A repeat can be the first message after switching windows.
+                    // Conversely, a missed key-up must not swallow a fresh down.
+                    if (message.lParam & (1u << 30)) return held && Consume(message);
                     held = true;
                     latched = !latched;
                     physicalHold = physicalDown;
@@ -3546,7 +3548,7 @@ namespace
                         return true;
                     }
                 }
-                else if (!down && !std::exchange(held, false)) return false;
+                else if (!std::exchange(held, false)) return false;
             }
             else if (message.wParam != native || !latched) return false;
 
@@ -4513,8 +4515,18 @@ namespace
     std::optional<LiveSettings> g_pendingSettings;
     std::atomic<unsigned int> g_settingsRevision{0};
 
+    std::atomic<bool> g_scanPacks{false};
+    std::optional<std::vector<std::wstring>> g_pendingPacks;
+    std::vector<std::wstring> g_packFolders;
+
     void PollLiveSettings(const std::wstring& path)
     {
+        if (g_scanPacks.exchange(false))
+        {
+            auto folders = packs::Discover();
+            std::lock_guard lock(g_liveSettingsMutex);
+            g_pendingPacks = std::move(folders);
+        }
         // Native bindings can change independently of the toolkit INI.
         PollSneakBinding([] { return sneak::LoadBinding(); });
         static WIN32_FILE_ATTRIBUTE_DATA previous{};
@@ -4615,6 +4627,18 @@ namespace
         {
             std::unique_lock lock(g_liveSettingsMutex, std::try_to_lock);
             if (!lock.owns_lock()) return;
+            if (g_pendingPacks)
+            {
+                g_packFolders = std::move(*g_pendingPacks);
+                g_pendingPacks.reset();
+                if (g_menuNavigation.page == Page::Packs)
+                {
+                    g_menuNavigation.packRows = int(g_packFolders.size());
+                    SetMenuScroll(0);
+                    g_menuOverlay.Invalidate();
+                    g_menuDirty = true;
+                }
+            }
             settings = std::exchange(g_pendingSettings, std::nullopt);
         }
         if (g_workerState == WorkerClosing || !settings || settings->revision != g_settingsRevision.load()) return;
@@ -4916,6 +4940,7 @@ namespace
             if (g_menuFpsReady) SaveMenuNumber(control, !g_menuFpsEnabled);
             break;
         case MenuSneak: case SneakEnabled: g_sneakEnabled = !g_sneakEnabled; ResetSneak(); break;
+        case MenuPacks: g_menuNavigation.Show(Page::Packs); break;
         case MenuAutoReq: SaveMenuNumber(AutoReqEnabled, !g_zoomConfig.autoReq.enabled); break;
         case AutoReqEnabled: case MenuEaseOut: case MenuShowCurrentFov:
         case MenuInEnabled: case MenuOutEnabled: case MenuNametagHud: case MenuSmoothing:
@@ -5328,12 +5353,19 @@ namespace
         const auto& settings = g_displayedPage && g_displayedPage->view.navigation.page != Page::Home
             ? g_displayedPage : g_outgoingPage;
         if (g_displayedPage && settings && g_menuNavigation.page != Page::Home &&
+            g_menuNavigation.page != Page::Favorites && settings->view.navigation.page != Page::Favorites &&
             g_menuNavigation.page != settings->view.navigation.page)
         {
             g_pendingNavigation = g_menuNavigation;
             if (g_displayedPage->view.navigation.page == Page::Home)
                 g_menuNavigation = g_displayedPage->view.navigation;
             else g_menuNavigation.Show(Page::Home);
+        }
+        if (g_menuNavigation.page == Page::Packs)
+        {
+            g_menuNavigation.packRows = int(g_packFolders.size());
+            g_scanPacks.store(true);
+            g_fpsCounter.RequestSettingsPoll();
         }
         const auto& returning = ChangingMenuPage() ? g_outgoingPage : g_displayedPage;
         const float direction = g_menuNavigation.page == Page::Home ? -1.f : 1.f;
@@ -5430,13 +5462,23 @@ namespace
             g_menuOpen.store(true);
             LogZoomStatus("client-menu-opened");
         }
-        else if (g_menuOpen.load() && (key == VK_RETURN || key == VK_APPS || key == VK_UP ||
+        else if (g_menuOpen.load() && (key == VK_RETURN || key == VK_APPS || key == VK_TAB || key == VK_UP ||
             key == VK_DOWN || key == VK_LEFT || key == VK_RIGHT))
         {
             // Keyboard actions can follow a completed edit before its disabled
             // mouse targets have been repainted.
             if (g_menuDrag || (input.geometry && (input.geometry->session != g_menuSession ||
                 !input.MatchesClient(g_menuSize.cx, g_menuSize.cy)))) return;
+            if (key == VK_TAB)
+            {
+                const auto current = g_pendingNavigation ? g_pendingNavigation->page : g_menuNavigation.page;
+                g_menuNavigation.Show(kTabs[(ActiveTab(current) + 1) % std::size(kTabs)]);
+                g_menuHasSelection = g_menuKeyboardSelection = false;
+                g_menuFeedback.clear();
+                AnimatePageChange(input);
+                g_menuDirty = true;
+                return;
+            }
             g_menuKeyboardSelection = true;
             if (!g_menuHasSelection)
             {
@@ -5511,6 +5553,7 @@ namespace
     {
         View view;
         view.navigation = g_menuNavigation;
+        if (g_menuDrag) view.dragging = g_menuDrag->control;
         std::copy_n(g_homeMotion.scale, std::size(view.scale), view.scale);
         auto status = [&](Control control, LONG readiness, bool enabled)
         {
@@ -5518,6 +5561,13 @@ namespace
             if (readiness != 2) view.values[control] = L"(unavailable)";
         };
         const auto binding = g_sneakBinding.load();
+        view.values[MenuAutoReq] = L"Offline only";
+        view.values[MenuPacks] = L"Browse packs only";
+        if (view.navigation.page == Page::Packs)
+        {
+            view.packs = g_packFolders;
+            if (view.packs.empty()) view.packs = {L"Live switching unavailable", L"Looking for pack folders..."};
+        }
         view.enabled[MenuAutoReq] = g_zoomConfig.autoReq.enabled;
         view.enabled[SneakEnabled] = view.enabled[MenuSneak] = g_sneakEnabled;
         if (!SneakBindingAvailable(binding.key, g_zoomConfig))
@@ -5724,6 +5774,24 @@ namespace
         }
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
         if (!input.Fits(width, height)) return;
+        if (!g_menuDrag && event.kind == MenuMouseEvent::Left)
+        {
+            // The navigation bar stays on the glass layer during page slides.
+            const int tab = input.TabAt(event.x, event.y, width, height);
+            if (tab >= 0)
+            {
+                const auto page = kTabs[tab];
+                if (page != g_menuNavigation.page || g_pendingNavigation)
+                {
+                    g_menuNavigation.Show(page);
+                    g_menuHasSelection = g_menuKeyboardSelection = false;
+                    g_menuFeedback.clear();
+                    AnimatePageChange(input);
+                    g_menuDirty = true;
+                }
+                return;
+            }
+        }
         if (input.geometry->page != g_menuNavigation.page || ChangingMenuPage() || g_pendingNavigation)
         {
             // The player can pick another destination before the first slide

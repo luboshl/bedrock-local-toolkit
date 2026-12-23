@@ -121,7 +121,8 @@ namespace clientmenu
             : session(generation), width(clientWidth), height(clientHeight), page(view.navigation.page),
               layout(std::move(bounds)), home(tiles), offset(pageOffset), interactive(enabled)
         {
-            std::copy_n(view.progress, progress.size(), progress.begin());
+            for (int i = 0; i <= BlurStrength; ++i)
+                progress[i] = view.DisplayProgress(Control(i));
             // A delayed press can still freeze a slide after the worker has
             // already prepared its endpoint and discarded the outgoing Home.
             if (offset > 0 && outgoing) outgoingHome = std::make_unique<View>(*outgoing);
@@ -149,6 +150,12 @@ namespace clientmenu
         bool Fits(int width, int height) const
         {
             return MatchesClient(width, height) && geometry->interactive;
+        }
+
+        int TabAt(int x, int y, int width, int height) const
+        {
+            if (!Fits(width, height)) return -1;
+            return geometry->layout.TabAt(ToMenuCoordinate(x, width, opacity), ToMenuCoordinate(y, height, opacity));
         }
 
         int Hit(int x, int y, int width, int height) const

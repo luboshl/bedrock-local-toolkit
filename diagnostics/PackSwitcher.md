@@ -2,7 +2,7 @@
 
 **No tested operation switched installed global packs during uninterrupted gameplay.** A world reload refreshed assets in a pack that was already active. When the client lost that pack, restoring its files and saved selection failed to bring it back, even after another world reload. Returning through the main menu and re-entering the world recovered it without restarting Minecraft.
 
-The toolkit therefore ships no Pack Switcher. These findings address [#182](https://github.com/luboshl/bedrock-local-toolkit/issues/182) on one retail Windows build. They leave open the possibility of a different native operation.
+The Client Menu therefore offers read-only discovery and marks live switching unavailable. These findings address [#182](https://github.com/luboshl/bedrock-local-toolkit/issues/182) on one retail Windows build. They leave open the possibility of a different native operation.
 
 ## What the client can refresh
 
@@ -16,6 +16,12 @@ The [static inspector](README.md#build-diagnostics) matched the installed x64 im
 | Texture refresh | `0x3317C90` warns that the hot reloader excludes archived packs. The resume paths at `0x11E4E60` and `0x121C380` reference texture, atlas and font reload stages. A graphics-mode change was tested separately below. It does not establish that device recovery ran. |
 | World reload | `0xA7AE920` references the two reload descriptions. `0xA7AF440` references the host-only restriction. The packaged English strings distinguish script reload from world reload. The latter requires the host, so it cannot serve regular server players. |
 | Recovery | `0x1201CA0` references the global reset after a previous loading failure. `0x124E900` references a low-memory atlas fallback that reduces texture detail. Neither message establishes recovery of the previous live stack. |
+
+## Can a prepared replacement keep the current owner?
+
+Read-only inspection of the matching installed executable traced the specific branch used by the global loader. At 0x11C0012 the loader selects mode 1. In that branch, differences in list length or compared entry fields lead to the ownership transfer at 0x1A079A5. It clears the source, replaces the slot at +0x138 and invokes the displaced object's virtual cleanup at 0x1A07AA9 if present. The caller only checks the rebuild flag at 0x11C0032 afterwards. The listener vote at 0x1A08AEC can still bypass both rebuild calls at 0x1A08B1A and 0x1A08B23. A repository refresh before this transfer provides no proof of atlas readiness or retention through a failed listener vote. Forcing graphics resume or delaying it by a frame count cannot establish those guarantees either.
+
+The browser looks only for nonempty manifests in ordinary subdirectories of the shared resource and development pack folders. Its automated test introduces two folders, removes one manifest and scans again. The other remains listed and the scan never creates a selection file. This exercises loss during discovery only. No live activation, listener veto or late texture failure has been induced by this browser. Earlier client experiments below remain the evidence for actual recovery.
 
 ## Local experiments
 

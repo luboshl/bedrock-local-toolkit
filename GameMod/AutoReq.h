@@ -83,8 +83,8 @@ namespace autoreq
         uint64_t session = 0, match = 0;
     };
 
-    // Offline policy only. Confirm a dispatched command before the next frame.
-    // Dropping a decision consumes its attempt without implying that it was sent.
+    // Offline policy only. Dropping a decision consumes its attempt without
+    // implying that it was sent.
     class Controller
     {
         uint64_t session_ = 0, match_ = 0, finishedAt_ = 0;
@@ -98,14 +98,59 @@ namespace autoreq
             command_ = awaiting_ = {};
         }
 
+        bool IsCurrentMode(const Mode& mode) const
+        {
+            return mode.session == session_ && mode.match == match_ &&
+                (mode.source == Source::MatchUi || (mode.source == Source::ConnectionReply && probeSent_));
+        }
+
+        bool DelayElapsed(const Settings& settings, uint64_t nowMs) const
+        {
+            return finished_ && nowMs >= finishedAt_ && nowMs - finishedAt_ >= settings.delaySeconds * 1000ULL;
+        }
+
     public:
-        bool ConfirmDispatch(const Decision& decision)
+        // Supply a fresh observation on the control owner thread. The synchronous
+        // submitter receives only our stored literal, never caller-provided bytes.
+        template<typename Submit>
+        bool TryDispatch(const Decision& decision, const Settings& settings, const Frame& current,
+            uint64_t nowMs, Submit submit)
         {
             if (pending_.empty() || decision.command != pending_ ||
                 decision.session != session_ || decision.match != match_) return false;
-            if (issued_) awaiting_ = pending_;
-            else probeSent_ = true;
+            const auto request = pending_;
             pending_ = {};
+            if (!settings.enabled || settings.delaySeconds > kMaxDelaySeconds || !current.verifiedHive ||
+                current.session != session_ || current.match != match_ ||
+                current.phase != (issued_ ? Phase::Results : Phase::Playing))
+            {
+                Cancel();
+                return false;
+            }
+            if (IsCurrentMode(current.mode))
+            {
+                const auto next = current.mode.Command();
+                if (next.empty() || (issued_ && next != command_))
+                {
+                    Cancel();
+                    return false;
+                }
+                // Remember the observed mode even if it is visible for only one
+                // frame. A later conflicting variant must invalidate this match.
+                if (!issued_)
+                {
+                    command_ = next;
+                    return false;
+                }
+            }
+            if (!current.controlsFree || (issued_ && (!current.queueAvailable || !DelayElapsed(settings, nowMs))))
+                return false;
+            const bool queue = issued_;
+            if (!submit(request)) return false;
+            // A local control may synchronously advance the screen or end the session.
+            if (!tracking_ || queue != issued_ || decision.session != session_ || decision.match != match_) return true;
+            if (issued_) awaiting_ = request;
+            else probeSent_ = true;
             return true;
         }
 
@@ -150,8 +195,7 @@ namespace autoreq
 
             Decision result;
             const auto& mode = frame.mode;
-            if (mode.session == session_ && mode.match == match_ &&
-                (mode.source == Source::MatchUi || (mode.source == Source::ConnectionReply && probeSent_)))
+            if (IsCurrentMode(mode))
             {
                 const auto next = mode.Command();
                 if (next.empty() || (!command_.empty() && next != command_))
@@ -160,13 +204,13 @@ namespace autoreq
                     return {};
                 }
                 command_ = next;
-                // The source match can still invalidate a request after dispatch.
-                // Only a new match can confirm arrival, even on its Results frame.
-                if (!issued_ && !awaiting_.empty())
-                {
-                    result.arrival = command_ == awaiting_ ? Arrival::SameMode : Arrival::DifferentMode;
-                    awaiting_ = {};
-                }
+            }
+            // Only a new match can confirm arrival. Its mode can first appear
+            // during the dispatch check for a now-redundant probe.
+            if (!issued_ && !command_.empty() && !awaiting_.empty())
+            {
+                result.arrival = command_ == awaiting_ ? Arrival::SameMode : Arrival::DifferentMode;
+                awaiting_ = {};
             }
             if (issued_ || !tracking_) return result;
 
@@ -190,8 +234,7 @@ namespace autoreq
             else if (frame.phase == Phase::Results)
             {
                 resultsSeen_ = true;
-                if (finished_ && !command_.empty() && frame.controlsFree && frame.queueAvailable &&
-                    nowMs >= finishedAt_ && nowMs - finishedAt_ >= settings.delaySeconds * 1000ULL)
+                if (!command_.empty() && frame.controlsFree && frame.queueAvailable && DelayElapsed(settings, nowMs))
                 {
                     issued_ = true;
                     pending_ = command_;

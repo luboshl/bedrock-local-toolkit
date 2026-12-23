@@ -7,6 +7,9 @@ namespace
 {
     using namespace autoreq;
     constexpr Settings enabled{true, 2};
+    constexpr Settings instant{true, 0};
+
+    bool Accept(std::string_view) { return true; }
 
     void Check(bool condition, const char* message)
     {
@@ -102,7 +105,7 @@ namespace
         frame.mode.source = Source::ConnectionReply;
         frame.mode.text = "You are connected to server name SKY";
         const auto probeDecision = controller.Update(enabled, frame, 10);
-        Check(probeDecision.command == "/connection" && controller.ConfirmDispatch(probeDecision),
+        Check(probeDecision.command == "/connection" && controller.TryDispatch(probeDecision, enabled, frame, 10, Accept),
             "unsolicited reply is not evidence");
         frame.mode.source = Source::Untrusted;
         Check(controller.Update(enabled, frame, 20).command.empty(), "ordinary chat cannot supply the mode");
@@ -121,7 +124,8 @@ namespace
             auto probe = Playing("");
             probe.mode = {};
             const auto request = invalid.Update(enabled, probe, 0);
-            Check(request.command == "/connection" && invalid.ConfirmDispatch(request), "query an unknown game once");
+            Check(request.command == "/connection" && invalid.TryDispatch(request, enabled, probe, 0, Accept),
+                "query an unknown game once");
             probe.mode = {4, 7, Source::ConnectionReply, text};
             Check(invalid.Update(enabled, probe, 1).command.empty() &&
                 invalid.Update({true, 0}, Results(), 2).command.empty(), "never guess a reply format or suffix");
@@ -170,14 +174,14 @@ namespace
         const auto probe = controller.Update(enabled, frame, 0);
         frame.mode = {4, 7, Source::ConnectionReply, "You are connected to server name SKY"};
         Check(probe.command == "/connection" && controller.Update(enabled, frame, 1).command.empty() &&
-            !controller.ConfirmDispatch(probe) && controller.Update({true, 0}, Results(), 2).command.empty(),
+            !controller.TryDispatch(probe, enabled, frame, 1, Accept) && controller.Update(instant, Results(), 2).command.empty(),
             "a dropped probe cannot authorize a reply or be confirmed late");
 
         controller = {};
         controller.Update(enabled, Playing("SKY"), 0);
         const auto dropped = controller.Update({true, 0}, Results(), 1);
         Check(dropped.command == "/q SKY" && controller.Update({true, 0}, Results(), 2).command.empty() &&
-            !controller.ConfirmDispatch(dropped), "a discarded queue decision consumes the attempt");
+            !controller.TryDispatch(dropped, instant, Results(), 2, Accept), "a discarded queue decision consumes the attempt");
         auto next = Playing("SKY");
         ++next.match;
         ++next.mode.match;
@@ -187,8 +191,114 @@ namespace
         ++end.match;
         ++end.result.match;
         const auto fresh = controller.Update({true, 0}, end, 4);
-        Check(!controller.ConfirmDispatch(dropped) && controller.ConfirmDispatch(fresh) &&
-            !controller.ConfirmDispatch(fresh), "only the current decision may be confirmed once");
+        Check(!controller.TryDispatch(dropped, instant, end, 4, Accept) &&
+            controller.TryDispatch(fresh, instant, end, 4, Accept) &&
+            !controller.TryDispatch(fresh, instant, end, 4, Accept), "only the current decision may be submitted once");
+    }
+
+    void TestDispatchGate()
+    {
+        Controller ready;
+        ready.Update(enabled, Playing("SKY-DUOS"), 0);
+        ready.Update(enabled, Results(), 5);
+        auto decision = ready.Update(enabled, Results(), 2005);
+        Check(decision.command == "/q SKY-DUOS", "prepare a delayed replay");
+        auto next = Playing("SKY-DUOS");
+        ++next.match;
+        ++next.mode.match;
+        auto rejected = [&](Frame frame, Settings settings = enabled, uint64_t now = 2006)
+        {
+            auto controller = ready;
+            bool called = false;
+            auto submit = [&](std::string_view) { called = true; return true; };
+            Check(!controller.TryDispatch(decision, settings, frame, now, submit) &&
+                !controller.TryDispatch(decision, enabled, Results(), 3000, submit) && !called &&
+                controller.Update(enabled, Results(), 3001).command.empty() &&
+                controller.Update(enabled, next, 3002).arrival == Arrival::None,
+                "an unsafe dispatch is consumed without submitting, retrying or claiming arrival");
+        };
+        rejected(Results(), {});
+        rejected(Results(), {true, 3});
+        rejected(Results(), {true, 31}, 40000);
+        rejected(Results(), enabled, 4);
+        rejected(Playing("SKY-DUOS"));
+        auto frame = Results();
+        ++frame.match;
+        rejected(frame);
+        frame = Results();
+        ++frame.session;
+        rejected(frame);
+        frame = Results();
+        frame.verifiedHive = false;
+        rejected(frame);
+        frame = Results();
+        frame.queueAvailable = false;
+        rejected(frame);
+        frame = Results();
+        frame.controlsFree = false;
+        rejected(frame);
+        frame = Results();
+        frame.mode = {4, 7, Source::MatchUi, "SKY"};
+        rejected(frame);
+        frame.mode.text = "HUB-SKY9";
+        rejected(frame);
+        frame = Results();
+        frame.phase = Phase::Left;
+        rejected(frame);
+
+        auto controller = ready;
+        std::string copied(decision.command);
+        decision.command = copied;
+        int calls = 0;
+        auto fail = [&](std::string_view literal)
+        {
+            ++calls;
+            Check(literal == "/q SKY-DUOS" && literal.data() != copied.data() &&
+                !controller.TryDispatch(decision, enabled, Results(), 2006, Accept),
+                "the submitter gets the stored constant and cannot resubmit recursively");
+            return false;
+        };
+        Check(!controller.TryDispatch(decision, enabled, Results(), 2006, fail) && calls == 1 &&
+            !controller.TryDispatch(decision, enabled, Results(), 2007, Accept) &&
+            controller.Update(enabled, next, 2008).arrival == Arrival::None,
+            "a rejected local control action cannot confirm arrival");
+
+        controller = {};
+        auto probeFrame = Playing("");
+        probeFrame.mode = {};
+        const auto probe = controller.Update(enabled, probeFrame, 0);
+        auto failed = controller;
+        Check(!failed.TryDispatch(probe, enabled, probeFrame, 0, [](std::string_view) { return false; }),
+            "the local control can reject a probe");
+        probeFrame.mode = {4, 7, Source::ConnectionReply, "You are connected to server name SKY"};
+        failed.Update(enabled, probeFrame, 1);
+        Check(failed.Update(instant, Results(), 2).command.empty(), "a failed probe authorizes no reply");
+        Check(!controller.TryDispatch(probe, enabled, Playing("SKY"), 1, Accept),
+            "avoid probing a mode already visible before dispatch");
+        auto conflicting = controller;
+        conflicting.Update(enabled, Playing("SKY-DUOS"), 2);
+        Check(conflicting.Update(instant, Results(), 3).command.empty(),
+            "a variant seen during the dispatch check still invalidates later conflicting evidence");
+        const auto request = controller.Update(instant, Results(), 3);
+        Check(request.command == "/q SKY", "a fresh UI observation can still identify the match");
+        auto leave = [&](std::string_view)
+        {
+            controller.Update(instant, frame, 4);
+            return true;
+        };
+        Check(controller.TryDispatch(request, instant, Results(), 3, leave) &&
+            controller.Update(instant, next, 5).arrival == Arrival::None,
+            "synchronous departure during submission cannot revive arrival tracking");
+
+        controller = ready;
+        Check(controller.TryDispatch(decision, enabled, Results(), 2006, Accept), "queue before a new match");
+        auto unidentified = next;
+        unidentified.mode = {};
+        const auto redundant = controller.Update(enabled, unidentified, 2007);
+        Check(redundant.command == "/connection" && !controller.TryDispatch(redundant, enabled, next, 2008, Accept) &&
+            controller.Update(enabled, unidentified, 2009).arrival == Arrival::SameMode &&
+            controller.Update(enabled, unidentified, 2010).arrival == Arrival::None,
+            "a one-frame observation during a redundant probe confirms arrival exactly once");
     }
 
     void TestModeAfterDispatch()
@@ -198,7 +308,8 @@ namespace
             Controller controller;
             controller.Update(enabled, Playing("SKY"), 0);
             const auto request = controller.Update({true, 0}, Results(), 1);
-            Check(request.command == "/q SKY" && controller.ConfirmDispatch(request), "confirm source match request");
+            Check(request.command == "/q SKY" && controller.TryDispatch(request, instant, Results(), 1, Accept),
+                "confirm source match request");
 
             auto end = Results();
             end.mode = {4, 7, Source::MatchUi, code};
@@ -225,7 +336,8 @@ namespace
         {
             Controller controller;
             controller.Update(enabled, Playing("SKY-DUOS"), 0);
-            Check(controller.ConfirmDispatch(controller.Update({true, 0}, Results(), 1)), "confirm queue dispatch");
+            Check(controller.TryDispatch(controller.Update(instant, Results(), 1), instant, Results(), 1, Accept),
+                "confirm queue dispatch");
             auto lobby = Results();
             lobby.phase = Phase::Lobby;
             Check(controller.Update(enabled, lobby, 2).arrival == Arrival::None, "lobby alone cannot confirm success");
@@ -245,7 +357,8 @@ namespace
 
             controller = {};
             controller.Update(enabled, Playing("SKY-DUOS"), 0);
-            Check(controller.ConfirmDispatch(controller.Update({true, 0}, Results(), 1)), "confirm prior queue");
+            Check(controller.TryDispatch(controller.Update(instant, Results(), 1), instant, Results(), 1, Accept),
+                "confirm prior queue");
             end.mode = next.mode;
             next.mode = {};
             next.controlsFree = false;
@@ -265,7 +378,8 @@ namespace
 
             controller = {};
             controller.Update(enabled, Playing("SKY-DUOS"), 0);
-            Check(controller.ConfirmDispatch(controller.Update({true, 0}, Results(), 1)), "confirm prior request");
+            Check(controller.TryDispatch(controller.Update(instant, Results(), 1), instant, Results(), 1, Accept),
+                "confirm prior request");
             const auto missedPlay = controller.Update({true, 0}, end, 2);
             Check(missedPlay.arrival == (same ? Arrival::SameMode : Arrival::DifferentMode) &&
                 missedPlay.command.empty(), "seeing only results can confirm arrival but cannot replay an unseen match");
@@ -280,6 +394,7 @@ int main()
     TestOutcomes();
     TestCancellation();
     TestDiscardedDecisions();
+    TestDispatchGate();
     TestModeAfterDispatch();
     TestArrival();
     std::puts("Auto Req offline tests passed.");

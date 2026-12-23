@@ -224,8 +224,28 @@ namespace
         Check(screens::AllowsShortcuts(),
             "live gameplay topology: HUD/crosshair and shared cubemap/debug/toast with zero transition flags");
 
+        // The match and foreground are synthetic. Read both native stacks again
+        // at submission so an intervening UI change overrides the original HUD.
+        autoreq::Controller pending;
+        const autoreq::Settings enabled{true, 0};
+        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, true, {1, 1, autoreq::Source::MatchUi, "SKY"}};
+        pending.Update(enabled, frame, 0);
+        frame.phase = autoreq::Phase::Results;
+        frame.result = {1, 1, autoreq::Outcome::Win, autoreq::ResultSource::PlayerResults};
+        const auto request = pending.Update(enabled, frame, 1);
+        auto checkReplay = [&](bool allowed)
+        {
+            auto controller = pending;
+            frame.controlsFree = !g_menuOpen.load() && screens::AllowsShortcuts();
+            bool submitted = false;
+            auto submit = [&](std::string_view command) { submitted = true; return command == "/q SKY"; };
+            Check(controller.TryDispatch(request, enabled, frame, 2, submit) == allowed && submitted == allowed,
+                "replay submission requires fresh gameplay on both stacks and a closed Client Menu");
+        };
+        checkReplay(true);
         Check(!MenuSuppressesNativeWheel(), "a closed menu leaves the gameplay wheel alone");
         g_menuOpen.store(true);
+        checkReplay(false);
         Check(!menupresent::drawing && MenuSuppressesNativeWheel() && !MenuCapturesInput(),
             "suspension blocks delayed gameplay wheel consumption without capturing background input");
         menupresent::presentedMenu.SetPassive(std::make_shared<MenuPixels>(), 1);
@@ -295,7 +315,7 @@ namespace
         }
         Check(ShouldHideZoomKeyFromGame(screens::AllowsShortcuts()), "native gameplay captures Zoom input");
         for (const char* name : {"chat_screen", "pause_screen", "inventory_screen", "sign_screen",
-            "anvil_screen", "unknown_screen"})
+            "anvil_screen", "server_form.third_party_server_screen", "unknown_screen"})
         {
             menu.SetName(name);
             fixture.SetStack(fixture.local, fixture.entries.data(), 4, 4);
@@ -304,6 +324,7 @@ namespace
             const auto expected = scene == "chat_screen" || scene == "pause_screen" || scene == "inventory_screen"
                 ? screens::State::MinecraftScreen : screens::State::Uncertain;
             Check(!allowed && screens::ReadState() == expected, "classify the player screen without enabling shortcuts");
+            checkReplay(false);
             ObserveShortcut(g_zoomConfig.zoomKey, true, allowed);
             Check(ShortcutNeedsRelease(g_zoomConfig.zoomKey) && !ShouldHideZoomKeyFromGame(allowed),
                 "native chat topology passes its letter and latches the held Zoom shortcut");
@@ -314,6 +335,7 @@ namespace
             fixture.SetStack(fixture.global, shared.data(), 4, 4);
             Check(!screens::AllowsShortcuts() && screens::ReadState() == expected,
                 "classify a shared screen above native overlays without enabling shortcuts");
+            checkReplay(false);
             fixture.view[screens::kViewTransitionOffset] = 1;
             Check(screens::ReadState() == screens::State::Uncertain, "a shared screen cannot mask player uncertainty");
             fixture.view[screens::kViewTransitionOffset] = 0;
@@ -323,6 +345,7 @@ namespace
         {
             layer->view[screens::kViewTransitionOffset] = 1;
             Check(!screens::AllowsShortcuts(), "transitioning HUD/debug/toast denies shortcuts");
+            checkReplay(false);
             layer->view[screens::kViewTransitionOffset] = 0;
         }
         menu.SetName("chat_screen");

@@ -135,6 +135,65 @@ namespace
         Check(!owner(client), "chat vetoes a connected client");
         fixture.SetName("hud_screen");
 
+        {
+            using autoreq::profile::Evidence;
+            std::array<unsigned char, 0x110> instance{};
+            std::array<unsigned char, 0x61> handlerOwner{};
+            std::array<unsigned char, 0x431> handler{};
+            std::array<unsigned char, 17> lifetime{};
+            auto check = [&] { return autoreq::profile::Inspect(client, game); };
+            const auto pointer = [](auto& object) { return reinterpret_cast<uintptr_t>(object.data()); };
+            Check(check() == Evidence::MissingHandler, "the lifecycle alone supplies no handler");
+            ScreenFixture::Store(fixture.client, 0x1E0, pointer(instance));
+            ScreenFixture::Store(instance, 0xE0, pointer(handlerOwner));
+            ScreenFixture::Store(handlerOwner, 0x50, pointer(handler));
+            ScreenFixture::Store(handler, 0, screens::moduleBase + autoreq::profile::kHandlerTableRva);
+            ScreenFixture::Store(handler, 8, pointer(lifetime) + 16);
+            ScreenFixture::Store(handler, 16, pointer(lifetime));
+            ScreenFixture::Store(handler, 0x60, client);
+            lifetime[16] = handler[0x430] = 1;
+            Check(check() == Evidence::MissingPeer, "owned handler is insufficient");
+            handler[0x3C8] = 3;
+            handler[0x330] = 1;
+            Check(check() == Evidence::MissingPeer, "empty peer cannot match");
+            ScreenFixture::Store(handler, 0x320, uint64_t{0x0123456789ABCDEF});
+            Check(check() == Evidence::MissingConnector, "peer has no network registration");
+            std::array<unsigned char, 0x208> network{};
+            std::array<unsigned char, 0x98> wrapper{};
+            std::array<unsigned char, 0x254> connector{};
+            std::array<unsigned char, 8> registration{};
+            ScreenFixture::Store(handlerOwner, 0, pointer(network));
+            ScreenFixture::Store(instance, 0x108, pointer(network));
+            ScreenFixture::Store(network, 0, screens::moduleBase + autoreq::profile::kNetworkTableRva);
+            ScreenFixture::Store(network, 0x20, screens::moduleBase + autoreq::profile::kNetworkSubTableRva);
+            ScreenFixture::Store(network, 0x200, pointer(registration));
+            ScreenFixture::Store(registration, 0, pointer(handler));
+            ScreenFixture::Store(network, 0x120, pointer(wrapper));
+            ScreenFixture::Store(wrapper, 0, screens::moduleBase + autoreq::profile::kWrapperTableRva);
+            ScreenFixture::Store(wrapper, 0x68, pointer(lifetime) + 16);
+            ScreenFixture::Store(wrapper, 0x70, pointer(lifetime));
+            ScreenFixture::Store(wrapper, 0x90, pointer(connector));
+            ScreenFixture::Store(connector, 0, screens::moduleBase + autoreq::profile::kConnectorTableRva);
+            ScreenFixture::Store(connector, 0x68, pointer(lifetime) + 16);
+            ScreenFixture::Store(connector, 0x70, pointer(lifetime));
+            connector[0x250] = 2;
+            Check(check() == Evidence::HostUnverified, "active remote peer does not identify The Hive");
+            handler[0x330] = 2;
+            ScreenFixture::Store(handler, 0x328, uint64_t{0x9876543210ABCDEF});
+            Check(check() == Evidence::HostUnverified, "second form also needs independent host proof");
+            for (auto byte : {&handler[0], &handler[8], &handler[16], &handler[0x60], &lifetime[16],
+                &handler[0x430], &handlerOwner[0x48], &handlerOwner[8], &handlerOwner[0x60], &handler[0x3C8],
+                &handler[0x330], &marker, &network[0], &network[0x20], &instance[0x108], &registration[0],
+                &wrapper[0], &wrapper[0x68], &wrapper[0x70], &connector[0], &connector[0x68],
+                &connector[0x70], &connector[0x250]})
+            {
+                *byte ^= 1;
+                Check(check() != Evidence::HostUnverified, "reject unowned, stale, malformed or local evidence");
+                *byte ^= 1;
+            }
+            ScreenFixture::Store(fixture.client, 0x1E0, uintptr_t{0});
+        }
+
         constexpr autoreq::Settings enabled{true, 0};
         uint64_t now = 100;
         auto clock = [&] { return now; };
@@ -154,10 +213,12 @@ namespace
             unsigned observations = 0, submissions = 0;
             std::string_view command;
             std::function<void()> beforeRead, onSessionCheck;
-            uint64_t CurrentHiveSession(uintptr_t) noexcept override
+            Host host = OfficialHost("eu.nethernet.playhive.com");
+            bool active = true, bound = true;
+            ConnectionIdentity CurrentConnection(uintptr_t) noexcept override
             {
                 if (onSessionCheck) onSessionCheck();
-                return session;
+                return {session, host, active, bound};
             }
             bool Observe(uint64_t current, Frame& snapshot) noexcept override
             {
@@ -190,7 +251,7 @@ namespace
         Check(update() == Status::Submitted && binding.command == "/q SKY-DUOS" &&
             update() == Status::Observing && binding.submissions == 2, "one exact queue through the same owner path");
 
-        for (int reason = 0; reason < 11; ++reason)
+        for (int reason = 0; reason < 15; ++reason)
         {
             TestBinding test;
             Runtime attempt(&test);
@@ -221,6 +282,10 @@ namespace
                 case 6: now += 1001; break;
                 case 7: attempt.Update(1, client, owner, clock); break;
                 case 8: test.frame.mode = {10, 5, Source::MatchUi, "SKY"}; break;
+                case 11: test.host = Host::Asia; break;
+                case 12: test.host = Host::Unknown; break;
+                case 13: test.active = false; break;
+                case 14: test.bound = false; break;
                 }
             };
             const auto outcome = attempt.Update(1, client, owner, clock);

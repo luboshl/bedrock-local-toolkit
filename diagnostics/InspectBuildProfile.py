@@ -23,7 +23,18 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
         check("Auto RQ " + method, client_table + slot, struct.pack("<Q", image_base + constants[method]))
     check("Auto RQ local launcher", constants["kLocalTableRva"] + 8,
           struct.pack("<Q", image_base + constants["kLocalMethodRva"]))
+    for slot, method in ((0x10, "kHandlerMethodRva"), (0x78, "kHandlerReadyRva"),
+                         (0x98, "kHandlerEventRva")):
+        check("Auto RQ " + method, constants["kHandlerTableRva"] + slot, struct.pack("<Q", image_base + constants[method]))
+    check("Auto RQ wrapper", constants["kWrapperTableRva"] + 0x88, struct.pack("<Q", image_base + 0x2AEE7E0))
+    check("Auto RQ descriptor", constants["kConnectorTableRva"] + 0x18,
+          struct.pack("<Q", image_base + constants["kDescriptorGetterRva"]))
+    check("Auto RQ connect", constants["kConnectorTableRva"] + 0x58, struct.pack("<Q", image_base + 0x2B78B70))
+    check("Auto RQ transport", constants["kHandlerTableRva"] + 0x28, struct.pack("<Q", image_base + 0x7A1F010))
     for name, rva in (("onConnectingResultSuccess", 0x1084CD6D), ("onConnectingResultCanceled", 0x10926ACE),
+                      ("virtual ClientNetworkHandler::handle", 0x108FE9C4), ("<nethernet>{}", 0x10804A60),
+                      ("{0:04x}-{1:04x}-{2:04x}-{3:04x}", 0x10809499),
+                      ("{:08x}-{:04x}-{:04x}-{:04x}-{:08x}{:04x}", 0x10809470),
                       ("onStartLocalServer", 0x10871C7A), ("StartingLocalServer", 0x10871C8D),
                       ("onConnectingLocalServer", 0x10871CA1),
                       ("onDisconnected", 0x1091F845)):

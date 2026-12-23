@@ -47,7 +47,7 @@ Use **HOME** for all modules, **FAVORITES** for the empty favorites page and **S
 
 The menu uses installed Proxima Soft Bold. If unavailable, it uses Arial Rounded MT Bold or Segoe UI Bold throughout. No font is bundled or downloaded.
 
-**Auto RQ** saves an offline preference and delay. With diagnostics enabled, turning it on also requests a [one-time local readiness check](diagnostics/AutoReq.md#local-readiness-check). This build cannot identify The Hive or queue a match.
+**Auto RQ** saves an offline preference and delay. With diagnostics enabled, turning it on also requests a [one-time local readiness check](diagnostics/AutoReq.md#local-readiness-check). The check can confirm an active NetherNet connection. This build cannot verify the Hive hostname or queue a match.
 
 **Pack Switcher** opens a read-only list of shared unpacked resource pack folders. It checks for a nonempty manifest, without certifying that Minecraft can load the pack. For changes, use Global Resources in Minecraft's main-menu settings. See the [switching and recovery investigation](diagnostics/PackSwitcher.md).
 

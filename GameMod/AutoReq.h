@@ -30,10 +30,66 @@ namespace autoreq
         return {};
     }
 
+    // Only the server-name field may contain an instance number. The returned
+    // view always points into the fixed command list, never the incoming text.
+    inline std::string_view ConnectionCommand(std::string_view text)
+    {
+        constexpr std::string_view prefix = "You are connected to server name ";
+        if (text.size() > 64 || text.substr(0, prefix.size()) != prefix) return {};
+        text.remove_prefix(prefix.size());
+        const auto size = text.size();
+        while (!text.empty() && text.back() >= '0' && text.back() <= '9') text.remove_suffix(1);
+        if (size - text.size() > 10) return {};
+        return QueueCommand(text);
+    }
+
+    // These are decoded provenance checks, never native packet layouts.
+    // Inspect the discriminator and metadata before exposing a body. The
+    // authenticated receiver must independently exclude user-controlled text.
+    enum class Origin { Unknown, RemoteSystem, Player, Local };
+    enum class Shape { Unknown, MessageOnly, PlainTitle };
+    struct ServerSource
+    {
+        Origin origin = Origin::Unknown;
+        Shape shape = Shape::Unknown;
+        uint8_t type = 0;
+        bool senderOrPlatform = false, filtered = false, translated = false;
+
+        bool Empty() const
+        {
+            return origin == Origin::Unknown && shape == Shape::Unknown && !type &&
+                !senderOrPlatform && !filtered && !translated;
+        }
+
+        bool Valid() const
+        {
+            return origin == Origin::RemoteSystem &&
+                ((shape == Shape::MessageOnly && type == 6) || (shape == Shape::PlainTitle && type == 2)) &&
+                !senderOrPlatform && !filtered && !translated;
+        }
+    };
+
+    struct ServerReply
+    {
+        uint64_t session = 0, match = 0, sequence = 0;
+        ServerSource source;
+        unsigned candidates = 0;
+        std::string_view text;
+    };
+
     enum class Phase { Unknown, Lobby, Playing, Results, Left };
     enum class Outcome { Unknown, Win, Loss, Eliminated, FinalDeath, Placement };
     enum class Source { Untrusted, MatchUi };
     enum class ResultSource { Untrusted, PlayerResults, TeamResults };
+
+    // Decoded server-owned English lines only. The receiver must validate
+    // the whole envelope before exposing even a normalized text view.
+    struct TeamEvent
+    {
+        uint64_t session = 0, match = 0;
+        ServerSource source;
+        std::string_view text;
+    };
 
     struct Result
     {
@@ -65,6 +121,7 @@ namespace autoreq
         {
             return (least || most) && origin == 0 && !requestIdBytes && !hasPlayerId;
         }
+        bool Empty() const { return !least && !most && !origin && !requestIdBytes && !hasPlayerId; }
     };
 
     struct Submission
@@ -72,8 +129,17 @@ namespace autoreq
         bool accepted;
         Invocation invocation;
 
-        // A plain acknowledgement can never authorize a probe reply.
+        // A text probe needs an exclusive receiver and its last sequence at
+        // submission. A plain acknowledgement cannot authorize any reply.
+        uint64_t serverFence = 0;
         Submission(bool sent, Invocation id = {}) : accepted(sent), invocation(id) {}
+
+        static Submission ServerProbe(uint64_t fence)
+        {
+            Submission receipt(fence != 0);
+            receipt.serverFence = fence;
+            return receipt;
+        }
     };
 
     struct CommandOutput
@@ -90,23 +156,23 @@ namespace autoreq
         {
             // Require one unambiguous AllOutput message for this exact invocation.
             // The English message ID is an offline fixture, not a live Hive contract.
-            constexpr std::string_view prefix = "You are connected to server name ";
             if (!expected.Valid() || !invocation.Valid() || invocation.least != expected.least ||
                 invocation.most != expected.most || outputType != 3 || successes != 1 || messages != 1 ||
-                !successful || parameters || rawBytes || dataSetBytes || messageId.size() > 64 ||
-                messageId.substr(0, prefix.size()) != prefix) return {};
-            return QueueCommand(messageId.substr(prefix.size()));
+                !successful || parameters || rawBytes || dataSetBytes) return {};
+            return ConnectionCommand(messageId);
         }
     };
 
     // A server can start the next round itself while matchmaking still
     // appears idle. An advancing round overrides any visible replay offer.
-    enum class ReplayState { Unknown, Unavailable, Offered, ServerAdvancing };
+    enum class ReplayState { Unknown, Unavailable, Offered, ServerAdvancing, ServerEligible };
 
     struct Replay
     {
         uint64_t session = 0, match = 0;
         ReplayState state = ReplayState::Unknown;
+        std::string_view eligibleCode;
+        ServerSource source;
     };
 
     // Offline fixture boundary. The installed build has no bound source for
@@ -126,6 +192,8 @@ namespace autoreq
         // Absent means no new event in a continuous stream. A lost event or
         // failed read invalidates the entire snapshot. Only Idle (0) is benign.
         std::optional<uint8_t> matchmakingState;
+        std::optional<ServerReply> reply;
+        std::optional<TeamEvent> teamEvent;
     };
 
     enum class Arrival { None, SameMode, DifferentMode };
@@ -146,6 +214,8 @@ namespace autoreq
         uint64_t session_ = 0, match_ = 0, finishedAt_ = 0, lastAt_ = 0, probeAt_ = 0;
         std::string_view command_, pending_, awaiting_;
         Invocation probe_;
+        uint64_t serverFence_ = 0;
+        std::string_view candidate_, team_, winner_;
         Result terminal_;
         bool tracking_ = false, probeOffered_ = false, resultsSeen_ = false, issued_ = false;
         bool replaySeen_ = false, dispatching_ = false;
@@ -155,6 +225,8 @@ namespace autoreq
             tracking_ = false;
             command_ = pending_ = awaiting_ = {};
             probe_ = {};
+            serverFence_ = 0;
+            winner_ = team_ = candidate_ = {};
             terminal_ = {};
         }
 
@@ -166,17 +238,71 @@ namespace autoreq
                 (!frame.matchmakingState || *frame.matchmakingState == 0) && nowMs >= lastAt_;
         }
 
+        bool ObserveTeam(const TeamEvent& event, Result& result)
+        {
+            if (event.session != session_ || event.match != match_ || !event.source.Valid() ||
+                event.text.size() > 64 || result.source != ResultSource::Untrusted || result.match ||
+                result.session || result.outcome != Outcome::Unknown) return false;
+            constexpr std::string_view names[] = {"Yellow", "Lime", "Red", "Blue", "Gold", "Magenta",
+                "Aqua", "Gray", "Purple", "Green", "Dark Gray", "Cyan"};
+            constexpr std::string_view assignment = "You are on the ";
+            auto text = event.text;
+            const bool assigning = text.substr(0, assignment.size()) == assignment;
+            if (assigning) text.remove_prefix(assignment.size());
+            for (auto name : names)
+            {
+                if (text.substr(0, name.size()) != name) continue;
+                const auto rest = text.substr(name.size());
+                if (assigning)
+                {
+                    if (event.source.shape != Shape::MessageOnly || rest != " Team!" ||
+                        resultsSeen_ || terminal_.match || (!team_.empty() && team_ != name)) return false;
+                    team_ = name;
+                    return true;
+                }
+                if (team_.empty() || (command_ != "/q SKY-DUOS" && command_ != "/q SKY-SQUADS" &&
+                    command_ != "/q SKY-MEGA")) return false;
+                Outcome outcome = Outcome::Unknown;
+                if (rest == " Team has been ELIMINATED!" && event.source.shape == Shape::MessageOnly)
+                    outcome = Outcome::Eliminated;
+                else if (rest == " Team are the WINNERS!" || rest == " Team is the WINNER!")
+                    outcome = Outcome::Win;
+                else return false;
+                if (outcome == Outcome::Win)
+                {
+                    if (!winner_.empty() && winner_ != name) return false;
+                    winner_ = name;
+                }
+                else if (winner_ == name) return false;
+                if (team_ == name) result = {session_, match_, outcome, ResultSource::TeamResults};
+                return true; // Another team's notice cannot establish a local win or loss.
+            }
+            return false;
+        }
+
         bool Observe(const Frame& frame, uint64_t nowMs)
         {
+            if (serverFence_ && nowMs - probeAt_ >= kProbeTimeoutMs)
+            {
+                if (candidate_.empty() || (!command_.empty() && command_ != candidate_)) return false;
+                command_ = candidate_;
+                candidate_ = {};
+                serverFence_ = 0;
+            }
             const auto& replay = frame.replay;
+            if (replay.state != ReplayState::ServerEligible &&
+                (!replay.source.Empty() || !replay.eligibleCode.empty())) return false;
             if (frame.phase == Phase::Results)
             {
+                const bool server = replay.state == ReplayState::ServerEligible;
                 if (replay.session != session_ || replay.match != match_ ||
-                    (replay.state != ReplayState::Unavailable && replay.state != ReplayState::Offered))
+                    (!server && replay.state != ReplayState::Unavailable && replay.state != ReplayState::Offered))
                     return false;
-                if (replaySeen_ && replay.state != ReplayState::Offered) return false;
+                if (server && (!replay.source.Valid() || command_.empty() ||
+                    QueueCommand(replay.eligibleCode) != command_)) return false;
+                if (replaySeen_ && replay.state == ReplayState::Unavailable) return false;
                 resultsSeen_ = true;
-                replaySeen_ = replay.state == ReplayState::Offered;
+                replaySeen_ = server || replay.state == ReplayState::Offered;
             }
             else if (resultsSeen_ || replay.session || replay.match || replay.state != ReplayState::Unknown)
                 return false;
@@ -194,6 +320,22 @@ namespace autoreq
 
             if (probe_.Valid() && (nowMs - probeAt_ >= kProbeTimeoutMs || frame.phase != Phase::Playing))
                 return false;
+            if (frame.reply)
+            {
+                const auto& reply = *frame.reply;
+                if (!serverFence_ || !candidate_.empty() || reply.sequence <= serverFence_ ||
+                    reply.session != session_ || reply.match != match_ || reply.candidates != 1 ||
+                    !reply.source.Valid() || reply.source.shape != Shape::MessageOnly)
+                    return false;
+                candidate_ = ConnectionCommand(reply.text);
+                if (candidate_.empty()) return false;
+            }
+            if (serverFence_)
+            {
+                // Wait out the entire reply window before trusting uniqueness.
+                if (frame.phase != Phase::Playing || (!candidate_.empty() && !command_.empty() &&
+                    candidate_ != command_)) return false;
+            }
             if (frame.output)
             {
                 const auto& output = *frame.output;
@@ -204,10 +346,11 @@ namespace autoreq
                 command_ = next;
             }
 
-            const auto& result = frame.result;
+            auto result = frame.result;
+            if (frame.teamEvent && !ObserveTeam(*frame.teamEvent, result)) return false;
             if (result.source != ResultSource::Untrusted)
             {
-                if ((result.source != ResultSource::PlayerResults && result.source != ResultSource::TeamResults) ||
+                if ((result.source != ResultSource::PlayerResults && result.source != ResultSource::TeamResults) || serverFence_ ||
                     result.session != session_ || result.match != match_ ||
                     result.outcome < Outcome::Win || result.outcome > Outcome::Placement || probe_.Valid())
                     return false;
@@ -222,6 +365,8 @@ namespace autoreq
                 }
             }
             else if (result.session || result.match || result.outcome != Outcome::Unknown) return false;
+            if (terminal_.match && !winner_.empty() &&
+                ((terminal_.outcome == Outcome::Win) != (winner_ == team_))) return false;
             lastAt_ = nowMs;
             return !terminal_.match || nowMs - finishedAt_ <= kMaxDelaySeconds * 1000ULL + kProbeTimeoutMs;
         }
@@ -262,7 +407,8 @@ namespace autoreq
             try { receipt = submit(request); }
             catch (...) { Cancel(); }
             dispatching_ = false;
-            if (!tracking_ || !receipt.accepted || (!issued_ && !receipt.invocation.Valid()))
+            if (!tracking_ || !receipt.accepted ||
+                (!issued_ && (receipt.serverFence ? !receipt.invocation.Empty() : !receipt.invocation.Valid())))
             {
                 Cancel();
                 return false;
@@ -271,6 +417,7 @@ namespace autoreq
             else
             {
                 probe_ = receipt.invocation;
+                serverFence_ = receipt.serverFence;
                 probeAt_ = nowMs;
             }
             return true;

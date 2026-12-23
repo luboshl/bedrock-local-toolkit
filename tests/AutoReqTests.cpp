@@ -1,4 +1,4 @@
-#include "../GameMod/AutoReq.h"
+#include "../GameMod/AutoReqRuntime.h"
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -35,6 +35,10 @@ namespace
             "BUILD-SPEED", "CTF", "DR", "GRAV", "GROUND", "HIDE", "MURDER", "SKY", "SKY-DUOS",
             "SKY-SQUADS", "SKY-MEGA", "SG", "SG-DUOS"})
         {
+            const auto response = std::string("You are connected to server name ") + code;
+            Check(ConnectionCommand(response) == QueueCommand(code) &&
+                ConnectionCommand(response + "0123456789") == QueueCommand(code),
+                "numbering preserves the entire allowlisted variant");
             Controller controller;
             Check(controller.Update(enabled, Playing(code), 0).command.empty(), "known mode needs no probe");
             Check(controller.Update({true, 0}, Results(), 1).command == std::string("/q ") + code,
@@ -132,7 +136,7 @@ namespace
         other.mode = Playing("SKY").mode;
         reject(other);
         for (auto text : {"SKY", "You are connected to server name SKY-TRIOS",
-            "You are connected to server name SKY42", "You are connected to server name HUB-SKY9",
+            "You are connected to server name SKY4-DUOS2", "You are connected to server name HUB-SKY9",
             "You are connected to server name SKY /q BED", "You are connected to server name SKY\n"})
         {
             other = reply;
@@ -190,6 +194,136 @@ namespace
         ambiguous.Update(enabled, Playing("SKY"), 1);
         ambiguous.Update(enabled, Playing("SKY-DUOS"), 2);
         Check(ambiguous.Update(instant, Results(), 3).command.empty(), "conflicting variants invalidate the round");
+    }
+
+    void TestServerEvidence()
+    {
+        for (auto host : {"nethernet.playhive.com", "na.nethernet.playhive.com", "eu.nethernet.playhive.com",
+            "as.nethernet.playhive.com", "oc.nethernet.playhive.com", "in.nethernet.playhive.com"})
+            Check(OfficialHost(host) != Host::Unknown, "exact official host");
+        for (auto host : {"playhive.com", "hive", "badnethernet.playhive.com", "other.nethernet.playhive.com",
+            "eu.na.nethernet.playhive.com", "nethernet.playhive.com.", "nethernet.playhive.com.example",
+            "nethernet.playhive.com:19132", "nethernet.playhive.com ", "nethernet.playhive.com\n"})
+            Check(OfficialHost(host) == Host::Unknown, "no loose domain match");
+        Check(OfficialHost(std::string_view("nethernet.playhive.com\0x", 24)) == Host::Unknown, "embedded NUL");
+        for (auto bad : {"SKY1-DUOS", "HUB32", "HUB-SKY9", "SKY+1", "SKY-1", "SKY 1", "SKY9 ",
+            "SKY\xD9\xA1", "SKY00000000000", "SKY2BED", "SKY123\n/q SKY", "SKY-DUOS1.1"})
+            Check(ConnectionCommand(std::string("You are connected to server name ") + bad).empty(),
+                "only a bounded trailing ASCII instance may follow an exact variant");
+
+        constexpr ServerSource system{Origin::RemoteSystem, Shape::MessageOnly, 6};
+        constexpr ServerSource title{Origin::RemoteSystem, Shape::PlainTitle, 2};
+        auto playing = UnknownMode();
+        Controller waiting;
+        const auto probe = waiting.Update(enabled, playing, 99);
+        auto malformed = waiting;
+        Check(!malformed.TryDispatch(probe, enabled, playing, 100, [](std::string_view)
+        {
+            auto receipt = Submission::ServerProbe(30);
+            receipt.invocation.origin = 1;
+            return receipt;
+        }), "reject mixed receipt with malformed UUID metadata");
+        Check(waiting.TryDispatch(probe, enabled, playing, 100, [](std::string_view command)
+        {
+            return Submission::ServerProbe(command == "/connection" ? 30 : 0);
+        }), "exclusive probe with an event sequence fence");
+        auto assigned = playing;
+        assigned.teamEvent = TeamEvent{4, 7, system, "You are on the Blue Team!"};
+        waiting.Update(enabled, assigned, 100);
+        auto reply = playing;
+        reply.reply = ServerReply{4, 7, 31, system, 1, "You are connected to server name SKY-DUOS42"};
+        auto end = Results(Outcome::Eliminated);
+        end.result = {};
+        end.teamEvent = TeamEvent{4, 7, system, "Blue Team has been ELIMINATED!"};
+        end.replay = {4, 7, ReplayState::ServerEligible, "SKY-DUOS", system};
+        constexpr uint64_t deadline = 100 + kProbeTimeoutMs;
+        auto good = waiting;
+        good.Update(enabled, reply, deadline - 1);
+        Check(good.Update(enabled, end, deadline).command.empty() &&
+            good.Update(enabled, end, deadline + 1999).command.empty() &&
+            good.Update(enabled, end, deadline + 2000).command == "/q SKY-DUOS",
+            "a unique timely reply matures on the first results frame and duplicates do not restart delay");
+        for (int reason = 0; reason < 21; ++reason)
+        {
+            auto test = waiting;
+            auto sample = reply;
+            auto& event = *sample.reply;
+            auto result = end;
+            switch (reason)
+            {
+            case 0: event.source.origin = Origin::Player; break;
+            case 1: event.source.origin = Origin::Unknown; break;
+            case 2: event.source.origin = Origin::Local; break;
+            case 3: event.source = title; break;
+            case 4: event.source.type = 0; break;
+            case 5: event.source.type = 1; break;
+            case 6: event.source.senderOrPlatform = true; break;
+            case 7: event.source.filtered = true; break;
+            case 8: event.source.translated = true; break;
+            case 9: --event.sequence; break;
+            case 10: --event.session; break;
+            case 11: --event.match; break;
+            case 12: ++event.candidates; break;
+            case 13: test.Update(enabled, reply, 101); break;
+            case 14: result.teamEvent->text = "Blue team has been eliminated!"; break;
+            case 15: result.replay.eligibleCode = "SKY"; break;
+            case 16: result.replay.source.origin = Origin::Player; break;
+            case 17: result.replay.state = ReplayState::Offered; result.replay.eligibleCode = {}; break;
+            case 18: result.teamEvent->text = "You are respawning!"; break;
+            case 19: result.teamEvent->source.origin = Origin::Player; break;
+            case 20: break; // Deadline itself is too late.
+            }
+            test.Update(enabled, sample, reason == 20 ? deadline : 102);
+            Check(test.Update(instant, result, deadline + 1).command.empty() &&
+                test.Update(instant, end, deadline + 2).command.empty(), "reject ambiguous server evidence");
+        }
+        for (auto text : {"Blue Team are the WINNERS!", "Blue Team is the WINNER!"})
+        {
+            Controller team;
+            team.Update(instant, Playing("SKY-SQUADS"), 1);
+            team.Update(instant, assigned, 2);
+            auto another = playing;
+            another.teamEvent = TeamEvent{4, 7, system, "Red Team has been ELIMINATED!"};
+            Check(team.Update(instant, another, 3).command.empty(), "another team cannot start a delay");
+            auto frame = Results();
+            frame.result = {};
+            frame.teamEvent = TeamEvent{4, 7, title, text};
+            Check(team.Update(instant, frame, 4).command == "/q SKY-SQUADS", "exact own team winner");
+        }
+        for (int reason = 0; reason < 8; ++reason)
+        {
+            Controller team;
+            team.Update(enabled, Playing("SKY-DUOS"), 1);
+            team.Update(enabled, assigned, 2);
+            auto theirs = Results();
+            theirs.result = {};
+            theirs.teamEvent = TeamEvent{4, 7, title, "Red Team is the WINNER!"};
+            auto ours = end;
+            if (!(reason & 4)) ours.teamEvent = TeamEvent{4, 7, title, "Blue Team is the WINNER!"};
+            if (reason & 2)
+            {
+                ours.teamEvent.reset();
+                ours.result = {4, 7, reason & 4 ? Outcome::Loss : Outcome::Win, ResultSource::TeamResults};
+            }
+            team.Update(enabled, reason & 1 ? theirs : ours, 3);
+            team.Update(enabled, reason & 1 ? ours : theirs, 4);
+            auto fresh = Results();
+            fresh.result = {};
+            Check((team.Update(enabled, fresh, 2004).command == "/q SKY-DUOS") == bool(reason & 4),
+                "an opposing winner conflicts with a local win in either order, but permits a proven loss");
+        }
+        for (int reason = 0; reason < 6; ++reason)
+        {
+            Controller team;
+            team.Update(instant, Playing(reason == 0 ? "SKY" : "SKY-DUOS"), 1);
+            if (reason != 1) team.Update(instant, assigned, 2);
+            auto frame = end;
+            if (reason == 2) --frame.teamEvent->match;
+            if (reason == 3) frame.teamEvent->text = "Red Team has been ELIMINATED!";
+            if (reason == 4) frame.teamEvent->text = "Game OVER!";
+            if (reason == 5) frame.teamEvent->text = "You died!";
+            Check(team.Update(instant, frame, 3).command.empty(), "no unverified team outcome");
+        }
     }
 
     void TestCancellation()
@@ -488,6 +622,7 @@ int main()
 {
     TestModes();
     TestDetection();
+    TestServerEvidence();
     TestOutcomes();
     TestCancellation();
     TestDiscardedDecisions();

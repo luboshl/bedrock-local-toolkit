@@ -6,6 +6,36 @@
 
 namespace autoreq
 {
+    // Pass only the allowlist index across the identity boundary. Do not retain
+    // server names, transport identifiers or a pointer to a previous session.
+    enum class Host { Unknown, Global, NorthAmerica, Europe, Asia, Oceania, India };
+    inline Host OfficialHost(std::string_view host)
+    {
+        static constexpr std::string_view names[] = {
+            "nethernet.playhive.com", "na.nethernet.playhive.com", "eu.nethernet.playhive.com",
+            "as.nethernet.playhive.com", "oc.nethernet.playhive.com", "in.nethernet.playhive.com"
+        };
+        unsigned index = 0;
+        for (auto name : names)
+        {
+            ++index;
+            if (host == name) return static_cast<Host>(index);
+        }
+        return Host::Unknown;
+    }
+
+    struct ConnectionIdentity
+    {
+        uint64_t generation = 0;
+        Host host = Host::Unknown;
+        bool activeRemote = false, boundToCurrentPeer = false;
+
+        bool Verified() const
+        {
+            return generation && host >= Host::Global && host <= Host::India && activeRemote && boundToCurrentPeer;
+        }
+    };
+
     // Only the two policy-owned literals can cross this boundary. The receiver
     // must recheck the same authenticated session and match on the owner thread.
     class Request
@@ -22,7 +52,7 @@ namespace autoreq
     // lifetime and request owner have all been independently verified.
     struct HiveBinding
     {
-        virtual uint64_t CurrentHiveSession(uintptr_t client) noexcept = 0;
+        virtual ConnectionIdentity CurrentConnection(uintptr_t client) noexcept = 0;
         virtual bool Observe(uint64_t session, Frame& snapshot) noexcept = 0;
         virtual Submission Submit(uint64_t session, uint64_t match, Request request) noexcept = 0;
     };
@@ -41,6 +71,7 @@ namespace autoreq
         unsigned activeRevision_ = 0;
         uintptr_t activeClient_ = 0;
         uint64_t activeSession_ = 0;
+        Host activeHost_ = Host::Unknown;
         Controller controller_;
         HiveBinding* const binding_;
 
@@ -107,19 +138,24 @@ namespace autoreq
             if (!eligible()) return finish(RuntimeStatus::Refused);
             if (!binding_) return finish(RuntimeStatus::NoBinding);
 
-            const auto session = binding_->CurrentHiveSession(client);
-            if (!session) return finish(RuntimeStatus::Refused);
+            const auto identity = binding_->CurrentConnection(client);
+            if (!identity.Verified()) return finish(RuntimeStatus::Refused);
+            const auto session = identity.generation;
             if (activeRevision_ != revision)
             {
                 controller_.Invalidate();
                 activeRevision_ = revision;
                 activeClient_ = client;
                 activeSession_ = session;
+                activeHost_ = identity.host;
             }
-            if (client != activeClient_ || session != activeSession_) return finish(RuntimeStatus::Refused);
+            if (client != activeClient_ || session != activeSession_ || identity.host != activeHost_)
+                return finish(RuntimeStatus::Refused);
             const auto current = [&]
             {
-                return session && eligible() && binding_->CurrentHiveSession(client) == session && eligible();
+                if (!eligible()) return false;
+                const auto check = binding_->CurrentConnection(client);
+                return check.Verified() && check.generation == session && check.host == activeHost_ && eligible();
             };
             const auto observe = [&](Frame& frame)
             {

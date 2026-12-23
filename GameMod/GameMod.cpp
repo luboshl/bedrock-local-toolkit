@@ -2820,10 +2820,12 @@ namespace
         if (g_menuOpen.load()) return;
         const auto host = menupresent::window.load();
         bool local = false;
+        using autoreq::profile::Evidence;
+        Evidence evidence = Evidence::MissingHandler;
         const auto owner = [&](uintptr_t client)
         {
             const auto instance = reinterpret_cast<uintptr_t>(game);
-            return g_autoReqExactBuild && g_workerState == WorkerActive &&
+            const bool valid = g_autoReqExactBuild && g_workerState == WorkerActive &&
                 g_menuInputReady.load() && !g_menuOpen.load() && host && host == menupresent::window.load() &&
                 GetWindowThreadProcessId(host, nullptr) == GetCurrentThreadId() && MenuFocused(host) &&
                 caller == g_gameModuleBase + fpsprofile::kUpdateCallerRva +
@@ -2833,14 +2835,25 @@ namespace
                 nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
                     fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
                 autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance, local);
+            if (valid) evidence = autoreq::profile::Inspect(client, instance);
+            return valid;
         };
         const auto status = g_autoReq.Update(g_settingsRevision.load(), screens::client.load(), owner, GetTickCount64);
         if (status == autoreq::RuntimeStatus::Refused || status == autoreq::RuntimeStatus::NoBinding)
         {
             // Only a fixed readiness reason. Never log the connection or any event data.
-            const char* text = status == autoreq::RuntimeStatus::NoBinding ?
-                "auto-rq-offline-no-verified-binding\r\n" : local ? "auto-rq-offline-local-server\r\n" :
+            const char* text = local ? "auto-rq-offline-local-server\r\n" :
                 "auto-rq-offline-prerequisite-failed\r\n";
+            if (status == autoreq::RuntimeStatus::NoBinding)
+            {
+                switch (evidence)
+                {
+                case Evidence::MissingHandler: text = "auto-rq-offline-handler-unverified\r\n"; break;
+                case Evidence::MissingPeer: text = "auto-rq-offline-peer-unverified\r\n"; break;
+                case Evidence::MissingConnector: text = "auto-rq-offline-connector-unverified\r\n"; break;
+                case Evidence::HostUnverified: text = "auto-rq-offline-host-unverified\r\n"; break;
+                }
+            }
             if (g_verboseDiagnostics && !g_statusLogPath.empty())
                 g_diagnosticWriter.Submit(g_statusLogPath.c_str(), text, std::strlen(text));
         }

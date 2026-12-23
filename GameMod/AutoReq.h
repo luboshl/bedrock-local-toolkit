@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string_view>
 
@@ -12,6 +13,8 @@ namespace autoreq
     {
         bool enabled = false;
         unsigned delaySeconds = 2;
+        bool detailedLogging = false;
+        bool invalidDelay = false;
     };
 
     // Only canonical, single-destination game codes from https://support.playhive.com/commands/.
@@ -30,17 +33,57 @@ namespace autoreq
         return {};
     }
 
+    // No event text or identifiers may cross into the sink. Emit only literal
+    // decisions, relative timing and codes looked up again in the fixed table.
+    struct Trace
+    {
+        using Sink = void (*)(std::string_view) noexcept;
+        Sink sink = nullptr;
+
+        template<size_t N>
+        void Note(const char (&decision)[N], uint64_t elapsedMs = 0, std::string_view command = {}) const
+        {
+            if (!sink) return;
+            const auto code = command.size() > 3 ? QueueCommand(command.substr(3)) : std::string_view{};
+            char line[192];
+            const int length = std::snprintf(line, sizeof(line), "%s elapsed_ms=%llu code=%s\r\n",
+                decision, static_cast<unsigned long long>(elapsedMs), code.empty() ? "-" : code.data() + 3);
+            if (length > 0 && static_cast<size_t>(length) < sizeof(line)) sink({line, static_cast<size_t>(length)});
+        }
+    };
+
+    enum class ReplySource { Offline, System, Output };
+
     // Only the server-name field may contain an instance number. The returned
     // view always points into the fixed command list, never the incoming text.
-    inline std::string_view ConnectionCommand(std::string_view text)
+    inline std::string_view ConnectionCommand(std::string_view text, Trace trace = {},
+        ReplySource source = ReplySource::Offline)
     {
         constexpr std::string_view prefix = "You are connected to server name ";
-        if (text.size() > 64 || text.substr(0, prefix.size()) != prefix) return {};
-        text.remove_prefix(prefix.size());
-        const auto size = text.size();
-        while (!text.empty() && text.back() >= '0' && text.back() <= '9') text.remove_suffix(1);
-        if (size - text.size() > 10) return {};
-        return QueueCommand(text);
+        const bool bounded = text.size() <= 64;
+        const bool matched = bounded && text.substr(0, prefix.size()) == prefix;
+        size_t digits = 0;
+        std::string_view command;
+        if (matched)
+        {
+            text.remove_prefix(prefix.size());
+            const auto size = text.size();
+            while (!text.empty() && text.back() >= '0' && text.back() <= '9') text.remove_suffix(1);
+            digits = size - text.size();
+            if (digits <= 10) command = QueueCommand(text);
+        }
+        if (trace.sink)
+        {
+            char line[192];
+            const int length = std::snprintf(line, sizeof(line),
+                "stage=parse source=%s prefix=%s digits=%zu code=%s decision=%s\r\n",
+                source == ReplySource::System ? "system" : source == ReplySource::Output ? "output" : "offline",
+                !bounded ? "unchecked" : matched ? "matched" : "missing", digits,
+                command.empty() ? "-" : command.data() + 3, !bounded ? "too-long" : !matched ? "wrong-prefix" :
+                digits > 10 ? "too-many-digits" : command.empty() ? "unknown-variant" : "candidate");
+            if (length > 0 && static_cast<size_t>(length) < sizeof(line)) trace.sink({line, static_cast<size_t>(length)});
+        }
+        return command;
     }
 
     // These are decoded provenance checks, never native packet layouts.
@@ -152,14 +195,14 @@ namespace autoreq
         uint32_t parameters = 0, rawBytes = 0, dataSetBytes = 0;
         std::string_view messageId;
 
-        std::string_view Command(const Invocation& expected) const
+        std::string_view Command(const Invocation& expected, Trace trace = {}) const
         {
             // Require one unambiguous AllOutput message for this exact invocation.
             // The English message ID is an offline fixture, not a live Hive contract.
             if (!expected.Valid() || !invocation.Valid() || invocation.least != expected.least ||
                 invocation.most != expected.most || outputType != 3 || successes != 1 || messages != 1 ||
                 !successful || parameters || rawBytes || dataSetBytes) return {};
-            return ConnectionCommand(messageId);
+            return ConnectionCommand(messageId, trace, ReplySource::Output);
         }
     };
 
@@ -220,8 +263,11 @@ namespace autoreq
         bool tracking_ = false, probeOffered_ = false, resultsSeen_ = false, issued_ = false;
         bool replaySeen_ = false, dispatching_ = false;
 
+        Trace trace_;
+
         void Cancel()
         {
+            if (tracking_) trace_.Note("stage=match decision=cancel", 0, command_);
             tracking_ = false;
             command_ = pending_ = awaiting_ = {};
             probe_ = {};
@@ -284,12 +330,23 @@ namespace autoreq
         {
             if (serverFence_ && nowMs - probeAt_ >= kProbeTimeoutMs)
             {
-                if (candidate_.empty() || (!command_.empty() && command_ != candidate_)) return false;
+                if (candidate_.empty())
+                {
+                    trace_.Note("stage=probe decision=timeout", nowMs - probeAt_);
+                    return false;
+                }
+                if (!command_.empty() && command_ != candidate_) return false;
+                trace_.Note("stage=probe decision=unique", nowMs - probeAt_, candidate_);
                 command_ = candidate_;
                 candidate_ = {};
                 serverFence_ = 0;
             }
             const auto& replay = frame.replay;
+            if (replay.state == ReplayState::ServerAdvancing)
+            {
+                trace_.Note("stage=queue decision=server-advancing");
+                return false;
+            }
             if (replay.state != ReplayState::ServerEligible &&
                 (!replay.source.Empty() || !replay.eligibleCode.empty())) return false;
             if (frame.phase == Phase::Results)
@@ -299,8 +356,16 @@ namespace autoreq
                     (!server && replay.state != ReplayState::Unavailable && replay.state != ReplayState::Offered))
                     return false;
                 if (server && (!replay.source.Valid() || command_.empty() ||
-                    QueueCommand(replay.eligibleCode) != command_)) return false;
-                if (replaySeen_ && replay.state == ReplayState::Unavailable) return false;
+                    QueueCommand(replay.eligibleCode) != command_))
+                {
+                    trace_.Note("stage=queue decision=eligibility-unverified");
+                    return false;
+                }
+                if (replaySeen_ && replay.state == ReplayState::Unavailable)
+                {
+                    trace_.Note("stage=queue decision=eligibility-lost");
+                    return false;
+                }
                 resultsSeen_ = true;
                 replaySeen_ = server || replay.state == ReplayState::Offered;
             }
@@ -323,11 +388,23 @@ namespace autoreq
             if (frame.reply)
             {
                 const auto& reply = *frame.reply;
-                if (!serverFence_ || !candidate_.empty() || reply.sequence <= serverFence_ ||
-                    reply.session != session_ || reply.match != match_ || reply.candidates != 1 ||
-                    !reply.source.Valid() || reply.source.shape != Shape::MessageOnly)
+                if (!reply.source.Valid() || reply.source.shape != Shape::MessageOnly)
+                {
+                    trace_.Note("stage=reply decision=unverified-source");
                     return false;
-                candidate_ = ConnectionCommand(reply.text);
+                }
+                if (!serverFence_ || reply.sequence <= serverFence_ || reply.session != session_ || reply.match != match_)
+                {
+                    trace_.Note("stage=reply decision=uncorrelated");
+                    return false;
+                }
+                if (!candidate_.empty() || reply.candidates != 1)
+                {
+                    trace_.Note("stage=reply decision=ambiguous", nowMs - probeAt_);
+                    return false;
+                }
+                trace_.Note("stage=reply decision=in-window", nowMs - probeAt_);
+                candidate_ = ConnectionCommand(reply.text, trace_, ReplySource::System);
                 if (candidate_.empty()) return false;
             }
             if (serverFence_)
@@ -340,7 +417,7 @@ namespace autoreq
             {
                 const auto& output = *frame.output;
                 if (output.session != session_ || output.match != match_) return false;
-                const auto next = output.Command(probe_);
+                const auto next = output.Command(probe_, trace_);
                 if (next.empty() || (!command_.empty() && next != command_)) return false;
                 probe_ = {};
                 command_ = next;
@@ -362,6 +439,7 @@ namespace autoreq
                 {
                     terminal_ = result;
                     finishedAt_ = nowMs;
+                    trace_.Note("stage=terminal decision=start-delay", 0, command_);
                 }
             }
             else if (result.session || result.match || result.outcome != Outcome::Unknown) return false;
@@ -378,6 +456,8 @@ namespace autoreq
         }
 
     public:
+        void SetTrace(Trace trace) { trace_ = trace; }
+
         // Retire the current match without allowing a settings change to
         // reset its generation or create a second queue attempt.
         void Invalidate() { Cancel(); }
@@ -398,6 +478,7 @@ namespace autoreq
                 nowMs - lastAt_ > kDispatchWindowMs || !Observe(current, nowMs) ||
                 (issued_ ? !Ready(settings, current, nowMs) : current.phase != Phase::Playing || terminal_.match))
             {
+                trace_.Note("stage=dispatch decision=recheck-failed");
                 Cancel();
                 return false;
             }
@@ -410,15 +491,21 @@ namespace autoreq
             if (!tracking_ || !receipt.accepted ||
                 (!issued_ && (receipt.serverFence ? !receipt.invocation.Empty() : !receipt.invocation.Valid())))
             {
+                trace_.Note("stage=dispatch decision=unconfirmed");
                 Cancel();
                 return false;
             }
-            if (issued_) awaiting_ = request;
+            if (issued_)
+            {
+                trace_.Note("stage=queue decision=submitted", nowMs - finishedAt_, request);
+                awaiting_ = request;
+            }
             else
             {
                 probe_ = receipt.invocation;
                 serverFence_ = receipt.serverFence;
                 probeAt_ = nowMs;
+                trace_.Note("stage=probe decision=submitted timeout_ms=5000");
             }
             return true;
         }
@@ -429,6 +516,14 @@ namespace autoreq
             if (!Eligible(settings, frame, nowMs) || frame.session < session_ ||
                 (frame.session == session_ && frame.match < match_))
             {
+                if (tracking_)
+                {
+                    if (frame.matchmakingState && *frame.matchmakingState)
+                        trace_.Note("stage=queue decision=matchmaking-active");
+                    else if (!frame.controlsFree) trace_.Note("stage=queue decision=controls-lost");
+                    else if (!settings.enabled) trace_.Note("stage=queue decision=disabled");
+                    else trace_.Note("stage=queue decision=session-or-phase-invalid");
+                }
                 Cancel();
                 if (!dispatching_ && (frame.session > session_ ||
                     (frame.session == session_ && frame.match > match_)))
@@ -441,7 +536,9 @@ namespace autoreq
             if (frame.session != session_ || frame.match != match_)
             {
                 const auto previous = frame.session == session_ && issued_ ? awaiting_ : std::string_view{};
+                const auto trace = trace_;
                 *this = {};
+                trace_ = trace;
                 session_ = frame.session;
                 match_ = frame.match;
                 tracking_ = frame.phase == Phase::Playing;
@@ -465,11 +562,13 @@ namespace autoreq
             {
                 probeOffered_ = true;
                 pending_ = "/connection";
+                trace_.Note("stage=probe decision=ready");
             }
             else if (Ready(settings, frame, nowMs))
             {
                 issued_ = true;
                 pending_ = command_;
+                trace_.Note("stage=queue decision=ready", nowMs - finishedAt_, command_);
             }
             if (!pending_.empty()) return {pending_, result.arrival, session_, match_};
             return result;

@@ -555,9 +555,15 @@ namespace
             std::string entries;
             bool enabled;
             unsigned seconds;
+            bool logging = false;
         };
         const IniCase cases[] = {
             {"Enabled=true", true, 2},
+            {"DetailedLogging=' TrUe '", false, 2, true},
+            {"Enabled=true\r\nDetailedLogging=true\r\nRequeueDelaySeconds=31", false, 2, true},
+            {"DetailedLogging=true!", false, 2},
+            {"DetailedLogging=1", false, 2},
+            {"DetailedLogging=" + std::string(200, 'x'), false, 2},
             {"Enabled=true\r\nRequeueDelaySeconds=", false, 2},
             {"Enabled=true\r\nRequeueDelaySeconds=" + std::string(200, '9'), false, 2},
             {"Enabled=true\r\nRequeueDelaySeconds=31", false, 2},
@@ -596,7 +602,8 @@ namespace
                 file.close();
                 ZoomConfig loaded;
                 Check(file && ReadZoomConfig(temp.Path(), loaded) && loaded.firstPersonFov == 19 &&
-                    loaded.autoReq.enabled == test.enabled && loaded.autoReq.delaySeconds == test.seconds,
+                    loaded.autoReq.enabled == test.enabled && loaded.autoReq.delaySeconds == test.seconds &&
+                    loaded.autoReq.detailedLogging == test.logging,
                     ("unexpected Auto Req settings for " + name + " " + test.entries).c_str());
             }
         }
@@ -622,13 +629,20 @@ namespace
             "tile and settings switch share the saved Auto Req value");
         ActivateMenuControl(AutoReqEnabled);
         Check(!MenuView().enabled[AutoReqEnabled], "settings toggle disables Auto Req");
-        const auto diagnostics = std::exchange(g_verboseDiagnostics, true);
+        const auto diagnostics = std::exchange(g_verboseDiagnostics, false);
+        temp.Set(L"AutoReq", L"DetailedLogging", L"true");
         const auto exact = std::exchange(g_autoReqExactBuild, true);
         const auto verified = std::exchange(g_minecraftGameUpdateReplacementVerified, true);
         const auto worker = InterlockedExchange(&g_workerState, WorkerActive);
         ActivateMenuControl(AutoReqEnabled);
         Check(g_autoReq.Requested() && g_autoReq.Requested() == g_settingsRevision.load(),
-            "explicit activation requests a diagnostic for this settings revision");
+            "explicit activation requests a detailed check without global diagnostics");
+        temp.Set(L"AutoReq", L"DetailedLogging", L"false");
+        ActivateMenuControl(AutoReqEnabled);
+        Check(!g_autoReqLogging.load() && !g_autoReq.Requested(), "saving a disabled opt-in stops detailed checks");
+        g_verboseDiagnostics = true;
+        ActivateMenuControl(AutoReqEnabled);
+        Check(g_autoReq.Requested() && !g_autoReqLogging.load(), "global diagnostics retain the legacy check only");
         InterlockedExchange(&g_workerState, worker);
         g_minecraftGameUpdateReplacementVerified = verified;
         g_autoReqExactBuild = exact;
@@ -4645,6 +4659,34 @@ namespace
         }
     };
 
+    void TestAutoReqLogging()
+    {
+        TemporaryToolkitConfig log;
+        DiagnosticWriterScope writer;
+        const auto originalPath = std::exchange(g_autoReqLogPath, log.Path());
+        const auto originalBuild = std::exchange(g_autoReqExactBuild, true);
+        const auto originalCount = g_autoReqLines.exchange(0);
+        const auto originalLogging = g_autoReqLogging.exchange(false);
+        kAutoReqTrace.Note("stage=test decision=hidden");
+        SetAutoReqLogging({false, 2, true, true});
+        SetAutoReqLogging({});
+        kAutoReqTrace.Note("stage=test decision=hidden");
+        Check(g_autoReqLines.load() == 1, "disabled trace submits nothing");
+        g_autoReqLines.store(511);
+        SetAutoReqLogging({false, 2, true});
+        kAutoReqTrace.Note("stage=test decision=hidden");
+        writer.Stop();
+        std::ifstream input(log.Path());
+        const std::string text((std::istreambuf_iterator<char>(input)), {});
+        Check(text.find("record=1 stage=startup decision=invalid-delay") != std::string::npos &&
+            text.find("record=512 stage=startup decision=disabled") != std::string::npos &&
+            text.find("hidden") == std::string::npos, "dedicated asynchronous trace honors opt-in and cap");
+        g_autoReqLogging.store(originalLogging);
+        g_autoReqLines.store(originalCount);
+        g_autoReqExactBuild = originalBuild;
+        g_autoReqLogPath = originalPath;
+    }
+
     void TestDeferredZoomDiagnostics()
     {
         TemporaryToolkitConfig log;
@@ -6490,6 +6532,7 @@ int wmain(int argc, wchar_t** argv)
         TestScreenInput();
         TestZoomTransitionInterpolation();
         TestZoomMouseSensitivityInterpolation();
+        TestAutoReqLogging();
         TestDeferredZoomDiagnostics();
         TestBlockedDiagnosticWriter();
         TestPendingRestoreDiagnostics();

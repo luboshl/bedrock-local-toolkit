@@ -160,7 +160,7 @@ namespace
             Check(check() == Evidence::MissingConnector, "peer has no network registration");
             std::array<unsigned char, 0x208> network{};
             std::array<unsigned char, 0x98> wrapper{};
-            std::array<unsigned char, 0x254> connector{};
+            std::array<unsigned char, 0x298> connector{};
             std::array<unsigned char, 8> registration{};
             ScreenFixture::Store(handlerOwner, 0, pointer(network));
             ScreenFixture::Store(instance, 0x108, pointer(network));
@@ -178,6 +178,68 @@ namespace
             ScreenFixture::Store(connector, 0x70, pointer(lifetime));
             connector[0x250] = 2;
             Check(check() == Evidence::HostUnverified, "active remote peer does not identify The Hive");
+            connector[0x238] = 1;
+            connector[0x23A] = 0x7f; // Unrelated bytes after the 16-bit selector.
+            char url[] = "https://eu.nethernet.playhive.com:19132";
+            ScreenFixture::Store(connector, 0x278, reinterpret_cast<uintptr_t>(url));
+            ScreenFixture::Store(connector, 0x288, sizeof(url) - 1);
+            ScreenFixture::Store(connector, 0x290, size_t{47});
+            const auto detailed = [&] { return autoreq::profile::Inspect(client, game, true); };
+            Check(check() == Evidence::HostUnverified && detailed() == Evidence::MissingSignal,
+                "explicit signalling check cannot prove the accepted peer");
+            std::array<unsigned char, 0x2E8> transport{};
+            std::array<unsigned char, 0x1A0> shared{};
+            std::array<unsigned char, 0x90> manager{};
+            std::array<unsigned char, 0x20> head{};
+            std::array<unsigned char, 0x48> node{};
+            std::array<unsigned char, 0x80> session{};
+            std::array<unsigned char, 8> list{};
+            ScreenFixture::Store(connector, 0xE8, pointer(transport));
+            ScreenFixture::Store(transport, 0, screens::moduleBase + autoreq::profile::kTransportTableRva);
+            ScreenFixture::Store(transport, 0x2D8, pointer(shared) + 16);
+            ScreenFixture::Store(transport, 0x2E0, pointer(shared));
+            shared[8] = 1;
+            ScreenFixture::Store(shared, 16, screens::moduleBase + autoreq::profile::kSignalTableRva);
+            Check(detailed() == Evidence::SignalMismatch, "missing active signalling URL");
+            std::memcpy(&shared[0x180], &connector[0x278], 32);
+            Check(detailed() == Evidence::PeerMismatch, "a URL cannot prove the typed peer");
+            std::memcpy(&shared[0x168], &handler[0x320], 8);
+            shared[0x178] = 1;
+            Check(detailed() == Evidence::SessionUnverified, "typed peer alone cannot prove transport state");
+            ScreenFixture::Store(transport, 0x40, pointer(manager));
+            ScreenFixture::Store(manager, 0x80, pointer(head));
+            manager[0x88] = 1;
+            head[0x19] = 1;
+            ScreenFixture::Store(head, 8, pointer(node));
+            ScreenFixture::Store(node, 8, pointer(head));
+            std::memcpy(&node[0x20], &handler[0x320], 8);
+            node[0x30] = 1;
+            ScreenFixture::Store(node, 0x38, pointer(list));
+            ScreenFixture::Store(node, 0x40, pointer(list) + 8);
+            ScreenFixture::Store(list, 0, pointer(session));
+            ScreenFixture::Store(session, 0, screens::moduleBase + autoreq::profile::kSessionTableRva);
+            ScreenFixture::Store(session, 8, pointer(lifetime) + 16);
+            ScreenFixture::Store(session, 16, pointer(lifetime));
+            ScreenFixture::Store(session, 0x78, pointer(manager));
+            session[0x70] = 2;
+            Check(detailed() == Evidence::SessionMatched, "matching registered peer and singleton session");
+            for (auto byte : {&transport[0], &transport[0x2D8], &shared[0x168], &shared[0x178],
+                &manager[0x88], &head[0x19], &node[0x19], &node[0x20], &node[0x30], &node[0x40],
+                &session[0], &session[8], &session[0x70], &session[0x78]})
+            {
+                *byte ^= 8;
+                Check(detailed() != Evidence::SessionMatched, "reject changed owner, peer or ambiguous session");
+                *byte ^= 8;
+            }
+            for (auto byte : {&connector[0x238], &connector[0x288], &connector[0x290], &registration[0], &lifetime[16]})
+            {
+                *byte ^= 0x20;
+                Check(detailed() != Evidence::SessionMatched, "reject malformed endpoint or stale registration");
+                *byte ^= 0x20;
+            }
+            url[sizeof(url) - 1] = 'x';
+            Check(detailed() == Evidence::HostUnverified, "missing terminator");
+            url[sizeof(url) - 1] = 0;
             handler[0x330] = 2;
             ScreenFixture::Store(handler, 0x328, uint64_t{0x9876543210ABCDEF});
             Check(check() == Evidence::HostUnverified, "second form also needs independent host proof");

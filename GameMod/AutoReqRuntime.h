@@ -24,6 +24,20 @@ namespace autoreq
         return Host::Unknown;
     }
 
+    // Minecraft's resolver can return an HTTPS endpoint. This classifies a
+    // signalling target only. It cannot certify who accepted the connection.
+    inline Host SignallingHost(std::string_view endpoint)
+    {
+        constexpr std::string_view scheme = "https://";
+        if (endpoint.substr(0, scheme.size()) != scheme) return Host::Unknown;
+        endpoint.remove_prefix(scheme.size());
+        constexpr std::string_view port = ":19132";
+        if (endpoint.size() < port.size() || endpoint.substr(endpoint.size() - port.size()) != port)
+            return Host::Unknown;
+        endpoint.remove_suffix(port.size());
+        return OfficialHost(endpoint);
+    }
+
     struct ConnectionIdentity
     {
         uint64_t generation = 0;
@@ -74,16 +88,22 @@ namespace autoreq
         Host activeHost_ = Host::Unknown;
         Controller controller_;
         HiveBinding* const binding_;
+        const Trace trace_;
 
     public:
-        explicit Runtime(HiveBinding* binding = nullptr) : binding_(binding) {}
+        explicit Runtime(HiveBinding* binding = nullptr, Trace trace = {}) : binding_(binding), trace_(trace)
+        {
+            controller_.SetTrace(trace);
+        }
 
         unsigned Requested() const { return revision_.load(); }
         void Stop(bool closing = false)
         {
             std::lock_guard lock(publisher_);
+            const bool active = revision_.exchange(0) != 0;
+            if (closing && !closing_) trace_.Note("stage=runtime decision=detach");
+            else if (active) trace_.Note("stage=runtime decision=cancel");
             closing_ |= closing;
-            revision_.store(0);
         }
 
         void Enable(unsigned revision, Settings settings)
@@ -93,6 +113,7 @@ namespace autoreq
             if (closing_ || !revision || !settings.enabled || settings.delaySeconds > kMaxDelaySeconds) return;
             delay_.store(settings.delaySeconds);
             refreshed_.store(0);
+            trace_.Note("stage=identity decision=requested");
             revision_.store(revision);
         }
 
@@ -101,7 +122,9 @@ namespace autoreq
             std::lock_guard lock(publisher_);
             if (!revision || revision != Requested()) return;
             if (!settings.enabled || settings.delaySeconds != delay_.load() || !now)
-                revision_.compare_exchange_strong(revision, 0);
+            {
+                if (revision_.compare_exchange_strong(revision, 0)) trace_.Note("stage=identity decision=settings-changed");
+            }
             else refreshed_.store(now);
         }
 
@@ -139,7 +162,11 @@ namespace autoreq
             if (!binding_) return finish(RuntimeStatus::NoBinding);
 
             const auto identity = binding_->CurrentConnection(client);
-            if (!identity.Verified()) return finish(RuntimeStatus::Refused);
+            if (!identity.Verified())
+            {
+                trace_.Note("stage=identity decision=unverified");
+                return finish(RuntimeStatus::Refused);
+            }
             const auto session = identity.generation;
             if (activeRevision_ != revision)
             {
@@ -148,9 +175,13 @@ namespace autoreq
                 activeClient_ = client;
                 activeSession_ = session;
                 activeHost_ = identity.host;
+                trace_.Note("stage=identity decision=verified");
             }
             if (client != activeClient_ || session != activeSession_ || identity.host != activeHost_)
+            {
+                trace_.Note("stage=identity decision=session-changed");
                 return finish(RuntimeStatus::Refused);
+            }
             const auto current = [&]
             {
                 if (!eligible()) return false;

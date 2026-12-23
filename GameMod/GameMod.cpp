@@ -945,7 +945,12 @@ namespace
     uintptr_t g_gameModuleBase = 0;
     bool g_supportedBuild = false;
     bool g_autoReqExactBuild = false;
-    autoreq::Runtime g_autoReq;
+    void WriteAutoReqTrace(std::string_view line) noexcept;
+    constexpr autoreq::Trace kAutoReqTrace{WriteAutoReqTrace};
+    autoreq::Runtime g_autoReq(nullptr, kAutoReqTrace);
+    std::wstring g_autoReqLogPath;
+    std::atomic<bool> g_autoReqLogging{false};
+    std::atomic<unsigned> g_autoReqLines{0};
     std::atomic<unsigned int> g_settingsRevision{0};
     bool g_versionMismatchBypassed = false;
     volatile LONG g_zoomReadiness = 0; // 0 starting, 1 searching, 2 ready, 3 refused
@@ -1203,6 +1208,31 @@ namespace
     // Input callbacks never wait for disk or a diagnostic lock. The worker
     // formats copied events and forwards snapshots to the file writer.
     diagnostics::Writer g_diagnosticWriter;
+
+    void WriteAutoReqTrace(std::string_view line) noexcept
+    {
+        if (!g_autoReqLogging.load()) return;
+        // Bound the entire module session, including repeated menu activations.
+        constexpr unsigned limit = 512;
+        if (g_autoReqLines.load() >= limit || line.empty() || line.size() >= 192) return;
+        const unsigned sequence = g_autoReqLines.fetch_add(1);
+        if (sequence >= limit) return;
+        char record[224];
+        const int length = std::snprintf(record, sizeof(record), "record=%u %.*s", sequence + 1,
+            static_cast<int>(line.size()), line.data());
+        if (length > 0 && static_cast<size_t>(length) < sizeof(record))
+            g_diagnosticWriter.Submit(g_autoReqLogPath.c_str(), record, static_cast<size_t>(length));
+    }
+
+    void SetAutoReqLogging(autoreq::Settings settings)
+    {
+        if (g_autoReqLogging.exchange(settings.detailedLogging) || !settings.detailedLogging) return;
+        if (!g_autoReqExactBuild) kAutoReqTrace.Note("stage=startup decision=unsupported-build");
+        else if (settings.invalidDelay) kAutoReqTrace.Note("stage=startup decision=invalid-delay adapter=unavailable");
+        else if (settings.enabled) kAutoReqTrace.Note("stage=startup decision=toggle-off-then-on adapter=unavailable");
+        else kAutoReqTrace.Note("stage=startup decision=disabled adapter=unavailable");
+    }
+
     bool g_verboseDiagnostics = false; // Set before starting workers and callbacks.
     std::set<std::string> g_reportedZoomErrors;
     SRWLOCK g_zoomLogLock = SRWLOCK_INIT;
@@ -1496,11 +1526,15 @@ namespace
             return value.size() >= capacity - 1 ? std::wstring{} : TrimWhitespace(value);
         };
         autoreq::Settings settings;
+        const auto logging = read(L"DetailedLogging", L"false");
+        settings.detailedLogging = logging.size() == 4 && _wcsicmp(logging.c_str(), L"true") == 0;
+        settings.invalidDelay = true;
         const auto delay = read(L"RequeueDelaySeconds", std::to_wstring(settings.delaySeconds));
         if (delay.empty() || delay.size() > 2 || delay.find_first_not_of(L"0123456789") != std::wstring::npos)
-            return {};
+            return settings;
         const auto seconds = std::wcstoul(delay.c_str(), nullptr, 10);
-        if (seconds > autoreq::kMaxDelaySeconds) return {};
+        if (seconds > autoreq::kMaxDelaySeconds) return settings;
+        settings.invalidDelay = false;
         settings.delaySeconds = seconds;
         const auto enabled = read(L"Enabled", L"false");
         settings.enabled = enabled.size() == 4 && _wcsicmp(enabled.c_str(), L"true") == 0;
@@ -1678,6 +1712,7 @@ namespace
         if (separator == std::wstring::npos) return;
         const auto folder = path.substr(0, separator + 1) + L"logs\\";
         const auto suffix = L"-status-" + std::to_wstring(GetCurrentProcessId()) + L".log";
+        g_autoReqLogPath = folder + L"auto-req" + suffix;
         g_statusLogPath = folder + L"zoom" + suffix;
         g_nametagLogPath = folder + L"nametag" + suffix;
         g_alwaysDayLogPath = folder + L"always-day" + suffix;
@@ -2835,7 +2870,7 @@ namespace
                 nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
                     fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
                 autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance, local);
-            if (valid) evidence = autoreq::profile::Inspect(client, instance);
+            if (valid) evidence = autoreq::profile::Inspect(client, instance, g_autoReqLogging.load());
             return valid;
         };
         const auto status = g_autoReq.Update(g_settingsRevision.load(), screens::client.load(), owner, GetTickCount64);
@@ -2851,8 +2886,29 @@ namespace
                 case Evidence::MissingHandler: text = "auto-rq-offline-handler-unverified\r\n"; break;
                 case Evidence::MissingPeer: text = "auto-rq-offline-peer-unverified\r\n"; break;
                 case Evidence::MissingConnector: text = "auto-rq-offline-connector-unverified\r\n"; break;
+                case Evidence::MissingSignal:
+                case Evidence::SignalMismatch:
+                case Evidence::PeerMismatch:
+                case Evidence::SessionUnverified:
+                case Evidence::SessionMatched:
                 case Evidence::HostUnverified: text = "auto-rq-offline-host-unverified\r\n"; break;
                 }
+            }
+            if (local) kAutoReqTrace.Note("stage=identity decision=local-server");
+            else if (status == autoreq::RuntimeStatus::Refused)
+                kAutoReqTrace.Note("stage=identity decision=prerequisite-failed");
+            else switch (evidence)
+            {
+            case Evidence::MissingHandler: kAutoReqTrace.Note("stage=identity decision=handler-unverified"); break;
+            case Evidence::MissingPeer: kAutoReqTrace.Note("stage=identity decision=peer-unverified"); break;
+            case Evidence::MissingConnector: kAutoReqTrace.Note("stage=identity decision=connector-unverified"); break;
+            case Evidence::HostUnverified: kAutoReqTrace.Note("stage=identity decision=host-unverified"); break;
+            case Evidence::MissingSignal: kAutoReqTrace.Note("stage=identity decision=signal-unverified"); break;
+            case Evidence::SignalMismatch: kAutoReqTrace.Note("stage=identity decision=signal-mismatch"); break;
+            case Evidence::PeerMismatch: kAutoReqTrace.Note("stage=identity decision=peer-mismatch"); break;
+            case Evidence::SessionUnverified: kAutoReqTrace.Note("stage=identity decision=session-unverified"); break;
+            case Evidence::SessionMatched:
+                kAutoReqTrace.Note("stage=identity host=official session=matched decision=continuity-unverified"); break;
             }
             if (g_verboseDiagnostics && !g_statusLogPath.empty())
                 g_diagnosticWriter.Submit(g_statusLogPath.c_str(), text, std::strlen(text));
@@ -4612,6 +4668,8 @@ namespace
         const auto check = g_autoReq.Requested();
         if (!readStamp(current))
         {
+            g_autoReqLogging.store(false);
+            initialized = false;
             if (check) g_autoReq.Refresh(check, {}, 0);
             return;
         }
@@ -4622,8 +4680,17 @@ namespace
         if (ReadZoomConfig(path, config)) settings.zoom = config;
         WIN32_FILE_ATTRIBUTE_DATA latest{};
         const bool stable = readStamp(latest) && sameStamp(current, latest) && revision == g_settingsRevision.load();
+        // Revoke the detailed sink before refreshing a pending diagnostic.
+        // A stale or unreadable configuration never extends an opt-in.
+        if (!stable || !settings.zoom || !settings.zoom->autoReq.detailedLogging)
+        {
+            g_autoReqLogging.store(false);
+            if (!stable) initialized = false;
+        }
+        else SetAutoReqLogging(settings.zoom->autoReq);
         if (check)
-            g_autoReq.Refresh(check, stable && revision == check && settings.zoom ?
+            g_autoReq.Refresh(check, stable && revision == check && settings.zoom &&
+                (g_verboseDiagnostics || settings.zoom->autoReq.detailedLogging) ?
                 settings.zoom->autoReq : autoreq::Settings{}, GetTickCount64());
         if (!stable || unchanged) return;
         std::lock_guard lock(g_liveSettingsMutex);
@@ -4829,12 +4896,18 @@ namespace
         const auto revision = ++g_settingsRevision;
         ApplyLiveZoomConfig(nextConfig);
         // A saved preference (including a live reload) never arms a check.
-        if (row == AutoReqEnabled && nextConfig.autoReq.enabled && g_verboseDiagnostics &&
+        if (row == AutoReqEnabled || row == RequeueDelay) SetAutoReqLogging(nextConfig.autoReq);
+        if (row == AutoReqEnabled && !nextConfig.autoReq.enabled)
+            kAutoReqTrace.Note("stage=settings decision=disabled");
+        if (row == AutoReqEnabled && nextConfig.autoReq.enabled &&
+            (g_verboseDiagnostics || nextConfig.autoReq.detailedLogging) &&
             g_workerState == WorkerActive && g_autoReqExactBuild && g_minecraftGameUpdateReplacementVerified)
         {
             g_autoReq.Enable(revision, nextConfig.autoReq);
             g_fpsCounter.RequestSettingsPoll();
         }
+        else if (row == AutoReqEnabled && nextConfig.autoReq.enabled)
+            kAutoReqTrace.Note("stage=identity decision=update-unavailable");
         LogZoomStatus("client-menu-setting-saved");
         g_menuFeedback.clear();
         return true;
@@ -6376,6 +6449,7 @@ namespace
         // Diagnostics are optional; failed startup drops logs without falling
         // back to synchronous writes on the keyboard-hook owner.
         g_diagnosticWriter.Start();
+        SetAutoReqLogging(g_zoomConfig.autoReq);
         const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
             LogZoomStatus, PollLiveSettings) && InstallMinecraftGameUpdateHook();
         g_fpsCounter.Publish(GetGameWindow(), false, fpsFrameSourceReady);

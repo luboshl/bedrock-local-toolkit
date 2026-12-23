@@ -28,6 +28,43 @@ namespace
         return frame;
     }
 
+    std::string traceText;
+    void Capture(std::string_view line) noexcept { traceText.append(line); }
+
+    void TestTrace()
+    {
+        const Trace trace{Capture};
+        const auto candidate = ConnectionCommand("You are connected to server name SKY-DUOS123", trace);
+        Check(candidate == "/q SKY-DUOS" && traceText ==
+            "stage=parse source=offline prefix=matched digits=3 code=SKY-DUOS decision=candidate\r\n",
+            "explain a complete variant without its instance");
+        traceText.clear();
+        for (auto line : {"private-name", "You are connected to server name private-name\n01234",
+            "You are connected to server name SKY12345678901",
+            "You are connected to server name private-name-that-is-too-long-for-the-parser"})
+            Check(ConnectionCommand(line, trace).empty(), "reject malformed input");
+        for (auto reason : {"wrong-prefix", "unknown-variant", "too-many-digits", "too-long"})
+            Check(traceText.find(reason) != std::string::npos, "specific refusal");
+        Check(traceText.find("private") == std::string::npos && traceText.find("123") == std::string::npos,
+            "no raw fields in trace");
+        traceText.clear();
+        Controller controller;
+        controller.SetTrace(trace);
+        controller.Update(enabled, Playing("SKY"), 1);
+        auto end = Results();
+        controller.Update(enabled, end, 2);
+        auto canceled = controller;
+        end.replay.state = ReplayState::ServerAdvancing;
+        canceled.Update(enabled, end, 3);
+        end = Results();
+        auto queue = controller.Update(enabled, end, 2002);
+        Check(controller.TryDispatch(queue, enabled, end, 2003, Accept) &&
+            traceText.find("stage=terminal decision=start-delay") != std::string::npos &&
+            traceText.find("decision=server-advancing") != std::string::npos &&
+            traceText.find("stage=queue decision=submitted elapsed_ms=2001 code=SKY") != std::string::npos,
+            "trace follows state transitions and real delay");
+    }
+
     void TestModes()
     {
         for (auto code : {"BED", "BED-DUOS", "BED-SQUADS", "BED-MEGA", "BED-DUELS", "BED-DUELS-DUOS",
@@ -200,7 +237,18 @@ namespace
     {
         for (auto host : {"nethernet.playhive.com", "na.nethernet.playhive.com", "eu.nethernet.playhive.com",
             "as.nethernet.playhive.com", "oc.nethernet.playhive.com", "in.nethernet.playhive.com"})
-            Check(OfficialHost(host) != Host::Unknown, "exact official host");
+        {
+            const auto url = std::string("https://") + host;
+            Check(OfficialHost(host) != Host::Unknown && SignallingHost(url) == Host::Unknown &&
+                SignallingHost(url + ":19132") == OfficialHost(host), "exact official host");
+        }
+        for (auto bad : {"http://nethernet.playhive.com", "https://user@nethernet.playhive.com",
+            "https://nethernet.playhive.com@other", "https://nethernet.playhive.com.example:443",
+            "https://nethernet.playhive.com:443:443", "https://nethernet.playhive.com/path",
+            "https://nethernet.playhive.com:443", "https://nethernet.playhive.com:444",
+            "https://nethernet.playhive.com:19132/", "https://nethernet.playhive.com:19132:19132",
+            "https://nethernet.playhive.com@other:19132", "https://nethernet.playhive.com.example:19132", "https://nethernet.playhive.com#fragment"})
+            Check(SignallingHost(bad) == Host::Unknown, "reject unverified authority or URL shape");
         for (auto host : {"playhive.com", "hive", "badnethernet.playhive.com", "other.nethernet.playhive.com",
             "eu.na.nethernet.playhive.com", "nethernet.playhive.com.", "nethernet.playhive.com.example",
             "nethernet.playhive.com:19132", "nethernet.playhive.com ", "nethernet.playhive.com\n"})
@@ -215,6 +263,8 @@ namespace
         constexpr ServerSource title{Origin::RemoteSystem, Shape::PlainTitle, 2};
         auto playing = UnknownMode();
         Controller waiting;
+        traceText.clear();
+        waiting.SetTrace({Capture});
         const auto probe = waiting.Update(enabled, playing, 99);
         auto malformed = waiting;
         Check(!malformed.TryDispatch(probe, enabled, playing, 100, [](std::string_view)
@@ -243,6 +293,10 @@ namespace
             good.Update(enabled, end, deadline + 1999).command.empty() &&
             good.Update(enabled, end, deadline + 2000).command == "/q SKY-DUOS",
             "a unique timely reply matures on the first results frame and duplicates do not restart delay");
+        Check(traceText.find("decision=in-window elapsed_ms=4999") != std::string::npos &&
+            traceText.find("source=system prefix=matched digits=2 code=SKY-DUOS") != std::string::npos &&
+            traceText.find("decision=unique elapsed_ms=5000") != std::string::npos &&
+            traceText.find("DUOS42") == std::string::npos, "trace probe timing and redact the instance");
         for (int reason = 0; reason < 21; ++reason)
         {
             auto test = waiting;
@@ -273,7 +327,10 @@ namespace
             case 19: result.teamEvent->source.origin = Origin::Player; break;
             case 20: break; // Deadline itself is too late.
             }
+            traceText.clear();
             test.Update(enabled, sample, reason == 20 ? deadline : 102);
+            if (reason <= 13 || reason == 20)
+                Check(traceText.find("stage=parse") == std::string::npos, "reject before parsing untrusted text");
             Check(test.Update(instant, result, deadline + 1).command.empty() &&
                 test.Update(instant, end, deadline + 2).command.empty(), "reject ambiguous server evidence");
         }
@@ -618,8 +675,16 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 3 && std::string_view(argv[1]) == "--explain-reply")
+    {
+        const auto candidate = autoreq::ConnectionCommand(argv[2], {Capture});
+        std::fputs(traceText.c_str(), stdout);
+        return candidate.empty() ? 1 : 0;
+    }
+    if (argc != 1) return 2;
+    TestTrace();
     TestModes();
     TestDetection();
     TestServerEvidence();

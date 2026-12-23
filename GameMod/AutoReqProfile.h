@@ -315,6 +315,136 @@ namespace autoreq::profile
         0x48, 0x8D, 0x05, 0x94, 0x59, 0xF0, 0x08, 0x48, 0x89, 0x44, 0x24, 0x28
     };
 
+    // GameConnectionInfo signalling destination from the transport resolver.
+    // The connector copies and uses this field separately from the display name.
+    constexpr uintptr_t kProbeSelectRva = 0x123C180;
+    constexpr unsigned char kProbeSelectBytes[] = {
+        0x45, 0x88, 0xEC, 0x41, 0xC1, 0xE4, 0x05, 0x48, 0x8B, 0x8D, 0x98, 0x0F, 0x00, 0x00,
+        0x4D, 0x8D, 0x04, 0x0C, 0x49, 0x83, 0xC0, 0x20, 0x44, 0x8B, 0x89, 0xA4, 0x00, 0x00,
+        0x00
+    };
+    constexpr uintptr_t kProbeResolverRva = 0x123C1B5;
+    constexpr unsigned char kProbeResolverBytes[] = {
+        0x48, 0x8D, 0x95, 0x40, 0x0F, 0x00, 0x00, 0x48, 0x89, 0xC1, 0xE8, 0x2C, 0xCC, 0xBF,
+        0xFF
+    };
+    constexpr uintptr_t kProbeResultRva = 0x1265058;
+    constexpr unsigned char kProbeResultBytes[] = {
+        0x80, 0xBD, 0xA0, 0x04, 0x00, 0x00, 0x01, 0x0F, 0x85, 0x85, 0x00, 0x00, 0x00, 0x0F,
+        0x28, 0x85, 0x60, 0x04, 0x00, 0x00, 0x0F, 0x28, 0x8D, 0x70, 0x04, 0x00, 0x00, 0x0F,
+        0x29, 0x8D, 0xC0, 0x04, 0x00, 0x00
+    };
+    constexpr uintptr_t kProbeDestinationRva = 0x126509E;
+    constexpr unsigned char kProbeDestinationBytes[] = {
+        0x49, 0x8D, 0x5C, 0x24, 0x48, 0x4C, 0x8D, 0x8D, 0xB0, 0x04, 0x00, 0x00, 0x4C, 0x39,
+        0xCB, 0x0F, 0x84, 0xE5, 0x05, 0x00, 0x00
+    };
+    constexpr uintptr_t kDescriptorCopyRva = 0x9CDF6D;
+    constexpr unsigned char kDescriptorCopyBytes[] = {
+        0x48, 0x8B, 0x5F, 0x50, 0x48, 0x83, 0x7F, 0x58, 0x10, 0x72, 0x06, 0x4C, 0x8B, 0x4F,
+        0x40, 0xEB, 0x04, 0x4C, 0x8D, 0x4F, 0x40, 0x4C, 0x8D, 0x76, 0x40
+    };
+    constexpr uintptr_t kSignallingReadRva = 0x2B78D91;
+    constexpr unsigned char kSignallingReadBytes[] = {
+        0x48, 0x8B, 0x5F, 0x50, 0x48, 0x83, 0x7F, 0x58, 0x10, 0x72, 0x06, 0x48, 0x8B, 0x7F,
+        0x40, 0xEB, 0x04, 0x48, 0x83, 0xC7, 0x40
+    };
+
+    constexpr uintptr_t kTransportTableRva = 0x103DB280;
+    constexpr uintptr_t kSignalTableRva = 0x10335800;
+    constexpr uintptr_t kSessionTableRva = 0x103DB370;
+    // The HTTP client's own network ID is passed to the transport open
+    // operation. Status looks up this typed key in the session manager.
+    constexpr uintptr_t kDescriptorKindRva = 0x9CDEC9;
+    constexpr unsigned char kDescriptorKindBytes[] = {
+        0x48, 0x89, 0xD7, 0x48, 0x89, 0xCE, 0x0F, 0xB7, 0x02, 0x66, 0x89, 0x01
+    };
+    constexpr uintptr_t kSignalCreateRva = 0x2B78E64;
+    constexpr unsigned char kSignalCreateBytes[] = {
+        0x4C, 0x8B, 0xBD, 0xA0, 0x00, 0x00, 0x00, 0x49, 0x83, 0xC7, 0x10, 0x48, 0x8D, 0x55,
+        0x40, 0x4C, 0x8D, 0x45, 0x10, 0x4C, 0x89, 0xF9, 0xE8, 0x71, 0xC4, 0x2E, 0xFE, 0x90,
+        0x48, 0x8B, 0x8E, 0xE8, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, 0x40,
+        0x4C, 0x8B, 0x85, 0xA0, 0x00, 0x00, 0x00, 0x41, 0x0F, 0x10, 0x80, 0x68, 0x01, 0x00,
+        0x00, 0x0F, 0x29, 0x45, 0xF0, 0x49, 0x8B, 0x90, 0x78, 0x01, 0x00, 0x00, 0x48, 0x89,
+        0x55, 0x00, 0x4C, 0x89, 0x7D, 0x60, 0x4C, 0x89, 0x45, 0x68
+    };
+    constexpr uintptr_t kSignalOpenRva = 0x2B78F71;
+    constexpr unsigned char kSignalOpenBytes[] = {
+        0x48, 0x8B, 0x8E, 0xE8, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x85, 0x98, 0x00, 0x00, 0x00,
+        0x0F, 0x10, 0x00, 0x0F, 0x29, 0x45, 0xC0, 0x0F, 0x57, 0xC0, 0x0F, 0x11, 0x00, 0x48,
+        0x8B, 0x45, 0x00, 0x48, 0x89, 0x45, 0xE0, 0x0F, 0x28, 0x45, 0xF0, 0x0F, 0x29, 0x45,
+        0xD0, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, 0x20, 0x48, 0x8D, 0x55, 0xD0, 0x4C, 0x8D,
+        0x45, 0xC0, 0xFF, 0x15, 0x8F, 0x6D, 0x17, 0x0E
+    };
+    constexpr uintptr_t kSignalTypeRva = 0xE65452;
+    constexpr unsigned char kSignalTypeBytes[] = {
+        0x48, 0x8D, 0x05, 0xA7, 0x03, 0x4D, 0x0F, 0x48, 0x89, 0x06
+    };
+    constexpr uintptr_t kSignalInitRva = 0xE655C1;
+    constexpr unsigned char kSignalInitBytes[] = {
+        0xE8, 0x4A, 0x90, 0xF8, 0x00, 0x48, 0x8B, 0x45, 0x70, 0x48, 0x89, 0x86, 0x58, 0x01,
+        0x00, 0x00, 0xC6, 0x86, 0x68, 0x01, 0x00, 0x00, 0x01, 0x0F, 0x28, 0x85, 0x90, 0x00,
+        0x00, 0x00, 0x0F, 0x28, 0x8D, 0xA0, 0x00, 0x00, 0x00, 0x0F, 0x11, 0x8E, 0x80, 0x01,
+        0x00, 0x00, 0x0F, 0x11, 0x86, 0x70, 0x01, 0x00, 0x00
+    };
+    constexpr uintptr_t kSignalEndpointRva = 0xE661CD;
+    constexpr unsigned char kSignalEndpointBytes[] = {
+        0x48, 0x8B, 0x87, 0x80, 0x01, 0x00, 0x00, 0x48, 0x83, 0xBF, 0x88, 0x01, 0x00, 0x00,
+        0x10, 0x72, 0x09, 0x48, 0x8B, 0x8F, 0x70, 0x01, 0x00, 0x00, 0xEB, 0x07, 0x48, 0x8D,
+        0x8F, 0x70, 0x01, 0x00, 0x00
+    };
+    constexpr uintptr_t kSignalInstallRva = 0x299F4A4;
+    constexpr unsigned char kSignalInstallBytes[] = {
+        0x4C, 0x8B, 0x33, 0xE8, 0x34, 0x19, 0x75, 0x0D, 0x4C, 0x89, 0xB6, 0xD8, 0x02, 0x00,
+        0x00, 0x4C, 0x8B, 0xB6, 0xE0, 0x02, 0x00, 0x00, 0x4C, 0x89, 0xBE, 0xE0, 0x02, 0x00,
+        0x00, 0xE8, 0x2A, 0x19, 0x75, 0x0D
+    };
+    constexpr uintptr_t kSessionManagerRva = 0x299F2A4;
+    constexpr unsigned char kSessionManagerBytes[] = {
+        0x49, 0x8B, 0x5F, 0x40, 0x49, 0x8B, 0x46, 0x10, 0x48, 0x89, 0x45, 0xE0, 0x41, 0x0F,
+        0x10, 0x06, 0x0F, 0x29, 0x45, 0xD0
+    };
+    constexpr uintptr_t kSessionLookupRva = 0x299F2DD;
+    constexpr unsigned char kSessionLookupBytes[] = {
+        0x48, 0x8D, 0x8B, 0x80, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x55, 0xD0, 0xE8, 0x53, 0xEC,
+        0x02, 0x00, 0x48, 0x3B, 0x83, 0x80, 0x00, 0x00, 0x00, 0x4C, 0x89, 0x75, 0xF0, 0x0F,
+        0x84, 0x99, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x48, 0x38, 0x48, 0x8B, 0x40, 0x40, 0x48,
+        0x39, 0xC1, 0x0F, 0x84, 0x88, 0x00, 0x00, 0x00, 0x90, 0x4C, 0x8B, 0x31, 0x49, 0x8B,
+        0x56, 0x60
+    };
+    constexpr uintptr_t kSessionKeyRva = 0x29CDFAE;
+    constexpr unsigned char kSessionKeyBytes[] = {
+        0x4D, 0x0F, 0xBE, 0x58, 0x30, 0x49, 0x83, 0xFB, 0x01, 0x75, 0x17, 0x4D, 0x39, 0x50,
+        0x20, 0x72, 0xE1
+    };
+    constexpr uintptr_t kSessionSizeRva = 0x29D1DA6;
+    constexpr unsigned char kSessionSizeBytes[] = {
+        0x4C, 0x89, 0x70, 0x10, 0x66, 0xC7, 0x40, 0x18, 0x00, 0x00, 0x48, 0xFF, 0x47, 0x08
+    };
+    constexpr uintptr_t kSessionCtorRva = 0x299CF79;
+    constexpr unsigned char kSessionCtorBytes[] = {
+        0x4C, 0x89, 0xF8, 0x48, 0x83, 0xC0, 0x10, 0x41, 0xC6, 0x47, 0x10, 0x01, 0x48, 0x89,
+        0x43, 0x08, 0x4C, 0x89, 0x7B, 0x10, 0x48, 0x8D, 0x05, 0xFC, 0xF9, 0xA3, 0x0D, 0x48,
+        0x89, 0x03
+    };
+    constexpr uintptr_t kSessionTypeRva = 0x299D1C3;
+    constexpr unsigned char kSessionTypeBytes[] = {
+        0x4C, 0x89, 0x73, 0x18, 0x4C, 0x89, 0x7B, 0x20, 0x4C, 0x89, 0x6B, 0x28, 0x48, 0x8D,
+        0x05, 0x9A, 0xE1, 0xA3, 0x0D, 0x48, 0x89, 0x03
+    };
+    constexpr uintptr_t kSessionOwnerRva = 0x299D7F7;
+    constexpr unsigned char kSessionOwnerBytes[] = {
+        0x4C, 0x89, 0x7B, 0x60, 0x48, 0xC7, 0x43, 0x68, 0x00, 0x00, 0x00, 0x00, 0xC7, 0x43,
+        0x70, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0x73, 0x78
+    };
+    constexpr uintptr_t kSessionStateRva = 0x299F34A;
+    constexpr unsigned char kSessionStateBytes[] = {
+        0x41, 0x8B, 0x46, 0x70, 0x83, 0xF8, 0x01, 0x77, 0x04, 0xC6, 0x46, 0x01, 0x01, 0x83,
+        0xF8, 0x05, 0x77, 0x0D, 0xB9, 0x2C, 0x00, 0x00, 0x00, 0x0F, 0xA3, 0xC1, 0x73, 0x03,
+        0xC6, 0x06, 0x01, 0x89, 0xC1, 0x83, 0xE1, 0xFD, 0x83, 0xF9, 0x04, 0x75, 0x04, 0xC6,
+        0x46, 0x02, 0x01, 0x89, 0x46, 0x40
+    };
+
     inline bool Matches(uintptr_t base)
     {
         return base && base == screens::moduleBase && screens::profileValid &&
@@ -363,6 +493,31 @@ namespace autoreq::profile
             screens::Code(base, kConnectorGuardRva, kConnectorGuardBytes) &&
             screens::Code(base, kConnectorCtorRva, kConnectorCtorBytes) &&
             screens::Code(base, kDescriptorGetterRva, kDescriptorGetterBytes) &&
+            screens::Code(base, kProbeSelectRva, kProbeSelectBytes) &&
+            screens::Code(base, kProbeResolverRva, kProbeResolverBytes) &&
+            screens::Code(base, kProbeResultRva, kProbeResultBytes) &&
+            screens::Code(base, kProbeDestinationRva, kProbeDestinationBytes) &&
+            screens::Code(base, kDescriptorCopyRva, kDescriptorCopyBytes) &&
+            screens::Code(base, kSignallingReadRva, kSignallingReadBytes) &&
+            screens::Slot(base, kTransportTableRva, 0x20, 0x299CA50) &&
+            screens::Slot(base, kTransportTableRva, 0x38, 0x299F210) &&
+            screens::Slot(base, kTransportTableRva, 0x40, 0x299F460) &&
+            screens::Slot(base, kSignalTableRva, 8, 0xE65E10) &&
+            screens::Code(base, kDescriptorKindRva, kDescriptorKindBytes) &&
+            screens::Code(base, kSignalCreateRva, kSignalCreateBytes) &&
+            screens::Code(base, kSignalOpenRva, kSignalOpenBytes) &&
+            screens::Code(base, kSignalTypeRva, kSignalTypeBytes) &&
+            screens::Code(base, kSignalInitRva, kSignalInitBytes) &&
+            screens::Code(base, kSignalEndpointRva, kSignalEndpointBytes) &&
+            screens::Code(base, kSignalInstallRva, kSignalInstallBytes) &&
+            screens::Code(base, kSessionManagerRva, kSessionManagerBytes) &&
+            screens::Code(base, kSessionLookupRva, kSessionLookupBytes) &&
+            screens::Code(base, kSessionKeyRva, kSessionKeyBytes) &&
+            screens::Code(base, kSessionSizeRva, kSessionSizeBytes) &&
+            screens::Code(base, kSessionCtorRva, kSessionCtorBytes) &&
+            screens::Code(base, kSessionTypeRva, kSessionTypeBytes) &&
+            screens::Code(base, kSessionOwnerRva, kSessionOwnerBytes) &&
+            screens::Code(base, kSessionStateRva, kSessionStateBytes) &&
             screens::Code(base, kDescriptorStoreRva, kDescriptorStoreBytes) &&
             screens::Code(base, kHandlerLabelRva, kHandlerLabelBytes) &&
             screens::Code(base, kLocalOwnerRva, kLocalOwnerBytes) &&
@@ -423,7 +578,11 @@ namespace autoreq::profile
 
     // One callback only. Never return an endpoint, keep an identifier across
     // updates, or use a join argument to grant permission to read events.
-    enum class Evidence { MissingHandler, MissingPeer, MissingConnector, HostUnverified };
+    enum class Evidence
+    {
+        MissingHandler, MissingPeer, MissingConnector, HostUnverified, MissingSignal, SignalMismatch,
+        PeerMismatch, SessionUnverified, SessionMatched
+    };
 
     struct Handler
     {
@@ -432,11 +591,17 @@ namespace autoreq::profile
         uint8_t kind = 0;
         uintptr_t network = 0, registration = 0;
         uintptr_t wrapper = 0, wrapperGuard = 0, connector = 0, connectorGuard = 0;
+        Host signalling = Host::Unknown;
+        uintptr_t transport = 0, signal = 0, manager = 0, node = 0, session = 0, sessionGuard = 0;
+        uint32_t sessionState = 0;
         ~Handler() { SecureZeroMemory(this, sizeof(*this)); }
 
         bool Same(const Handler& other) const
         {
-            return instance == other.instance && owner == other.owner && handler == other.handler &&
+            return signalling == other.signalling && transport == other.transport && signal == other.signal &&
+                manager == other.manager && node == other.node && session == other.session &&
+                sessionGuard == other.sessionGuard && sessionState == other.sessionState &&
+                instance == other.instance && owner == other.owner && handler == other.handler &&
                 alive == other.alive && first == other.first &&
                 second == other.second && kind == other.kind && network == other.network &&
                 registration == other.registration && wrapper == other.wrapper && wrapperGuard == other.wrapperGuard &&
@@ -458,7 +623,69 @@ namespace autoreq::profile
             control <= UINTPTR_MAX - 16 && guard == control + 16 && screens::Read(guard, alive) && alive == 1;
     }
 
-    inline Evidence Sample(uintptr_t client, Handler& active)
+    inline Host ReadSignallingHost(uintptr_t object, size_t offset)
+    {
+        // Only the exact HTTPS form observed on a featured-server join.
+        screens::Name endpoint{};
+        constexpr size_t shortest = sizeof("https://nethernet.playhive.com:19132") - 1;
+        constexpr size_t longest = sizeof("https://eu.nethernet.playhive.com:19132") - 1;
+        if (!Field(object, offset, endpoint) || (endpoint.size != shortest && endpoint.size != longest) ||
+            endpoint.capacity < endpoint.size || endpoint.capacity > 4096) return Host::Unknown;
+        uintptr_t address = 0;
+        std::memcpy(&address, endpoint.storage, sizeof(address));
+        char text[longest + 1]{};
+        const Host result = screens::Read(address, text, endpoint.size + 1) && !text[endpoint.size] ?
+            SignallingHost({text, endpoint.size}) : Host::Unknown;
+        SecureZeroMemory(text, sizeof(text));
+        return result;
+    }
+
+    inline Evidence InspectSession(Handler& active)
+    {
+        uint16_t kind = 0;
+        if (!Field(active.connector, 0x238, kind) || (kind != 1 && kind != 2 && kind != 8))
+            return Evidence::HostUnverified;
+        active.signalling = ReadSignallingHost(active.connector, 0x238 + 0x40);
+        if (active.signalling == Host::Unknown) return Evidence::HostUnverified;
+
+        // The shared HTTP client must still belong to this transport. It
+        // supplies both the URL used by SendSignal and the ID used to open.
+        uintptr_t control = 0;
+        int32_t references = 0;
+        if (!Field(active.connector, 0xE8, active.transport) || !screens::Type(active.transport, kTransportTableRva) ||
+            !Field(active.transport, 0x2D8, active.signal) || !Field(active.transport, 0x2E0, control) ||
+            control > UINTPTR_MAX - 16 || active.signal != control + 16 ||
+            !Field(control, 8, references) || references <= 0 ||
+            !screens::Type(active.signal, kSignalTableRva)) return Evidence::MissingSignal;
+        if (ReadSignallingHost(active.signal, 0x170) != active.signalling) return Evidence::SignalMismatch;
+        uint8_t tag = 0;
+        uint64_t id = 0;
+        if (active.kind != 1 || !Field(active.signal, 0x168, tag) || tag != active.kind ||
+            !Field(active.signal, 0x158, id) || id != active.first) return Evidence::PeerMismatch;
+
+        // Sample only a singleton tree with a singleton session vector.
+        // Never walk arbitrary peers, acquire game locks or keep a reference.
+        uintptr_t head = 0, parent = 0, first = 0, end = 0, back = 0;
+        size_t count = 0;
+        uint8_t sentinel = 0;
+        if (!Field(active.transport, 0x40, active.manager) ||
+            !Field(active.manager, 0x88, count) || count != 1 ||
+            !Field(active.manager, 0x80, head) || !Field(head, 0x19, sentinel) || sentinel != 1 ||
+            !Field(head, 8, active.node) || !Field(active.node, 0x19, sentinel) || sentinel ||
+            !Field(active.node, 8, parent) || parent != head ||
+            !Field(active.node, 0x30, tag) || tag != active.kind ||
+            !Field(active.node, 0x20, id) || id != active.first ||
+            !Field(active.node, 0x38, first) || first > UINTPTR_MAX - 8 ||
+            !Field(active.node, 0x40, end) || end != first + 8 || !Field(first, 0, active.session) ||
+            !screens::Type(active.session, kSessionTableRva) || !Live(active.session, 8, active.sessionGuard) ||
+            !Field(active.session, 0x78, back) || back != active.manager ||
+            !Field(active.session, 0x70, active.sessionState) ||
+            (active.sessionState != 2 && active.sessionState != 3 && active.sessionState != 5))
+            return Evidence::SessionUnverified;
+        return Evidence::SessionMatched;
+    }
+
+    inline Evidence Sample(uintptr_t client, Handler& active, bool inspectSignalling)
     {
         uintptr_t alternate = 0, back = 0;
         uint8_t alternateOwner = 0, index = 0, ready = 0;
@@ -479,7 +706,7 @@ namespace autoreq::profile
 
         // Registration is an independent link from the current network to
         // this handler. Neither a ready handler nor the connector descriptor
-        // proves a DNS destination. No address or message is read here.
+        // proves the accepted peer owns the resolved signalling destination.
         uintptr_t network = 0, registered = 0;
         uint32_t state = 0;
         if (!Field(active.instance, 0x108, active.network) || !Field(active.owner, 0, network) ||
@@ -491,16 +718,16 @@ namespace autoreq::profile
             !Field(active.wrapper, 0x90, active.connector) || !screens::Type(active.connector, kConnectorTableRva) ||
             !Live(active.connector, 0x68, active.connectorGuard) ||
             !Field(active.connector, 0x250, state) || state != 2) return Evidence::MissingConnector;
-        return Evidence::HostUnverified;
+        return inspectSignalling ? InspectSession(active) : Evidence::HostUnverified;
     }
 
-    inline Evidence Inspect(uintptr_t client, uintptr_t game)
+    inline Evidence Inspect(uintptr_t client, uintptr_t game, bool inspectSignalling = false)
     {
         Connection before, after;
         Handler first, second;
         if (!Connected(client, game, before) || before.local) return Evidence::MissingHandler;
-        const auto status = Sample(client, first);
-        if (!screens::AllowsShortcuts() || status != Sample(client, second) || !first.Same(second) ||
+        const auto status = Sample(client, first, inspectSignalling);
+        if (!screens::AllowsShortcuts() || status != Sample(client, second, inspectSignalling) || !first.Same(second) ||
             !Connected(client, game, after) || after.local || before.attempt != after.attempt)
             return Evidence::MissingHandler;
         return status;

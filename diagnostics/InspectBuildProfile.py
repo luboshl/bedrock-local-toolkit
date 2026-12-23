@@ -30,6 +30,10 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
     check("Auto RQ descriptor", constants["kConnectorTableRva"] + 0x18,
           struct.pack("<Q", image_base + constants["kDescriptorGetterRva"]))
     check("Auto RQ connect", constants["kConnectorTableRva"] + 0x58, struct.pack("<Q", image_base + 0x2B78B70))
+    for slot, method in ((0x20, 0x299CA50), (0x38, 0x299F210), (0x40, 0x299F460)):
+        check(f"Auto RQ transport slot {slot}", constants["kTransportTableRva"] + slot,
+              struct.pack("<Q", image_base + method))
+    check("Auto RQ HTTP signalling", constants["kSignalTableRva"] + 8, struct.pack("<Q", image_base + 0xE65E10))
     check("Auto RQ transport", constants["kHandlerTableRva"] + 0x28, struct.pack("<Q", image_base + 0x7A1F010))
     for name, rva in (("onConnectingResultSuccess", 0x1084CD6D), ("onConnectingResultCanceled", 0x10926ACE),
                       ("virtual ClientNetworkHandler::handle", 0x108FE9C4), ("<nethernet>{}", 0x10804A60),
@@ -42,8 +46,15 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
 
     # These are investigation landmarks only. Both native UI paths converge
     # on the command processor. Neither returns its local invocation UUID.
-    for name, site, target in (("join verifier factory", 0x126580A, 0x2AEC3A0),
+    for name, site, target in (("transport URL candidates", 0xE390D3, 0x4589930),
+                               ("join descriptor move", 0x123C1E7, 0x99EFE0),
+                               ("resolver result copy", 0x126568E, 0x100F1F20),
+                               ("join verifier factory", 0x126580A, 0x2AEC3A0),
                                ("join continuation", 0x1265C71, 0x123D5A0),
+                               ("transfer destination", 0x7A0FF8B, 0xA475D0),
+                               ("system display", 0x79F79CE, 0x1C39A20),
+                               ("local command display", 0x772DE5C, 0x1C39A20),
+                               ("local origin display", 0x772E18B, 0x1C39A20),
                                ("UI command", 0x1686287, 0x772D4E0),
                                ("macro command", 0x2108C0F, 0x772D4E0),
                                ("invocation creation", 0x772DF97, 0x1DEECF0),
@@ -51,15 +62,40 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
                                ("command processor", 0x2714CD3, 0x27062D0),
                                ("request payload", 0x270641B, 0x89B64D0),
                                ("request construction", 0x2706429, 0x89B2790),
+                               ("request command cleanup", 0x27064AE, 0x100E0EC0),
                                ("output construction", 0x27152B5, 0x89AFDA0)):
         check("Auto RQ " + name, site, b"\xe8" + struct.pack("<i", target - site - 5))
-    for name, constructor, table, getter, packet_id, literal in (
-            ("CommandRequestPacket", 0x89B27D1, 0x103CBB30, 0x89B29D0, 77, 0x1083F5AF),
-            ("CommandOutputPacket", 0x89AFDE3, 0x103CBAA0, 0x89B0150, 79, 0x1083F3CB)):
+    # The type-6 branch is distinct before display. The client handler
+    # itself doesn't retain its second argument through the switch.
+    for name, site, expected in (
+            ("text variant", 0x79F6D46, "41 0f b6 80 e8 00 00 00 3c ff 0f 84 a9 10 00 00"),
+            ("text type", 0x79F6D5C, "4d 8d a8 a0 00 00 00 41 80 b8 a0 00 00 00 01"),
+            ("text translation", 0x79F6DC4, "c6 46 11 01 80 7e 30 00"),
+            ("text metadata", 0x79F71A8, "4c 8d 76 58 48 8d 5e 38"),
+            ("text dispatch", 0x79F7208, "41 0f b6 4d 00 48 83 f9 0b 0f 87 64 0a 00 00 "
+             "48 8d 15 ce 7d be 08 48 63 0c 8a 48 01 d1 ff e1"),
+            ("transfer reload", 0x7A0F896, "4c 89 c6 48 89 cb 41 80 78 52 00"),
+            ("transfer address", 0x7A0FD16, "4c 8d 66 30"),
+            ("transfer port", 0x7A0FF4C, "66 44 8b 6e 50"),
+            ("owned origin move", 0x2714CA1, "49 8b 08 4c 89 45 f0 49 c7 00 00 00 00 00"),
+            ("sender result", 0x270645B, "8b 05 4b 03 2d 11 89 06")):
+        check("Auto RQ " + name, site, bytes.fromhex(expected))
+    check("Auto RQ system case", 0x105DEFEC + 6 * 4, struct.pack("<i", 0x79F795F - 0x105DEFEC))
+    check("Auto RQ text handler", constants["kHandlerTableRva"] + 0x7C8, struct.pack("<Q", image_base + 0x79F6D20))
+    check("Auto RQ transfer handler", constants["kHandlerTableRva"] + 0x478, struct.pack("<Q", image_base + 0x7A0F870))
+    check("Auto RQ managed chat guard", 0x79F86EF, bytes.fromhex("c6 47 11 01 48 8d 77 50"))
+    check("Auto RQ request handoff", 0x2706443, bytes.fromhex(
+        "48 8b 08 4c 8b 41 10 48 8d 55 38 48 89 c1 4c 89 c0 ff 15 e6 98 5e 0e"))
+    for name, constructor, table, getter, name_getter, packet_id, literal in (
+            ("TextPacket", 0x60A014A, 0x10372B90, 0x787A10, 0x60A03C0, 9, 0x1083F3C0),
+            ("TransferPacket", 0x60AB64E, 0x1052B280, 0x60ABB10, 0x60ABB20, 85, 0x1083FD8C),
+            ("SetTitlePacket", 0x6BE9E5A, 0x10588350, 0x6AF97A0, 0x6AF97B0, 88, 0x108406C7),
+            ("CommandRequestPacket", 0x89B27D1, 0x103CBB30, 0x89B29D0, 0x89B29E0, 77, 0x1083F5AF),
+            ("CommandOutputPacket", 0x89AFDE3, 0x103CBAA0, 0x89B0150, 0x89B0160, 79, 0x1083F3CB)):
         check(name + " constructor", constructor, b"\x48\x8d\x05" + struct.pack("<i", table - constructor - 7))
-        check(name + " getters", table + 8, struct.pack("<QQ", image_base + getter, image_base + getter + 16))
+        check(name + " getters", table + 8, struct.pack("<QQ", image_base + getter, image_base + name_getter))
         check(name + " ID", getter, b"\xb8" + struct.pack("<I", packet_id) + b"\xc3")
-        check(name + " name reference", getter + 19, b"\x48\x8d\x0d" + struct.pack("<i", literal - getter - 26))
+        check(name + " name reference", name_getter + 3, b"\x48\x8d\x0d" + struct.pack("<i", literal - name_getter - 10))
         check(name + " name", literal, name.encode() + b"\0")
 
 
@@ -142,7 +178,8 @@ def inspect(path, compare_reference=False):
         result["autoReq"] = {
             "staticEvidenceMatches": all(item["matches"] for item in checks[start:]),
             "liveBindingAvailable": False,
-            "missing": ["authenticated Hive identity", "match result and replay source", "owned request binding"],
+            "missing": ["transfer-safe Hive session", "verified server-only event source",
+                        "match result and replay source", "owned request binding"],
         }
     def code_contexts(header, feature, matcher):
         constants, arrays = source(header)

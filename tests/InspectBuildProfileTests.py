@@ -61,7 +61,8 @@ class BuildComparisonTests(unittest.TestCase):
                      "kConnectMethodRva": 0x500, "kLocalTableRva": 0x600, "kLocalMethodRva": 0x700,
                      "kHandlerTableRva": 0x800, "kHandlerMethodRva": 0x900,
                      "kHandlerReadyRva": 0xA00, "kHandlerEventRva": 0xB00,
-                     "kWrapperTableRva": 0xC00, "kConnectorTableRva": 0xD00, "kDescriptorGetterRva": 0xE00}
+                     "kWrapperTableRva": 0xC00, "kConnectorTableRva": 0xD00, "kDescriptorGetterRva": 0xE00,
+                     "kTransportTableRva": 0x2000, "kSignalTableRva": 0x2100}
         arrays = {"kConnectedBytes": b"\x41\xc7\x06\x03\x00\x00\x00"}
         args = (0x140000000, 0x1000, constants, arrays)
         auto_req_evidence(lambda name, site, expected: memory.update({site: expected}), *args)
@@ -69,7 +70,11 @@ class BuildComparisonTests(unittest.TestCase):
         self.assertEqual(memory[0x270641B], bytes.fromhex("e8 b0 00 2b 06"))
         self.assertEqual(memory[0x608], struct.pack("<Q", 0x140000700))
         for site in (0x400, 0x1AB0, 0x1018, 0x608, 0x810, 0x828, 0x878, 0x898, 0xC88, 0xD18, 0xD58, 0x10804A60,
-                     0x10871CA1, 0x270641B, 0x103CBAA8, 0x1083F5AF):
+                     0x2020, 0x2038, 0x2040, 0x2108,
+                     0x10871CA1, 0xE390D3, 0x123C1E7, 0x126568E, 0x79F86EF, 0x2706443, 0x27064AE,
+                     0x270641B, 0x103CBAA8, 0x1083F5AF, 0xFC8, 0xC78, 0x79F6D46, 0x79F7208, 0x105DF004,
+                     0x79F79CE, 0x772DE5C, 0x772E18B, 0x7A0F896, 0x7A0FF8B, 0x2714CA1, 0x270645B,
+                     0x60A014A, 0x787A10, 0x60A03C3, 0x1052B288, 0x6AF97A0):
             original = memory[site]
             memory[site] = bytes([original[0] ^ 1]) + original[1:]
             failures = []

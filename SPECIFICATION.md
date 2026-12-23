@@ -158,7 +158,7 @@ The Client Menu settings use `[AutoReq] Enabled` and `RequeueDelaySeconds` (0 to
 
 Validate the owner thread, lifetime and ownership of each binding. Stop accepting work before F10 restoration, drain active callbacks and apply the same checked restoration and unload rules as other hooks. Never automate tests on the public server without server authorization.
 
-**Offline only.** Production Home labels Auto RQ as offline only. With diagnostics enabled, an explicit activation can check local prerequisites once in the existing game update callback. The connection lifecycle, current handler registration and guarded NetherNet connector can establish local prerequisites. None identifies The Hive. The current build has no verified Hive observer or native command binding and cannot send either command. The [offline investigation](diagnostics/AutoReq.md) describes this check, the evidence and the remaining gaps.
+**Offline only.** Production Home labels Auto RQ as offline only. An explicit activation with diagnostics enabled can check local prerequisites once in the existing game update callback. The independent INI-only `[AutoReq] DetailedLogging` switch defaults to false. It permits a bounded diagnostic comparison of the official HTTPS signalling target, active HTTP signalling client, registered handler and transport session, with only fixed decisions, relative timing and allowlisted codes in the dedicated log. A matching snapshot cannot prove continuity through transfers. The current build has no verified Hive event observer or native command binding and cannot send either command. The [offline investigation](diagnostics/AutoReq.md) describes this check, the evidence and the remaining gaps.
 
 ## Pack Switcher
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace autoreq
@@ -31,7 +32,7 @@ namespace autoreq
 
     enum class Phase { Unknown, Lobby, Playing, Results, Left };
     enum class Outcome { Unknown, Win, Loss, Eliminated, FinalDeath, Placement };
-    enum class Source { Untrusted, MatchUi, ConnectionReply };
+    enum class Source { Untrusted, MatchUi };
     enum class ResultSource { Untrusted, PlayerResults, TeamResults };
 
     struct Result
@@ -48,20 +49,59 @@ namespace autoreq
         uint64_t match = 0;
         Source source = Source::Untrusted;
         std::string_view text;
+    };
 
-        std::string_view Command() const
+    // Narrow, decoded values from the v1.26.71 CommandOriginData and
+    // CommandOutput schemas. These are not native layouts or wire readers.
+    // Accept only a Player invocation with no optional identity data.
+    struct Invocation
+    {
+        uint64_t least = 0, most = 0;
+        uint8_t origin = 0;
+        uint32_t requestIdBytes = 0;
+        bool hasPlayerId = false;
+
+        bool Valid() const
         {
-            if (source == Source::MatchUi) return QueueCommand(text);
-            // The caller must correlate the reply to this match and prove its
-            // origin. Text alone cannot distinguish a reply from player chat.
-            constexpr std::string_view prefix = "You are connected to server name ";
-            if (source != Source::ConnectionReply || text.substr(0, prefix.size()) != prefix) return {};
-            return QueueCommand(text.substr(prefix.size()));
+            return (least || most) && origin == 0 && !requestIdBytes && !hasPlayerId;
         }
     };
 
-    // The local observer must establish the destination independently of text.
-    // Session and match are monotonically increasing generations, never addresses.
+    struct Submission
+    {
+        bool accepted;
+        Invocation invocation;
+
+        // A plain acknowledgement can never authorize a probe reply.
+        Submission(bool sent, Invocation id = {}) : accepted(sent), invocation(id) {}
+    };
+
+    struct CommandOutput
+    {
+        uint64_t session = 0, match = 0;
+        Invocation invocation;
+        int32_t outputType = 0;
+        uint32_t successes = 0, messages = 0;
+        bool successful = false;
+        uint32_t parameters = 0, rawBytes = 0, dataSetBytes = 0;
+        std::string_view messageId;
+
+        std::string_view Command(const Invocation& expected) const
+        {
+            // Require one unambiguous AllOutput message for this exact invocation.
+            // The English message ID is an offline fixture, not a live Hive contract.
+            constexpr std::string_view prefix = "You are connected to server name ";
+            if (!expected.Valid() || !invocation.Valid() || invocation.least != expected.least ||
+                invocation.most != expected.most || outputType != 3 || successes != 1 || messages != 1 ||
+                !successful || parameters || rawBytes || dataSetBytes || messageId.size() > 64 ||
+                messageId.substr(0, prefix.size()) != prefix) return {};
+            return QueueCommand(messageId.substr(prefix.size()));
+        }
+    };
+
+    // Offline fixture boundary. The installed build has no bound source for
+    // authenticated Hive identity, match generations or attributable results.
+    // Session and match are monotonic local generations, never addresses.
     struct Frame
     {
         uint64_t session = 0;
@@ -72,6 +112,10 @@ namespace autoreq
         bool queueAvailable = false;
         Mode mode;
         Result result;
+        std::optional<CommandOutput> output;
+        // Absent means no new event in a continuous stream. A lost event or
+        // failed read invalidates the entire snapshot. Only Idle (0) is benign.
+        std::optional<uint8_t> matchmakingState;
     };
 
     enum class Arrival { None, SameMode, DifferentMode };
@@ -83,162 +127,182 @@ namespace autoreq
         uint64_t session = 0, match = 0;
     };
 
-    // Offline policy only. Dropping a decision consumes its attempt without
-    // implying that it was sent.
+    constexpr uint64_t kProbeTimeoutMs = 5000;
+    constexpr uint64_t kDispatchWindowMs = 250;
+
+    // Serialized on the owner thread. A cancellation retires the entire match.
     class Controller
     {
-        uint64_t session_ = 0, match_ = 0, finishedAt_ = 0;
+        uint64_t session_ = 0, match_ = 0, finishedAt_ = 0, lastAt_ = 0, probeAt_ = 0;
         std::string_view command_, pending_, awaiting_;
-        bool tracking_ = false, probeOffered_ = false, probeSent_ = false;
-        bool finished_ = false, resultsSeen_ = false, issued_ = false;
+        Invocation probe_;
+        Result terminal_;
+        bool tracking_ = false, probeOffered_ = false, resultsSeen_ = false, issued_ = false;
+        bool replaySeen_ = false, dispatching_ = false;
 
         void Cancel()
         {
             tracking_ = false;
-            command_ = awaiting_ = {};
+            command_ = pending_ = awaiting_ = {};
+            probe_ = {};
+            terminal_ = {};
         }
 
-        bool IsCurrentMode(const Mode& mode) const
+        bool Eligible(const Settings& settings, const Frame& frame, uint64_t nowMs) const
         {
-            return mode.session == session_ && mode.match == match_ &&
-                (mode.source == Source::MatchUi || (mode.source == Source::ConnectionReply && probeSent_));
+            return !dispatching_ && settings.enabled && settings.delaySeconds <= kMaxDelaySeconds &&
+                frame.verifiedHive && frame.session && frame.match && frame.controlsFree &&
+                (frame.phase == Phase::Playing || frame.phase == Phase::Results) &&
+                (!frame.matchmakingState || *frame.matchmakingState == 0) && nowMs >= lastAt_;
         }
 
-        bool DelayElapsed(const Settings& settings, uint64_t nowMs) const
+        bool Observe(const Frame& frame, uint64_t nowMs)
         {
-            return finished_ && nowMs >= finishedAt_ && nowMs - finishedAt_ >= settings.delaySeconds * 1000ULL;
+            if ((resultsSeen_ && frame.phase != Phase::Results) || (replaySeen_ && !frame.queueAvailable))
+                return false;
+            if (frame.phase == Phase::Results)
+            {
+                resultsSeen_ = true;
+                replaySeen_ = frame.queueAvailable;
+            }
+
+            const auto& mode = frame.mode;
+            if (mode.source == Source::MatchUi)
+            {
+                if (mode.session != session_ || mode.match != match_ || mode.text.size() > 32) return false;
+                const auto next = QueueCommand(mode.text);
+                if (next.empty() || (!command_.empty() && next != command_)) return false;
+                command_ = next;
+            }
+            else if (mode.source != Source::Untrusted || mode.session || mode.match || !mode.text.empty())
+                return false;
+
+            if (probe_.Valid() && (nowMs - probeAt_ >= kProbeTimeoutMs || frame.phase != Phase::Playing))
+                return false;
+            if (frame.output)
+            {
+                const auto& output = *frame.output;
+                if (output.session != session_ || output.match != match_) return false;
+                const auto next = output.Command(probe_);
+                if (next.empty() || (!command_.empty() && next != command_)) return false;
+                probe_ = {};
+                command_ = next;
+            }
+
+            const auto& result = frame.result;
+            if (result.source != ResultSource::Untrusted)
+            {
+                if ((result.source != ResultSource::PlayerResults && result.source != ResultSource::TeamResults) ||
+                    result.session != session_ || result.match != match_ ||
+                    result.outcome < Outcome::Win || result.outcome > Outcome::Placement || probe_.Valid())
+                    return false;
+                if (terminal_.match)
+                {
+                    if (terminal_.source != result.source || terminal_.outcome != result.outcome) return false;
+                }
+                else
+                {
+                    terminal_ = result;
+                    finishedAt_ = nowMs;
+                }
+            }
+            else if (result.session || result.match || result.outcome != Outcome::Unknown) return false;
+            lastAt_ = nowMs;
+            return !terminal_.match || nowMs - finishedAt_ <= kMaxDelaySeconds * 1000ULL + kProbeTimeoutMs;
+        }
+
+        bool Ready(const Settings& settings, const Frame& frame, uint64_t nowMs) const
+        {
+            return terminal_.match && !command_.empty() && frame.phase == Phase::Results && frame.queueAvailable &&
+                nowMs - finishedAt_ >= settings.delaySeconds * 1000ULL;
         }
 
     public:
-        // Supply a fresh observation on the control owner thread. The synchronous
-        // submitter receives only our stored literal, never caller-provided bytes.
+        // Recheck the snapshot at the control owner. Consume the attempt before
+        // calling out. A synchronous reentry invalidates all pending state.
         template<typename Submit>
         bool TryDispatch(const Decision& decision, const Settings& settings, const Frame& current,
             uint64_t nowMs, Submit submit)
         {
-            if (pending_.empty() || decision.command != pending_ ||
-                decision.session != session_ || decision.match != match_) return false;
+            if (dispatching_) { Cancel(); return false; }
+            if (pending_.empty()) return false;
             const auto request = pending_;
             pending_ = {};
-            if (!settings.enabled || settings.delaySeconds > kMaxDelaySeconds || !current.verifiedHive ||
-                current.session != session_ || current.match != match_ ||
-                current.phase != (issued_ ? Phase::Results : Phase::Playing))
+            if (decision.command != request || decision.session != session_ || decision.match != match_ ||
+                !Eligible(settings, current, nowMs) || current.session != session_ || current.match != match_ ||
+                nowMs - lastAt_ > kDispatchWindowMs || !Observe(current, nowMs) ||
+                (issued_ ? !Ready(settings, current, nowMs) : current.phase != Phase::Playing || terminal_.match))
             {
                 Cancel();
                 return false;
             }
-            if (IsCurrentMode(current.mode))
+            if (!issued_ && !command_.empty()) return false; // The probe just became redundant.
+            dispatching_ = true;
+            Submission receipt(false);
+            try { receipt = submit(request); }
+            catch (...) { Cancel(); }
+            dispatching_ = false;
+            if (!tracking_ || !receipt.accepted || (!issued_ && !receipt.invocation.Valid()))
             {
-                const auto next = current.mode.Command();
-                if (next.empty() || (issued_ && next != command_))
-                {
-                    Cancel();
-                    return false;
-                }
-                // Remember the observed mode even if it is visible for only one
-                // frame. A later conflicting variant must invalidate this match.
-                if (!issued_)
-                {
-                    command_ = next;
-                    return false;
-                }
-            }
-            if (!current.controlsFree || (issued_ && (!current.queueAvailable || !DelayElapsed(settings, nowMs))))
+                Cancel();
                 return false;
-            const bool queue = issued_;
-            if (!submit(request)) return false;
-            // A local control may synchronously advance the screen or end the session.
-            if (!tracking_ || queue != issued_ || decision.session != session_ || decision.match != match_) return true;
+            }
             if (issued_) awaiting_ = request;
-            else probeSent_ = true;
+            else
+            {
+                probe_ = receipt.invocation;
+                probeAt_ = nowMs;
+            }
             return true;
         }
 
         Decision Update(const Settings& settings, const Frame& frame, uint64_t nowMs)
         {
-            pending_ = {};
-            if (!settings.enabled || settings.delaySeconds > kMaxDelaySeconds || !frame.verifiedHive ||
-                !frame.session || frame.phase == Phase::Unknown || frame.phase == Phase::Left)
+            if (!pending_.empty()) Cancel();
+            if (!Eligible(settings, frame, nowMs) || frame.session < session_ ||
+                (frame.session == session_ && frame.match < match_))
             {
                 Cancel();
+                if (!dispatching_ && (frame.session > session_ ||
+                    (frame.session == session_ && frame.match > match_)))
+                {
+                    session_ = frame.session;
+                    match_ = frame.match;
+                }
                 return {};
             }
-
-            if (frame.session < session_) return {};
-            if (frame.session != session_)
+            if (frame.session != session_ || frame.match != match_)
             {
+                const auto previous = frame.session == session_ && issued_ ? awaiting_ : std::string_view{};
                 *this = {};
                 session_ = frame.session;
+                match_ = frame.match;
+                tracking_ = frame.phase == Phase::Playing;
+                awaiting_ = previous;
             }
-            if (frame.phase == Phase::Lobby)
-            {
-                // Only the transfer lobby before the destination match preserves arrival tracking.
-                if (!issued_) awaiting_ = {};
-                tracking_ = false;
-                return {};
-            }
-            if (!frame.match)
+            if (!tracking_ && awaiting_.empty()) return {};
+            if (!Observe(frame, nowMs))
             {
                 Cancel();
                 return {};
             }
-            if (frame.match < match_) return {};
-            if (frame.match > match_)
-            {
-                if (!issued_) awaiting_ = {};
-                match_ = frame.match;
-                tracking_ = frame.phase == Phase::Playing;
-                probeOffered_ = probeSent_ = finished_ = resultsSeen_ = issued_ = false;
-                command_ = {};
-            }
-            if (!tracking_ && awaiting_.empty()) return {};
 
             Decision result;
-            const auto& mode = frame.mode;
-            if (IsCurrentMode(mode))
-            {
-                const auto next = mode.Command();
-                if (next.empty() || (!command_.empty() && next != command_))
-                {
-                    Cancel();
-                    return {};
-                }
-                command_ = next;
-            }
-            // Only a new match can confirm arrival. Its mode can first appear
-            // during the dispatch check for a now-redundant probe.
             if (!issued_ && !command_.empty() && !awaiting_.empty())
             {
                 result.arrival = command_ == awaiting_ ? Arrival::SameMode : Arrival::DifferentMode;
                 awaiting_ = {};
             }
             if (issued_ || !tracking_) return result;
-
-            // A terminal message can precede the transition to the results UI.
-            if (!finished_ && frame.result.session == session_ && frame.result.match == match_ &&
-                (frame.result.source == ResultSource::PlayerResults || frame.result.source == ResultSource::TeamResults) &&
-                frame.result.outcome != Outcome::Unknown)
+            if (frame.phase == Phase::Playing && command_.empty() && !probeOffered_ && !terminal_.match)
             {
-                finished_ = true;
-                finishedAt_ = nowMs;
+                probeOffered_ = true;
+                pending_ = "/connection";
             }
-            if (frame.phase == Phase::Playing)
+            else if (Ready(settings, frame, nowMs))
             {
-                if (resultsSeen_) Cancel();
-                else if (command_.empty() && !probeOffered_ && frame.controlsFree)
-                {
-                    probeOffered_ = true;
-                    pending_ = "/connection";
-                }
-            }
-            else if (frame.phase == Phase::Results)
-            {
-                resultsSeen_ = true;
-                if (!command_.empty() && frame.controlsFree && frame.queueAvailable && DelayElapsed(settings, nowMs))
-                {
-                    issued_ = true;
-                    pending_ = command_;
-                }
+                issued_ = true;
+                pending_ = command_;
             }
             if (!pending_.empty()) return {pending_, result.arrival, session_, match_};
             return result;

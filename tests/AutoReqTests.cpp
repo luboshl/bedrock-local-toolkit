@@ -68,22 +68,12 @@ namespace
 
             controller = {};
             controller.Update(enabled, Playing("SKY-DUOS"), 0);
-            frame = Results(Outcome::Unknown);
-            Check(controller.Update(enabled, frame, 10).command.empty(), "results need a confirmed outcome");
-            frame.result = {3, 7, outcome, ResultSource::PlayerResults};
-            controller.Update(enabled, frame, 20);
-            frame.result = {4, 6, outcome, ResultSource::TeamResults};
-            controller.Update(enabled, frame, 30);
-            frame.result = {4, 7, outcome, ResultSource::Untrusted};
-            Check(controller.Update(enabled, frame, 40).command.empty(), "a matching chat result cannot arm replay");
+            frame = Results(outcome);
+            frame.queueAvailable = false;
             frame.result = {4, 7, outcome, ResultSource::TeamResults};
             Check(controller.Update(enabled, frame, 3000).command.empty() &&
                 controller.Update(enabled, frame, 4999).command.empty(), "delay starts on first matching result");
             frame.result = {};
-            frame.controlsFree = false;
-            Check(controller.Update(enabled, frame, 5000).command.empty(), "never interfere with chat or menus");
-            frame.controlsFree = true;
-            frame.queueAvailable = false;
             Check(controller.Update(enabled, frame, 5010).command.empty(), "wait for the actual replay control");
             frame.queueAvailable = true;
             Check(controller.Update(enabled, frame, 5020).command == "/q SKY-DUOS", "one replay request");
@@ -94,51 +84,117 @@ namespace
         }
     }
 
+    constexpr Invocation probeId{11, 12};
+
+    Frame UnknownMode()
+    {
+        auto frame = Playing("");
+        frame.mode = {};
+        return frame;
+    }
+
+    CommandOutput Reply()
+    {
+        return {4, 7, probeId, 3, 1, 1, true, 0, 0, 0, "You are connected to server name BRIDGE-DUOS"};
+    }
+
     void TestDetection()
     {
         Controller controller;
-        auto frame = Playing("SKY");
-        frame.mode.source = Source::Untrusted;
-        frame.controlsFree = false;
-        Check(controller.Update(enabled, frame, 0).command.empty(), "do not probe while typing");
-        frame.controlsFree = true;
-        frame.mode.source = Source::ConnectionReply;
-        frame.mode.text = "You are connected to server name SKY";
-        const auto probeDecision = controller.Update(enabled, frame, 10);
-        Check(probeDecision.command == "/connection" && controller.TryDispatch(probeDecision, enabled, frame, 10, Accept),
-            "unsolicited reply is not evidence");
-        frame.mode.source = Source::Untrusted;
-        Check(controller.Update(enabled, frame, 20).command.empty(), "ordinary chat cannot supply the mode");
-        frame.mode.source = Source::ConnectionReply;
-        frame.mode.match = 6;
-        Check(controller.Update(enabled, frame, 25).command.empty(), "a previous match reply is not evidence");
-        frame.mode.match = 7;
-        frame.mode.text = "You are connected to server name BRIDGE-DUOS";
-        Check(controller.Update(enabled, frame, 30).command.empty() &&
-            controller.Update({true, 0}, Results(), 40).command == "/q BRIDGE-DUOS",
-            "accept a correlated reply only once the local probe was requested");
-        for (auto text : {"SKY", "You are connected to server name SKY-TRIOS",
-            "You are connected to server name SKY42", "You are connected to server name SKY /q BED"})
+        auto frame = UnknownMode();
+        const auto decision = controller.Update(enabled, frame, 0);
+        auto waiting = controller;
+        const auto submit = [](std::string_view command) { return Submission(command == "/connection", probeId); };
+        Check(decision.command == "/connection" && waiting.TryDispatch(decision, enabled, frame, 1, submit),
+            "a fresh probe records only the command invocation UUID");
+        auto reply = frame;
+        reply.output = Reply();
+        auto success = waiting;
+        Check(success.Update(enabled, reply, 2).command.empty(), "a probe reply cannot request a replay");
+        auto request = success.Update(instant, Results(), 3);
+        auto fresh = Results();
+        fresh.result = {};
+        Check(request.command == "/q BRIDGE-DUOS" && success.TryDispatch(request, instant, fresh, 4, Accept),
+            "a fresh dispatch snapshot does not repeat the transient reply or terminal event");
+        auto reject = [&](Frame event, uint64_t now = 2)
         {
-            Controller invalid;
-            auto probe = Playing("");
-            probe.mode = {};
-            const auto request = invalid.Update(enabled, probe, 0);
-            Check(request.command == "/connection" && invalid.TryDispatch(request, enabled, probe, 0, Accept),
-                "query an unknown game once");
-            probe.mode = {4, 7, Source::ConnectionReply, text};
-            Check(invalid.Update(enabled, probe, 1).command.empty() &&
-                invalid.Update({true, 0}, Results(), 2).command.empty(), "never guess a reply format or suffix");
+            auto invalid = waiting;
+            Check(invalid.Update(enabled, event, now).command.empty() &&
+                invalid.Update(enabled, reply, now + 1).command.empty() &&
+                invalid.Update(instant, Results(), now + 2).command.empty(),
+                "invalid evidence permanently cancels the match even if followed by a valid reply");
+        };
+        reject(reply, 0);
+        reject(reply, 1 + kProbeTimeoutMs);
+        reject(frame, 1 + kProbeTimeoutMs);
+        reject(Results());
+        auto other = reply;
+        other.mode = Playing("SKY").mode;
+        reject(other);
+        for (auto text : {"SKY", "You are connected to server name SKY-TRIOS",
+            "You are connected to server name SKY42", "You are connected to server name HUB-SKY9",
+            "You are connected to server name SKY /q BED", "You are connected to server name SKY\n"})
+        {
+            other = reply;
+            other.output->messageId = text;
+            reject(other);
         }
+        std::string oversized(65, 'A');
+        other.output->messageId = oversized;
+        reject(other);
+        for (int reason = 0; reason < 16; ++reason)
+        {
+            auto bad = reply;
+            auto& output = *bad.output;
+            switch (reason)
+            {
+            case 0: --output.match; break;
+            case 1: --output.session; break;
+            case 2: ++output.invocation.least; break;
+            case 3: ++output.invocation.most; break;
+            case 4: output.invocation = {}; break;
+            case 5: output.invocation.origin = 255; break;
+            case 6: output.invocation.requestIdBytes = 1; break;
+            case 7: output.invocation.hasPlayerId = true; break;
+            case 8: output.outputType = 1; break;
+            case 9: output.outputType = -1; break;
+            case 10: output.successes = 0; break;
+            case 11: output.messages = 2; break;
+            case 12: output.successful = false; break;
+            case 13: output.parameters = 1; break;
+            case 14: output.rawBytes = 1; break;
+            case 15: output.dataSetBytes = 1; break;
+            }
+            reject(bad);
+        }
+        auto repeated = waiting;
+        repeated.Update(enabled, reply, 2);
+        repeated.Update(enabled, reply, 3);
+        Check(repeated.Update(instant, Results(), 4).command.empty(), "duplicate output invalidates the probe");
+        auto unsolicited = controller;
+        Check(!unsolicited.TryDispatch(decision, enabled, reply, 1, submit), "unsolicited output cannot trigger a probe");
+        auto noOrigin = controller;
+        Check(!noOrigin.TryDispatch(decision, enabled, frame, 1, Accept), "a plain success lacks a correlated UUID");
+        auto expired = controller;
+        Check(!expired.TryDispatch(decision, enabled, frame, kDispatchWindowMs + 1, submit),
+            "a delayed dispatch cannot rearm a stale probe");
+        auto reentered = controller;
+        auto synchronous = [&](std::string_view)
+        {
+            reentered.Update(enabled, reply, 1);
+            return Submission(true, probeId);
+        };
+        Check(!reentered.TryDispatch(decision, enabled, frame, 1, synchronous) &&
+            reentered.Update(instant, Results(), 2).command.empty(), "a reentrant reply cannot authorize itself");
         Controller ambiguous;
         ambiguous.Update(enabled, Playing("SKY"), 1);
         ambiguous.Update(enabled, Playing("SKY-DUOS"), 2);
-        Check(ambiguous.Update({true, 0}, Results(), 3).command.empty(), "conflicting variants invalidate the round");
+        Check(ambiguous.Update(instant, Results(), 3).command.empty(), "conflicting variants invalidate the round");
     }
 
     void TestCancellation()
     {
-        for (int reason = 0; reason < 8; ++reason)
+        for (int reason = 0; reason < 24; ++reason)
         {
             Controller controller;
             controller.Update(enabled, Playing("SKY"), 0);
@@ -155,9 +211,36 @@ namespace
             case 5: settings.enabled = false; break;
             case 6: settings.delaySeconds = 31; break;
             case 7: frame.match = 0; break;
+            case 8: frame.controlsFree = false; break;
+            case 9: frame.queueAvailable = false; break;
+            case 10: frame.phase = static_cast<Phase>(123); break;
+            case 11: frame.mode = {4, 7, static_cast<Source>(123), "SKY-DUOS"}; break;
+            case 12: frame.result.outcome = static_cast<Outcome>(123); break;
+            case 13: frame.result.outcome = Outcome::Loss; break;
+            case 14: frame.result.source = static_cast<ResultSource>(123); break;
+            case 15: frame.result.source = ResultSource::Untrusted; break;
+            case 16: --frame.match; break;
+            case 17: --frame.session; break;
+            case 18: --frame.result.match; break;
+            case 19: --frame.result.session; break;
+            case 20: frame.mode = {4, 6, Source::MatchUi, "SKY"}; break;
+            case 21: frame.mode = {4, 7, Source::Untrusted, "SKY"}; break;
+            case 22: frame.output = Reply(); break;
+            case 23: frame.result.outcome = Outcome::Unknown; break;
             }
             Check(controller.Update(settings, frame, 2001).command.empty() &&
                 controller.Update(enabled, Results(), 4000).command.empty(), "cancel instead of sending a stale request");
+        }
+        for (unsigned state = 0; state <= 255; ++state)
+        {
+            Controller pending;
+            pending.Update(enabled, Playing("SKY"), 0);
+            pending.Update(enabled, Results(), 1);
+            auto update = Results();
+            update.matchmakingState = static_cast<uint8_t>(state);
+            Check(pending.Update(enabled, update, 2).command.empty() &&
+                (pending.Update(enabled, Results(), 2001).command == "/q SKY") == (state == 0),
+                "only idle matchmaking can preserve a pending request, including unknown states");
         }
         Controller controller;
         auto frame = Playing("SKY");
@@ -172,7 +255,7 @@ namespace
         auto frame = Playing("SKY");
         frame.mode = {};
         const auto probe = controller.Update(enabled, frame, 0);
-        frame.mode = {4, 7, Source::ConnectionReply, "You are connected to server name SKY"};
+        frame.output = Reply();
         Check(probe.command == "/connection" && controller.Update(enabled, frame, 1).command.empty() &&
             !controller.TryDispatch(probe, enabled, frame, 1, Accept) && controller.Update(instant, Results(), 2).command.empty(),
             "a dropped probe cannot authorize a reply or be confirmed late");
@@ -191,7 +274,9 @@ namespace
         ++end.match;
         ++end.result.match;
         const auto fresh = controller.Update({true, 0}, end, 4);
-        Check(!controller.TryDispatch(dropped, instant, end, 4, Accept) &&
+        auto stale = controller;
+        Check(!stale.TryDispatch(dropped, instant, end, 4, Accept) &&
+            !stale.TryDispatch(fresh, instant, end, 4, Accept) &&
             controller.TryDispatch(fresh, instant, end, 4, Accept) &&
             !controller.TryDispatch(fresh, instant, end, 4, Accept), "only the current decision may be submitted once");
     }
@@ -221,6 +306,12 @@ namespace
         rejected(Results(), {true, 3});
         rejected(Results(), {true, 31}, 40000);
         rejected(Results(), enabled, 4);
+        rejected(Results(), enabled, 2006 + kDispatchWindowMs);
+        auto conflict = Results(Outcome::Loss);
+        rejected(conflict);
+        conflict = Results();
+        conflict.matchmakingState = uint8_t{8};
+        rejected(conflict);
         rejected(Playing("SKY-DUOS"));
         auto frame = Results();
         ++frame.match;
@@ -270,7 +361,7 @@ namespace
         auto failed = controller;
         Check(!failed.TryDispatch(probe, enabled, probeFrame, 0, [](std::string_view) { return false; }),
             "the local control can reject a probe");
-        probeFrame.mode = {4, 7, Source::ConnectionReply, "You are connected to server name SKY"};
+        probeFrame.output = Reply();
         failed.Update(enabled, probeFrame, 1);
         Check(failed.Update(instant, Results(), 2).command.empty(), "a failed probe authorizes no reply");
         Check(!controller.TryDispatch(probe, enabled, Playing("SKY"), 1, Accept),
@@ -286,7 +377,7 @@ namespace
             controller.Update(instant, frame, 4);
             return true;
         };
-        Check(controller.TryDispatch(request, instant, Results(), 3, leave) &&
+        Check(!controller.TryDispatch(request, instant, Results(), 3, leave) &&
             controller.Update(instant, next, 5).arrival == Arrival::None,
             "synchronous departure during submission cannot revive arrival tracking");
 
@@ -338,17 +429,18 @@ namespace
             controller.Update(enabled, Playing("SKY-DUOS"), 0);
             Check(controller.TryDispatch(controller.Update(instant, Results(), 1), instant, Results(), 1, Accept),
                 "confirm queue dispatch");
+            auto transfer = controller;
             auto lobby = Results();
             lobby.phase = Phase::Lobby;
-            Check(controller.Update(enabled, lobby, 2).arrival == Arrival::None, "lobby alone cannot confirm success");
+            Check(transfer.Update(enabled, lobby, 2).arrival == Arrival::None, "lobby alone cannot confirm success");
             lobby = {4, 0, true, Phase::Lobby};
-            Check(controller.Update(enabled, lobby, 2).arrival == Arrival::None, "transfer can lose the source match ID");
+            Check(transfer.Update(enabled, lobby, 2).arrival == Arrival::None, "transfer can lose the source match ID");
             auto next = Playing(same ? "SKY-DUOS" : "SKY");
             ++next.match;
             ++next.mode.match;
             Check(controller.Update(enabled, next, 3).arrival == (same ? Arrival::SameMode : Arrival::DifferentMode) &&
                 controller.Update(enabled, next, 4).arrival == Arrival::None, "confirm the new variant once");
-            Check(controller.Update(enabled, Results(), 5).command.empty(), "ignore prior match results");
+            Check(transfer.Update(enabled, next, 5).arrival == Arrival::None, "a transition invalidates arrival");
             auto end = Results();
             ++end.match;
             ++end.result.match;
@@ -362,19 +454,9 @@ namespace
             end.mode = next.mode;
             next.mode = {};
             next.controlsFree = false;
-            Check(controller.Update(enabled, next, 2).arrival == Arrival::None, "wait for verified mode evidence");
-            auto departed = controller;
-            const auto departure = departed.Update(enabled, lobby, 3);
-            const auto delayed = departed.Update({true, 0}, end, 4);
-            Check(departure.arrival == Arrival::None && departure.command.empty() &&
-                delayed.arrival == Arrival::None && delayed.command.empty(),
-                "returning to the lobby cancels arrival even if the destination mode appears in delayed results");
-
-            const auto late = controller.Update({true, 0}, end, 3);
-            Check(late.arrival == (same ? Arrival::SameMode : Arrival::DifferentMode) &&
-                late.command == (same ? "/q SKY-DUOS" : "/q SKY") &&
-                controller.Update({true, 0}, end, 4).arrival == Arrival::None,
-                "a mode first seen in Results confirms arrival once, even alongside a fresh request");
+            Check(controller.Update(enabled, next, 2).arrival == Arrival::None &&
+                controller.Update(instant, end, 3).arrival == Arrival::None &&
+                controller.Update(instant, end, 4).command.empty(), "lost controls retire the destination match");
 
             controller = {};
             controller.Update(enabled, Playing("SKY-DUOS"), 0);
@@ -398,4 +480,5 @@ int main()
     TestModeAfterDispatch();
     TestArrival();
     std::puts("Auto Req offline tests passed.");
+    return 0;
 }

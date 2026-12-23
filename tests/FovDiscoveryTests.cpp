@@ -617,17 +617,27 @@ namespace
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
             g_zoomConfig.autoReq.delaySeconds == 2, "Auto Req is opt-in with a two-second delay");
         ActivateMenuControl(MenuAutoReq);
-        Check(MenuView().enabled[MenuAutoReq] && g_menuNavigation.OpenSettings() &&
+        Check(!g_autoReq.Requested() && MenuView().enabled[MenuAutoReq] && g_menuNavigation.OpenSettings() &&
             g_menuNavigation.Selected() == AutoReqEnabled && MenuView().enabled[AutoReqEnabled],
             "tile and settings switch share the saved Auto Req value");
         ActivateMenuControl(AutoReqEnabled);
         Check(!MenuView().enabled[AutoReqEnabled], "settings toggle disables Auto Req");
+        const auto diagnostics = std::exchange(g_verboseDiagnostics, true);
+        const auto exact = std::exchange(g_autoReqExactBuild, true);
+        const auto verified = std::exchange(g_minecraftGameUpdateReplacementVerified, true);
+        const auto worker = InterlockedExchange(&g_workerState, WorkerActive);
         ActivateMenuControl(AutoReqEnabled);
+        Check(g_autoReq.Requested() && g_autoReq.Requested() == g_settingsRevision.load(),
+            "explicit activation requests a diagnostic for this settings revision");
+        InterlockedExchange(&g_workerState, worker);
+        g_minecraftGameUpdateReplacementVerified = verified;
+        g_autoReqExactBuild = exact;
+        g_verboseDiagnostics = diagnostics;
         g_menuNavigation.Move(0, 1);
         Check(g_menuNavigation.Selected() == RequeueDelay &&
             SettingForRow(RequeueDelay).SliderValue(.5f) == 15 &&
             !SaveMenuNumber(RequeueDelay, -1) && !SaveMenuNumber(RequeueDelay, 1.25) &&
-            !SaveMenuNumber(RequeueDelay, 31) && SaveMenuNumber(RequeueDelay, 0),
+            !SaveMenuNumber(RequeueDelay, 31) && SaveMenuNumber(RequeueDelay, 0) && !g_autoReq.Requested(),
             "Auto Req slider and editor use whole seconds in range");
         ActivateMenuControl(RequeueDelay);
         for (const int key : {int('3'), int('0'), int(VK_RETURN)}) EditMenuValue(RequeueDelay, key);
@@ -6423,6 +6433,7 @@ int wmain(int argc, wchar_t** argv)
         TestSneak();
         TestAutoReqIni();
         TestAutoReqMenu();
+        TestAutoReqUpdate();
         TestMenuEditor();
         TestMenuShortcutBeforeRefresh();
         TestMenuKeyboardInput();

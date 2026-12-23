@@ -218,6 +218,11 @@ namespace autoreq
         }
 
     public:
+        // Retire the current match without allowing a settings change to
+        // reset its generation or create a second queue attempt.
+        void Invalidate() { Cancel(); }
+        bool Tracking() const { return tracking_; }
+
         // Recheck the snapshot at the control owner. Consume the attempt before
         // calling out. A synchronous reentry invalidates all pending state.
         template<typename Submit>

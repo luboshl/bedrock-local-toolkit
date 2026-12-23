@@ -4,7 +4,7 @@ namespace
 {
     struct ScreenFixture
     {
-        std::array<unsigned char, screens::kClientStackOffset + sizeof(uintptr_t)> client{};
+        std::array<unsigned char, autoreq::profile::kStateOffset + 8> client{};
         std::array<unsigned char, screens::kGameStackOffset + sizeof(uintptr_t)> game{};
         std::array<unsigned char, screens::kStackCountOffset + sizeof(uint32_t)> local{}, global{};
         std::array<screens::SceneEntry, 4> entries{};
@@ -88,6 +88,142 @@ namespace
             screens::profileValid = false;
         }
     };
+
+    void TestAutoReqUpdate()
+    {
+        using Status = autoreq::RuntimeStatus;
+        using namespace autoreq;
+        ScreenFixture fixture;
+        const auto client = reinterpret_cast<uintptr_t>(fixture.client.data());
+        const auto game = reinterpret_cast<uintptr_t>(fixture.game.data());
+        auto owner = [&](uintptr_t address) { return AutoReqClientEligible(address, game); };
+        auto state = [&](uint32_t value)
+        {
+            ScreenFixture::Store(fixture.client, autoreq::profile::kStateOffset, value);
+        };
+        for (auto value : {0u, 1u, 2u, 4u, 256u, UINT32_MAX})
+        {
+            state(value);
+            Check(!owner(client), "unknown or transitional connection state cannot authorize observation");
+        }
+        state(3);
+        Check(owner(client) && !AutoReqClientEligible(client, game + 8) &&
+            !autoreq::profile::Matches(screens::moduleBase), "only paired objects pass, synthetic code fails the profile");
+        auto& bypass = fixture.client[autoreq::profile::kStateOffset + 4];
+        bypass = 1;
+        Check(!owner(client), "a bypassed lifecycle notification invalidates the sample");
+        bypass = 0;
+        fixture.SetName("chat_screen");
+        Check(!owner(client), "chat vetoes a connected client");
+        fixture.SetName("hud_screen");
+
+        constexpr autoreq::Settings enabled{true, 0};
+        uint64_t now = 100;
+        auto clock = [&] { return now; };
+        Runtime unbound;
+        unbound.Refresh(1, enabled, now);
+        Check(unbound.Update(1, client, owner, clock) == Status::Inactive, "INI reload alone never activates a check");
+        unbound.Enable(1, enabled);
+        Check(unbound.Update(1, client, owner, clock) == Status::Inactive, "wait for stable settings readback");
+        unbound.Refresh(1, enabled, now);
+        Check(unbound.Update(1, client, owner, clock) == Status::NoBinding && !unbound.Requested(),
+            "a connected client never proves Hive identity or causes repeated sampling");
+
+        struct TestBinding final : HiveBinding
+        {
+            uint64_t session = 10;
+            Frame frame{10, 5, false, Phase::Playing, true};
+            unsigned observations = 0, submissions = 0;
+            std::string_view command;
+            std::function<void()> beforeRead, onSessionCheck;
+            uint64_t CurrentHiveSession(uintptr_t) noexcept override
+            {
+                if (onSessionCheck) onSessionCheck();
+                return session;
+            }
+            bool Observe(uint64_t current, Frame& snapshot) noexcept override
+            {
+                ++observations;
+                if (beforeRead) beforeRead();
+                snapshot = frame;
+                return current == session;
+            }
+            Submission Submit(uint64_t current, uint64_t match, Request request) noexcept override
+            {
+                ++submissions;
+                command = request.Command();
+                return {current == session && frame.match == match, {123, 456}};
+            }
+        } binding;
+        Runtime runtime(&binding);
+        auto update = [&] { return runtime.Update(1, client, owner, clock); };
+        runtime.Enable(1, enabled);
+        runtime.Refresh(1, enabled, now);
+        Check(update() == Status::Submitted && binding.command == "/connection", "submit a single fixed probe");
+        binding.frame.output = CommandOutput{10, 5, {123, 456}, 3, 1, 1, true, 0, 0, 0,
+            "You are connected to server name SKY-DUOS"};
+        ++now;
+        Check(update() == Status::Observing, "one correlated output supplies the exact variant");
+        binding.frame.output.reset();
+        binding.frame.phase = Phase::Results;
+        binding.frame.queueAvailable = true;
+        binding.frame.result = {10, 5, Outcome::Win, ResultSource::TeamResults};
+        ++now;
+        Check(update() == Status::Submitted && binding.command == "/q SKY-DUOS" &&
+            update() == Status::Observing && binding.submissions == 2, "one exact queue through the same owner path");
+
+        for (int reason = 0; reason < 11; ++reason)
+        {
+            TestBinding test;
+            Runtime attempt(&test);
+            attempt.Enable(1, enabled);
+            attempt.Refresh(1, enabled, now - 1);
+            unsigned finalChecks = 0;
+            test.onSessionCheck = [&]
+            {
+                // First check validates the second snapshot, next one runs
+                // in the submission callback after TryDispatch's time check.
+                if (test.observations != 2) return;
+                if (++finalChecks == 1 && reason == 10) now += 10;
+                if (finalChecks != 2) return;
+                if (reason == 9) now += kDispatchWindowMs + 1;
+                if (reason == 10) --now;
+            };
+            test.beforeRead = [&]
+            {
+                if (test.observations != 2) return;
+                switch (reason)
+                {
+                case 0: ++test.session; break;
+                case 1: ++test.frame.match; break;
+                case 2: state(0); break;
+                case 3: attempt.Stop(true); break;
+                case 4: attempt.Refresh(1, {}, 0); break;
+                case 5: attempt.Enable(2, enabled); break;
+                case 6: now += 1001; break;
+                case 7: attempt.Update(1, client, owner, clock); break;
+                case 8: test.frame.mode = {10, 5, Source::MatchUi, "SKY"}; break;
+                }
+            };
+            const auto outcome = attempt.Update(1, client, owner, clock);
+            Check(!test.submissions && outcome == (reason == 8 ? Status::Observing : Status::Refused),
+                "recheck the binding, client state, lease, duplicate entry and redundant probe before submission");
+            state(3);
+            if (reason == 3)
+            {
+                attempt.Enable(2, enabled);
+                attempt.Refresh(2, enabled, now);
+                Check(!attempt.Requested(), "late menu and settings work cannot reverse F10");
+            }
+        }
+        TestBinding missing;
+        missing.session = 0;
+        Runtime denied(&missing);
+        denied.Enable(3, enabled);
+        denied.Refresh(3, enabled, now);
+        Check(denied.Update(3, client, owner, clock) == Status::Refused && !missing.observations &&
+            !missing.submissions, "no gameplay observations before verified session identity");
+    }
 
     void TestMenuScreenRecovery()
     {

@@ -36,7 +36,8 @@
 #include "FullBright.h"
 #include "ScreenInput.h"
 #include "SneakBinding.h"
-#include "AutoReq.h"
+#include "AutoReqProfile.h"
+#include "AutoReqRuntime.h"
 #include "PackInventory.h"
 #include "DiagnosticWriter.h"
 #include "ToolkitIni.h"
@@ -943,6 +944,9 @@ namespace
     volatile LONG g_zoomReleasePassPending = 0;
     uintptr_t g_gameModuleBase = 0;
     bool g_supportedBuild = false;
+    bool g_autoReqExactBuild = false;
+    autoreq::Runtime g_autoReq;
+    std::atomic<unsigned int> g_settingsRevision{0};
     bool g_versionMismatchBypassed = false;
     volatile LONG g_zoomReadiness = 0; // 0 starting, 1 searching, 2 ready, 3 refused
     std::wstring g_statusLogPath;
@@ -1858,6 +1862,7 @@ namespace
 
     bool InitializeFovBuild()
     {
+        g_autoReqExactBuild = false;
         std::wstring package;
         if (!ReadCurrentPackageFullName(package)) return false;
         const HMODULE module = GetModuleHandleW(kExpectedGameModuleName);
@@ -1924,6 +1929,7 @@ namespace
             return false;
         }
         g_supportedBuild = true;
+        g_autoReqExactBuild = EvaluateBuildStartup(identity, false) == BuildStartupMode::Supported;
         return true;
     }
 
@@ -2798,12 +2804,51 @@ namespace
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
 
+    bool AutoReqClientEligible(uintptr_t client, uintptr_t game)
+    {
+        return autoreq::profile::Connected(client, game) && screens::AllowsShortcuts() &&
+            autoreq::profile::Connected(client, game);
+    }
+
+    void CheckAutoReqUpdate(void* game, uintptr_t caller)
+    {
+        if (g_menuOpen.load()) return;
+        const auto host = menupresent::window.load();
+        const auto owner = [&](uintptr_t client)
+        {
+            const auto instance = reinterpret_cast<uintptr_t>(game);
+            return g_autoReqExactBuild && g_workerState == WorkerActive &&
+                g_menuInputReady.load() && !g_menuOpen.load() && host && host == menupresent::window.load() &&
+                GetWindowThreadProcessId(host, nullptr) == GetCurrentThreadId() && MenuFocused(host) &&
+                caller == g_gameModuleBase + fpsprofile::kUpdateCallerRva +
+                    fpsprofile::kUpdateCallOffset + fpsprofile::kUpdateCallLength &&
+                nametag::Matches(g_gameModuleBase + fpsprofile::kMinecraftGameUpdateRva,
+                    g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size()) &&
+                nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
+                    fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
+                autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance);
+        };
+        const auto status = g_autoReq.Update(g_settingsRevision.load(), screens::client.load(), owner, GetTickCount64);
+        if (status == autoreq::RuntimeStatus::Refused || status == autoreq::RuntimeStatus::NoBinding)
+        {
+            // Only a fixed readiness reason. Never log the connection or any event data.
+            const char* text = status == autoreq::RuntimeStatus::NoBinding ?
+                "auto-rq-offline-no-verified-binding\r\n" : "auto-rq-offline-prerequisite-failed\r\n";
+            if (g_verboseDiagnostics && !g_statusLogPath.empty())
+                g_diagnosticWriter.Submit(g_statusLogPath.c_str(), text, std::strlen(text));
+        }
+    }
+
     void __fastcall CountMinecraftGameUpdate(void* game)
     {
         InterlockedIncrement(&g_fpsHookCallbacks);
         g_fpsCounter.NoteFrame();
         const MinecraftGameUpdateFunction original = g_originalMinecraftGameUpdate;
-        if (original != nullptr) original(game);
+        if (original != nullptr)
+        {
+            original(game);
+            if (g_autoReq.Requested()) CheckAutoReqUpdate(game, reinterpret_cast<uintptr_t>(_ReturnAddress()));
+        }
         InterlockedDecrement(&g_fpsHookCallbacks);
     }
 
@@ -4089,6 +4134,7 @@ namespace
 
     void MarkWorkerClosing()
     {
+        g_autoReq.Stop(true);
         if (g_workerActive) ResetEvent(g_workerActive);
         InterlockedExchange(&g_workerState, WorkerClosing);
         ResetSneak();
@@ -4513,7 +4559,6 @@ namespace
 
     std::mutex g_liveSettingsMutex;
     std::optional<LiveSettings> g_pendingSettings;
-    std::atomic<unsigned int> g_settingsRevision{0};
 
     std::atomic<bool> g_scanPacks{false};
     std::optional<std::vector<std::wstring>> g_pendingPacks;
@@ -4543,14 +4588,24 @@ namespace
                 first.nFileSizeHigh == second.nFileSizeHigh && first.nFileSizeLow == second.nFileSizeLow;
         };
         WIN32_FILE_ATTRIBUTE_DATA current{};
-        if (!readStamp(current)) return;
         const auto revision = g_settingsRevision.load();
-        if (initialized && revision == previousRevision && sameStamp(current, previous)) return;
+        const auto check = g_autoReq.Requested();
+        if (!readStamp(current))
+        {
+            if (check) g_autoReq.Refresh(check, {}, 0);
+            return;
+        }
+        const bool unchanged = initialized && revision == previousRevision && sameStamp(current, previous);
+        if (unchanged && !check) return;
         ZoomConfig config;
         LiveSettings settings{std::nullopt, fpscounter::LoadSettings(path), LoadMenuBlur(path), revision, LoadMainColor(path)};
         if (ReadZoomConfig(path, config)) settings.zoom = config;
         WIN32_FILE_ATTRIBUTE_DATA latest{};
-        if (!readStamp(latest) || !sameStamp(current, latest) || revision != g_settingsRevision.load()) return;
+        const bool stable = readStamp(latest) && sameStamp(current, latest) && revision == g_settingsRevision.load();
+        if (check)
+            g_autoReq.Refresh(check, stable && revision == check && settings.zoom ?
+                settings.zoom->autoReq : autoreq::Settings{}, GetTickCount64());
+        if (!stable || unchanged) return;
         std::lock_guard lock(g_liveSettingsMutex);
         g_pendingSettings = settings;
         previous = current;
@@ -4709,6 +4764,7 @@ namespace
         std::function<bool(const std::wstring&)> validate;
         if (row == AutoReqEnabled || row == RequeueDelay)
         {
+            g_autoReq.Stop();
             validate = [&](const std::wstring& candidate)
             {
                 std::wstring decoded;
@@ -4749,8 +4805,16 @@ namespace
         case MenuFpsSize: g_menuFpsSize = static_cast<int>(next); break;
         }
         g_menuEditing = false;
-        ++g_settingsRevision;
+        g_autoReq.Stop();
+        const auto revision = ++g_settingsRevision;
         ApplyLiveZoomConfig(nextConfig);
+        // A saved preference (including a live reload) never arms a check.
+        if (row == AutoReqEnabled && nextConfig.autoReq.enabled && g_verboseDiagnostics &&
+            g_workerState == WorkerActive && g_autoReqExactBuild && g_minecraftGameUpdateReplacementVerified)
+        {
+            g_autoReq.Enable(revision, nextConfig.autoReq);
+            g_fpsCounter.RequestSettingsPoll();
+        }
         LogZoomStatus("client-menu-setting-saved");
         g_menuFeedback.clear();
         return true;
@@ -4828,6 +4892,7 @@ namespace
                 g_menuFeedback = L"Could not save bedrock-toolkit.ini";
             else
             {
+                g_autoReq.Stop();
                 ++g_settingsRevision;
                 g_mainColor = rgb;
                 g_menuEditing = key != VK_RETURN;
@@ -4860,6 +4925,7 @@ namespace
                 g_menuFeedback = valid ? L"Could not save the shortcut." : L"Check the settings and shortcut conflicts.";
                 return;
             }
+            g_autoReq.Stop();
             ++g_settingsRevision;
             ApplyLiveZoomConfig(nextConfig);
             g_menuEditing = false;
@@ -5427,6 +5493,7 @@ namespace
         {
             const bool open = IsMenuShortcut(key) && !g_menuOpen.load() && MenuHostReady();
             if (!open) { DismissMenu(true); return; }
+            g_autoReq.Stop();
             if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                 GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000)
                 return;

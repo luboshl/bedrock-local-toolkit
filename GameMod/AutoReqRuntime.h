@@ -1,0 +1,159 @@
+#pragma once
+
+#include <atomic>
+#include <mutex>
+#include "AutoReq.h"
+
+namespace autoreq
+{
+    // Only the two policy-owned literals can cross this boundary. The receiver
+    // must recheck the same authenticated session and match on the owner thread.
+    class Request
+    {
+        friend class Runtime;
+        std::string_view command_;
+        explicit Request(std::string_view command) : command_(command) {}
+
+    public:
+        std::string_view Command() const { return command_; }
+    };
+
+    // No implementation is installed until the live identity, event source,
+    // lifetime and request owner have all been independently verified.
+    struct HiveBinding
+    {
+        virtual uint64_t CurrentHiveSession(uintptr_t client) noexcept = 0;
+        virtual bool Observe(uint64_t session, Frame& snapshot) noexcept = 0;
+        virtual Submission Submit(uint64_t session, uint64_t match, Request request) noexcept = 0;
+    };
+
+    enum class RuntimeStatus { Inactive, Refused, NoBinding, Observing, Submitted };
+
+    class Runtime
+    {
+        // Only the settings reader renews an explicit menu activation. No game
+        // callback opens files, takes a settings lock or waits for the worker.
+        std::atomic<unsigned> revision_{0}, delay_{0};
+        std::atomic<uint64_t> refreshed_{0};
+        std::mutex publisher_;
+        bool closing_ = false;
+        std::atomic_flag updating_ = ATOMIC_FLAG_INIT;
+        unsigned activeRevision_ = 0;
+        uintptr_t activeClient_ = 0;
+        uint64_t activeSession_ = 0;
+        Controller controller_;
+        HiveBinding* const binding_;
+
+    public:
+        explicit Runtime(HiveBinding* binding = nullptr) : binding_(binding) {}
+
+        unsigned Requested() const { return revision_.load(); }
+        void Stop(bool closing = false)
+        {
+            std::lock_guard lock(publisher_);
+            closing_ |= closing;
+            revision_.store(0);
+        }
+
+        void Enable(unsigned revision, Settings settings)
+        {
+            std::lock_guard lock(publisher_);
+            revision_.store(0);
+            if (closing_ || !revision || !settings.enabled || settings.delaySeconds > kMaxDelaySeconds) return;
+            delay_.store(settings.delaySeconds);
+            refreshed_.store(0);
+            revision_.store(revision);
+        }
+
+        void Refresh(unsigned revision, Settings settings, uint64_t now)
+        {
+            std::lock_guard lock(publisher_);
+            if (!revision || revision != Requested()) return;
+            if (!settings.enabled || settings.delaySeconds != delay_.load() || !now)
+                revision_.compare_exchange_strong(revision, 0);
+            else refreshed_.store(now);
+        }
+
+        // Called inside the existing counted game-update callback. The binding
+        // must outlive the callback drain. Absence permits one diagnostic only.
+        template<typename Owner, typename Clock>
+        RuntimeStatus Update(unsigned revision, uintptr_t client, Owner owner, Clock clock)
+        {
+            if (!Requested()) return RuntimeStatus::Inactive;
+            if (updating_.test_and_set())
+            {
+                revision_.store(0);
+                return RuntimeStatus::Refused;
+            }
+            struct Guard
+            {
+                std::atomic_flag& flag;
+                ~Guard() { flag.clear(); }
+            } guard{updating_};
+            const auto finish = [&](RuntimeStatus status)
+            {
+                revision_.compare_exchange_strong(revision, 0);
+                controller_.Invalidate();
+                return status;
+            };
+            const auto eligible = [&]
+            {
+                const auto refreshed = refreshed_.load();
+                return revision && revision == Requested() && refreshed && clock() - refreshed <= 1000 &&
+                    client && owner(client) && revision == Requested();
+            };
+            if (revision != Requested()) return RuntimeStatus::Inactive;
+            if (!refreshed_.load()) return RuntimeStatus::Inactive;
+            if (!eligible()) return finish(RuntimeStatus::Refused);
+            if (!binding_) return finish(RuntimeStatus::NoBinding);
+
+            const auto session = binding_->CurrentHiveSession(client);
+            if (!session) return finish(RuntimeStatus::Refused);
+            if (activeRevision_ != revision)
+            {
+                controller_.Invalidate();
+                activeRevision_ = revision;
+                activeClient_ = client;
+                activeSession_ = session;
+            }
+            if (client != activeClient_ || session != activeSession_) return finish(RuntimeStatus::Refused);
+            const auto current = [&]
+            {
+                return session && eligible() && binding_->CurrentHiveSession(client) == session && eligible();
+            };
+            const auto observe = [&](Frame& frame)
+            {
+                if (!current() || !binding_->Observe(session, frame) || !current() ||
+                    frame.session != session || !frame.match || !frame.controlsFree) return false;
+                frame.verifiedHive = true;
+                return true;
+            };
+            Frame frame;
+            if (!observe(frame)) return finish(RuntimeStatus::Refused);
+            const Settings settings{true, delay_.load()};
+            const auto decidedAt = clock();
+            const auto decision = controller_.Update(settings, frame, decidedAt);
+            if (decision.command.empty())
+                return controller_.Tracking() && current() ? RuntimeStatus::Observing : finish(RuntimeStatus::Refused);
+            Frame fresh;
+            if (!observe(fresh) || fresh.match != decision.match) return finish(RuntimeStatus::Refused);
+            const auto checkedAt = clock();
+            const bool sent = controller_.TryDispatch(decision, settings, fresh, checkedAt,
+                [&](std::string_view command) -> Submission
+                {
+                    if (!current()) return false;
+                    const auto now = clock();
+                    if (now < checkedAt || now - decidedAt > kDispatchWindowMs ||
+                        now - refreshed_.load() > 1000 || revision != Requested())
+                        return false;
+                    auto receipt = binding_->Submit(session, decision.match, Request(command));
+                    return current() ? receipt : Submission(false);
+                });
+            if (sent) return RuntimeStatus::Submitted;
+            // A fresh MatchUi observation can make a probe redundant before
+            // submission. The controller retains that verified mode.
+            if (controller_.Tracking() && current()) return RuntimeStatus::Observing;
+            return finish(RuntimeStatus::Refused);
+        }
+    };
+}

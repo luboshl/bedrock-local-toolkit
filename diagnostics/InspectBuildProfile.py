@@ -14,6 +14,39 @@ REFERENCE_BUILD = "1.26.7101.0"
 REFERENCE_IDENTITY = (0x8664, 0x6B1C57C1, 0x149EE000)
 
 
+def auto_req_evidence(check, image_base, client_table, constants, arrays):
+    """Compare lifecycle and request-path evidence. Never enable a live binding."""
+    for key, expected in arrays.items():
+        check("Auto RQ " + key, constants[key.removesuffix("Bytes") + "Rva"], expected)
+    for slot, method in ((0xAB0, "kSuccessMethodRva"), (0x20, "kCancelMethodRva")):
+        check("Auto RQ " + method, client_table + slot, struct.pack("<Q", image_base + constants[method]))
+    for name, rva in (("onConnectingResultSuccess", 0x1084CD6D), ("onConnectingResultCanceled", 0x10926ACE),
+                      ("onDisconnected", 0x1091F845)):
+        check("Auto RQ " + name, rva, name.encode() + b"\0")
+
+    # These are investigation landmarks only. Both native UI paths converge
+    # on the command processor. Neither returns its local invocation UUID.
+    for name, site, target in (("join verifier factory", 0x126580A, 0x2AEC3A0),
+                               ("join continuation", 0x1265C71, 0x123D5A0),
+                               ("UI command", 0x1686287, 0x772D4E0),
+                               ("macro command", 0x2108C0F, 0x772D4E0),
+                               ("invocation creation", 0x772DF97, 0x1DEECF0),
+                               ("command context", 0x772E33E, 0x2714C80),
+                               ("command processor", 0x2714CD3, 0x27062D0),
+                               ("request payload", 0x270641B, 0x89B64D0),
+                               ("request construction", 0x2706429, 0x89B2790),
+                               ("output construction", 0x27152B5, 0x89AFDA0)):
+        check("Auto RQ " + name, site, b"\xe8" + struct.pack("<i", target - site - 5))
+    for name, constructor, table, getter, packet_id, literal in (
+            ("CommandRequestPacket", 0x89B27D1, 0x103CBB30, 0x89B29D0, 77, 0x1083F5AF),
+            ("CommandOutputPacket", 0x89AFDE3, 0x103CBAA0, 0x89B0150, 79, 0x1083F3CB)):
+        check(name + " constructor", constructor, b"\x48\x8d\x05" + struct.pack("<i", table - constructor - 7))
+        check(name + " getters", table + 8, struct.pack("<QQ", image_base + getter, image_base + getter + 16))
+        check(name + " ID", getter, b"\xb8" + struct.pack("<I", packet_id) + b"\xc3")
+        check(name + " name reference", getter + 19, b"\x48\x8d\x0d" + struct.pack("<i", literal - getter - 26))
+        check(name + " name", literal, name.encode() + b"\0")
+
+
 def inspect(path, compare_reference=False):
     data = Path(path).read_bytes()
     if data[:2] != b"MZ":
@@ -87,6 +120,14 @@ def inspect(path, compare_reference=False):
         check(f"{owner} slot {slot:#x}", constants[f"k{owner}VtableRva"] + slot,
               struct.pack("<Q", image_base + constants[f"k{method}Rva"]))
     check("Background name", constants["kBackgroundNameStringRva"], b"cubemap_background_screen\0")
+    if identity_matches:
+        start = len(checks)
+        auto_req_evidence(check, image_base, constants["kClientVtableRva"], *source("AutoReqProfile.h"))
+        result["autoReq"] = {
+            "staticEvidenceMatches": all(item["matches"] for item in checks[start:]),
+            "liveBindingAvailable": False,
+            "missing": ["authenticated Hive identity", "match result and replay source", "owned request binding"],
+        }
     def code_contexts(header, feature, matcher):
         constants, arrays = source(header)
         source_text = (root / "GameMod" / header).read_text()

@@ -1,6 +1,12 @@
 # Auto Req on Bedrock 1.26.7101.0
 
-[Issue #183](https://github.com/luboshl/bedrock-local-toolkit/issues/183) targets repeat matchmaking on The Hive. The [controller](../GameMod/AutoReq.h) processes synthetic observations and returns command strings to tests. It has no connection to the running game. The existing Client Menu settings editor and INI reader handle the two controls. Home exposes the saved preference under Auto RQ with an explicit offline status. No live command can be emitted.
+[Issue #183](https://github.com/luboshl/bedrock-local-toolkit/issues/183) targets repeat matchmaking on The Hive. Home exposes the saved preference under Auto RQ with an explicit offline status. The [runtime](../GameMod/AutoReqRuntime.h) checks local prerequisites in GameMod. Only tests provide a Hive session, observations and a request receiver for the [controller](../GameMod/AutoReq.h). No live command can be emitted.
+
+## Local readiness check
+
+This one-time diagnostic requires `[Diagnostics] Enabled=true` at startup and an explicit switch from off to on in Client Menu. A saved preference or reload alone does nothing. The settings worker must confirm the same enabled revision and delay in a stable read within one second of the check. A settings change, failed read or F10 revokes the request. F10 permanently blocks further activation for that module instance.
+
+After the menu closes, the existing counted update callback checks the exact package and PE independently of compatibility mode, the installed update replacement and caller, foreground window thread, screen profile, paired client and game, and connection lifecycle. It makes no new hook and reads no gameplay events. In `logs/zoom-status-<pid>.log`, `auto-rq-offline-prerequisite-failed` means a local guard failed. `auto-rq-offline-no-verified-binding` means those checks passed but the Hive binding is missing. Neither status reports a server, player or session identifier. There is no background connection sampling. This diagnostic has synthetic and static coverage only.
 
 ## Evidence and limits
 
@@ -16,6 +22,15 @@ Run `python diagnostics/InspectBuildProfile.py <path-to-Minecraft.Windows.exe>` 
 - The social tab reads `vanilla.matchmaking` fields `isQueued`, `queueTitle` and `elapsedSeconds`. Its `vanillaMatchmakingCommandGroup` exposes `exitQueue` (native string reference at `0x738605D`). Leaving an existing queue cannot establish replay availability. The English resource `matchmaking.toast.requeueAsParty` describes a notification. No exact-variant replay control was found here.
 - The native UI references `server_form.third_party_server_screen` at `0xED35D7`. The form construction path (`0x65E5F54` through `0x65E5FEB`) binds `#title_text` and `#form_text` for `server_form_factory`. This path supplies presentation strings without an authenticated local result, team attribution or match generation. A displayed “Play Again” label alone cannot authorize a request. Unrecognized form roots remain blocked by the two-stack screen reader.
 - The command macro path associated with `char.commandMacroFail` copies a configurable slot, normalizes a leading slash and uses a guarded client reference before calling a local helper (`0x21087F0` through `0x2108C0F`). The configured string is editable. Static inspection established neither safe ownership and lifetime for a separate submission nor proof of delivery. The toolkit does not trigger a macro, change a slot or enter chat.
+
+### Native connection and command paths
+
+On the reference PE, `InspectBuildProfile.py` compares the [lifecycle profile](../GameMod/AutoReqProfile.h), join and command call sites and both request and output type bindings. An exact match reproduces static evidence only.
+
+- The join continuation at `0x1264F10` calls the identity verifier factory at `0x126580A` and continues the join at `0x1265C71`. This is a proposed destination. It cannot establish the accepted session after a transfer.
+- The client success and cancellation methods at vtable offsets `0xAB0` and `0x20` reference `onConnectingResultSuccess` and `onConnectingResultCanceled`. Normal success changes the state at `ClientInstance+0xBB0` from 2 to 3. Cancellation and the disconnect helper at `0x210E1A0` reset it to zero. A nonzero bypass byte at `+0xBB4` or any state other than 3 vetoes the check. State 3 alone says nothing about the destination.
+- The UI and macro sites at `0x1686287` and `0x2108C0F` converge on `0x772D4E0`, which returns a status byte. Its command branch creates the 16-byte invocation internally at `0x772DF97`. The Player origin supplies that UUID to the command processor, which takes ownership of the context. The remote branch constructs a request at `0x2706429`. Neither caller receives the invocation UUID. No caller-owned origin with a verified lifetime was found.
+- Local code can also construct a CommandOutput at `0x27152B5`. The output type alone cannot distinguish remote delivery from a local result. Neither an authenticated reply consumer nor a Hive reply format has been verified. No outgoing interception, UI macro or private function call is used.
 
 ### Incoming events and request ownership
 
@@ -34,6 +49,8 @@ The controller handles bounded decoded values in memory only. A successful probe
 
 Run `python tests/visual/isolated.py build` for the native tests and `.\visual-test.ps1 -Scene Auto-Req -Frames 3` for the settings page. The latter uses the production Home registry. The editor test saves both settings to a temporary INI, reloads them and checks that the controller uses the persisted delay.
 
+`python tests/InspectBuildProfileTests.py` checks missing or changed executable evidence. The native screen fixtures pair a synthetic game and client, exercise valid and rejected connection states and verify that the unbound runtime stops after one check. A test receiver drives the same runtime through a probe, correlated reply, terminal result and one exact queue. The runtime verifies the current session before reading a snapshot, then rechecks the owner, settings, session and decision age before submission. A newly known exact mode can supersede an unnecessary probe. The binding must live through the counted callback drain.
+
 The [queue command list](https://support.playhive.com/commands/) supplies 27 individual game and variant codes, including `SKY`, `SKY-DUOS`, `SKY-SQUADS`, `SKY-MEGA` and `BUILD-DUOSX`. Only one canonical code per destination is accepted. Availability of limited-time games still requires a positive replay indication. Random choices, hubs, unlisted variants and conflicting observations cannot trigger a queue request.
 
 The [native tests](../tests/AutoReqTests.cpp) replay match transitions, wins, losses, eliminations, final deaths and placements. The observer must distinguish a terminal death from a respawn and a team loss from another team's elimination. Results and modes have independent provenance and session and match identifiers. The controller checks both against the current frame. No result or code can arm a later round. The next observed mode is compared with the requested variant, without using the previous code as a fallback.
@@ -48,6 +65,6 @@ In ANSI, UTF-16 and UTF-8 BOM files, both Auto Req settings accept one matching 
 
 The local Creative check toggled the offline preference, changed the delay from 2 to 16 seconds and verified the saved values. The test then disabled the preference and restored the original settings. This exercised the menu only.
 
-A live adapter would first require strict package and PE verification independent of the compatibility opt-in, a complete native profile, fresh settings and explicit activation. An existing offline preference alone must never activate it. The current build lacks a verified connection identity, match generations, local or team result, exact variant and replay availability. Native request ownership, lifetime, owner thread and F10 restoration and drain also remain unverified. No hooks or requests were added. Do not enable live behavior without a permitted test environment under [The Hive's client modification rules](https://support.playhive.com/allowed-and-denied-mods/).
+The current build lacks a verified Hive identity, match generations, local or team result, exact variant and replay availability. Native request ownership, lifetime, owner thread and F10 restoration and drain for any live binding also remain unverified. No hooks or requests were added. Do not enable live behavior without a permitted test environment under [The Hive's client modification rules](https://support.playhive.com/allowed-and-denied-mods/).
 
 Verify the game and variant before and after each request in actual matches. Include SkyWars Solos and Duos, other supported variants, win and loss, final elimination, delayed and duplicate notices, manual departure, lobby transfers, interrupted input and a different server. None of these live checks is claimed here.

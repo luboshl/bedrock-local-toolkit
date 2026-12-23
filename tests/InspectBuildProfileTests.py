@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "diagnostics"))
-from InspectBuildProfile import inspect
+from InspectBuildProfile import auto_req_evidence, inspect
 
 
 class BuildComparisonTests(unittest.TestCase):
@@ -36,6 +36,7 @@ class BuildComparisonTests(unittest.TestCase):
         self.assertEqual(result["peTimestamp"], "0x6AFF85C6")
         self.assertEqual(result["sizeOfImage"], "0x149C6000")
         self.assertEqual(result["checks"], [])
+        self.assertNotIn("autoReq", result)
         self.assertFalse(result["portedProfilesMatch"])
 
     def test_supported_identity_with_incomplete_profiles_fails(self):
@@ -51,6 +52,27 @@ class BuildComparisonTests(unittest.TestCase):
         self.assertTrue(matches["Background name"])
         self.assertFalse(matches["FOV wrapper binding"])
         self.assertFalse(matches["Camera call destination"])
+        self.assertFalse(result["autoReq"]["staticEvidenceMatches"])
+        self.assertFalse(result["autoReq"]["liveBindingAvailable"])
+
+    def test_auto_req_evidence_detects_changed_binding_and_call(self):
+        memory = {}
+        constants = {"kSuccessMethodRva": 0x200, "kCancelMethodRva": 0x300, "kConnectedRva": 0x400}
+        arrays = {"kConnectedBytes": b"\x41\xc7\x06\x03\x00\x00\x00"}
+        args = (0x140000000, 0x1000, constants, arrays)
+        auto_req_evidence(lambda name, site, expected: memory.update({site: expected}), *args)
+        self.assertEqual(memory[0x1AB0], struct.pack("<Q", 0x140000200))
+        self.assertEqual(memory[0x270641B], bytes.fromhex("e8 b0 00 2b 06"))
+        for site in (0x400, 0x1AB0, 0x270641B, 0x103CBAA8, 0x1083F5AF):
+            original = memory[site]
+            memory[site] = bytes([original[0] ^ 1]) + original[1:]
+            failures = []
+            def compare(name, address, expected):
+                if memory.get(address) != expected:
+                    failures.append(address)
+            auto_req_evidence(compare, *args)
+            self.assertEqual(failures, [site])
+            memory[site] = original
 
     def test_reference_comparison_keeps_unknown_build_unsupported(self):
         result = inspect(self.path, compare_reference=True)

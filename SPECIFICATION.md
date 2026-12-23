@@ -156,7 +156,7 @@ The Client Menu settings use `[AutoReq] Enabled` and `RequeueDelaySeconds` (0 to
 
 Validate the owner thread, lifetime and ownership of each binding. Stop accepting work before F10 restoration, drain active callbacks and apply the same checked restoration and unload rules as other hooks. Never automate tests on the public server without server authorization.
 
-**Offline only.** The current build has no verified Hive observer or native command binding. Production Home labels Auto RQ as offline only. Its switch and settings configure the existing controller. The toolkit cannot send either command. The [offline investigation](diagnostics/AutoReq.md) describes the menu fixture, evidence requirements and outstanding checks.
+**Offline only.** Production Home labels Auto RQ as offline only. With diagnostics enabled, an explicit activation can check local prerequisites once in the existing game update callback. The connection lifecycle can veto an attempt but cannot identify The Hive. The current build has no verified Hive observer or native command binding and cannot send either command. The [offline investigation](diagnostics/AutoReq.md) describes this check, the evidence and the remaining gaps.
 
 ## Pack Switcher
 

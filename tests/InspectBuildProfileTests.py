@@ -57,13 +57,15 @@ class BuildComparisonTests(unittest.TestCase):
 
     def test_auto_req_evidence_detects_changed_binding_and_call(self):
         memory = {}
-        constants = {"kSuccessMethodRva": 0x200, "kCancelMethodRva": 0x300, "kConnectedRva": 0x400}
+        constants = {"kSuccessMethodRva": 0x200, "kCancelMethodRva": 0x300, "kConnectedRva": 0x400,
+                     "kConnectMethodRva": 0x500, "kLocalTableRva": 0x600, "kLocalMethodRva": 0x700}
         arrays = {"kConnectedBytes": b"\x41\xc7\x06\x03\x00\x00\x00"}
         args = (0x140000000, 0x1000, constants, arrays)
         auto_req_evidence(lambda name, site, expected: memory.update({site: expected}), *args)
         self.assertEqual(memory[0x1AB0], struct.pack("<Q", 0x140000200))
         self.assertEqual(memory[0x270641B], bytes.fromhex("e8 b0 00 2b 06"))
-        for site in (0x400, 0x1AB0, 0x270641B, 0x103CBAA8, 0x1083F5AF):
+        self.assertEqual(memory[0x608], struct.pack("<Q", 0x140000700))
+        for site in (0x400, 0x1AB0, 0x1018, 0x608, 0x10871CA1, 0x270641B, 0x103CBAA8, 0x1083F5AF):
             original = memory[site]
             memory[site] = bytes([original[0] ^ 1]) + original[1:]
             failures = []

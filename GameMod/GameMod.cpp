@@ -2804,16 +2804,22 @@ namespace
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
 
-    bool AutoReqClientEligible(uintptr_t client, uintptr_t game)
+    bool AutoReqClientEligible(uintptr_t client, uintptr_t game, bool& local)
     {
-        return autoreq::profile::Connected(client, game) && screens::AllowsShortcuts() &&
-            autoreq::profile::Connected(client, game);
+        autoreq::profile::Connection before, after;
+        local = false;
+        if (!autoreq::profile::Connected(client, game, before) || !screens::AllowsShortcuts() ||
+            !autoreq::profile::Connected(client, game, after) ||
+            before.attempt != after.attempt || before.local != after.local) return false;
+        local = after.local != 0;
+        return !local;
     }
 
     void CheckAutoReqUpdate(void* game, uintptr_t caller)
     {
         if (g_menuOpen.load()) return;
         const auto host = menupresent::window.load();
+        bool local = false;
         const auto owner = [&](uintptr_t client)
         {
             const auto instance = reinterpret_cast<uintptr_t>(game);
@@ -2826,14 +2832,15 @@ namespace
                     g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size()) &&
                 nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
                     fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
-                autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance);
+                autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance, local);
         };
         const auto status = g_autoReq.Update(g_settingsRevision.load(), screens::client.load(), owner, GetTickCount64);
         if (status == autoreq::RuntimeStatus::Refused || status == autoreq::RuntimeStatus::NoBinding)
         {
             // Only a fixed readiness reason. Never log the connection or any event data.
             const char* text = status == autoreq::RuntimeStatus::NoBinding ?
-                "auto-rq-offline-no-verified-binding\r\n" : "auto-rq-offline-prerequisite-failed\r\n";
+                "auto-rq-offline-no-verified-binding\r\n" : local ? "auto-rq-offline-local-server\r\n" :
+                "auto-rq-offline-prerequisite-failed\r\n";
             if (g_verboseDiagnostics && !g_statusLogPath.empty())
                 g_diagnosticWriter.Submit(g_statusLogPath.c_str(), text, std::strlen(text));
         }

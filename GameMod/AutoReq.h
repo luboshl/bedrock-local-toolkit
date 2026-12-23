@@ -99,6 +99,16 @@ namespace autoreq
         }
     };
 
+    // A server can start the next round itself while matchmaking still
+    // appears idle. An advancing round overrides any visible replay offer.
+    enum class ReplayState { Unknown, Unavailable, Offered, ServerAdvancing };
+
+    struct Replay
+    {
+        uint64_t session = 0, match = 0;
+        ReplayState state = ReplayState::Unknown;
+    };
+
     // Offline fixture boundary. The installed build has no bound source for
     // authenticated Hive identity, match generations or attributable results.
     // Session and match are monotonic local generations, never addresses.
@@ -109,7 +119,7 @@ namespace autoreq
         bool verifiedHive = false;
         Phase phase = Phase::Unknown;
         bool controlsFree = false;
-        bool queueAvailable = false;
+        Replay replay;
         Mode mode;
         Result result;
         std::optional<CommandOutput> output;
@@ -158,13 +168,18 @@ namespace autoreq
 
         bool Observe(const Frame& frame, uint64_t nowMs)
         {
-            if ((resultsSeen_ && frame.phase != Phase::Results) || (replaySeen_ && !frame.queueAvailable))
-                return false;
+            const auto& replay = frame.replay;
             if (frame.phase == Phase::Results)
             {
+                if (replay.session != session_ || replay.match != match_ ||
+                    (replay.state != ReplayState::Unavailable && replay.state != ReplayState::Offered))
+                    return false;
+                if (replaySeen_ && replay.state != ReplayState::Offered) return false;
                 resultsSeen_ = true;
-                replaySeen_ = frame.queueAvailable;
+                replaySeen_ = replay.state == ReplayState::Offered;
             }
+            else if (resultsSeen_ || replay.session || replay.match || replay.state != ReplayState::Unknown)
+                return false;
 
             const auto& mode = frame.mode;
             if (mode.source == Source::MatchUi)
@@ -213,7 +228,7 @@ namespace autoreq
 
         bool Ready(const Settings& settings, const Frame& frame, uint64_t nowMs) const
         {
-            return terminal_.match && !command_.empty() && frame.phase == Phase::Results && frame.queueAvailable &&
+            return terminal_.match && !command_.empty() && frame.phase == Phase::Results && replaySeen_ &&
                 nowMs - finishedAt_ >= settings.delaySeconds * 1000ULL;
         }
 

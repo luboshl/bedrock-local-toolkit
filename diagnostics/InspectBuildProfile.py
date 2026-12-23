@@ -18,9 +18,14 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
     """Compare lifecycle and request-path evidence. Never enable a live binding."""
     for key, expected in arrays.items():
         check("Auto RQ " + key, constants[key.removesuffix("Bytes") + "Rva"], expected)
-    for slot, method in ((0xAB0, "kSuccessMethodRva"), (0x20, "kCancelMethodRva")):
+    for slot, method in ((0xAB0, "kSuccessMethodRva"), (0x20, "kCancelMethodRva"),
+                         (0x18, "kConnectMethodRva")):
         check("Auto RQ " + method, client_table + slot, struct.pack("<Q", image_base + constants[method]))
+    check("Auto RQ local launcher", constants["kLocalTableRva"] + 8,
+          struct.pack("<Q", image_base + constants["kLocalMethodRva"]))
     for name, rva in (("onConnectingResultSuccess", 0x1084CD6D), ("onConnectingResultCanceled", 0x10926ACE),
+                      ("onStartLocalServer", 0x10871C7A), ("StartingLocalServer", 0x10871C8D),
+                      ("onConnectingLocalServer", 0x10871CA1),
                       ("onDisconnected", 0x1091F845)):
         check("Auto RQ " + name, rva, name.encode() + b"\0")
 

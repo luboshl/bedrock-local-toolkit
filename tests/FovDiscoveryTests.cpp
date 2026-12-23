@@ -646,9 +646,10 @@ namespace
             MenuView().progress[RequeueDelay] == 1 && ReadZoomConfig(temp.Path(), saved) &&
             saved.autoReq.enabled && saved.autoReq.delaySeconds == 30, "Auto Req persists both controls");
         autoreq::Controller controller;
-        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, true, {1, 1, autoreq::Source::MatchUi, "SKY"}};
+        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, {}, {1, 1, autoreq::Source::MatchUi, "SKY"}};
         controller.Update(saved.autoReq, frame, 0);
         frame.phase = autoreq::Phase::Results;
+        frame.replay = {1, 1, autoreq::ReplayState::Offered};
         frame.result = {1, 1, autoreq::Outcome::Win, autoreq::ResultSource::PlayerResults};
         Check(controller.Update(saved.autoReq, frame, 100).command.empty() &&
             controller.Update(saved.autoReq, frame, 30099).command.empty() &&

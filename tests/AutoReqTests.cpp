@@ -18,12 +18,12 @@ namespace
 
     Frame Playing(std::string_view code)
     {
-        return {4, 7, true, Phase::Playing, true, false, {4, 7, Source::MatchUi, code}};
+        return {4, 7, true, Phase::Playing, true, {}, {4, 7, Source::MatchUi, code}};
     }
 
     Frame Results(Outcome outcome = Outcome::Win)
     {
-        Frame frame{4, 7, true, Phase::Results, true, true};
+        Frame frame{4, 7, true, Phase::Results, true, {4, 7, ReplayState::Offered}};
         frame.result = {4, 7, outcome, ResultSource::PlayerResults};
         return frame;
     }
@@ -57,11 +57,11 @@ namespace
             Controller controller;
             auto frame = Playing("SKY-DUOS");
             frame.result = {4, 7, outcome, ResultSource::PlayerResults};
-            frame.queueAvailable = true;
             Check(controller.Update({true, 0}, frame, 0).command.empty(), "still playing never triggers replay");
             frame.result = {};
             Check(controller.Update(enabled, frame, 1000).command.empty(), "wait for the results UI");
             frame.phase = Phase::Results;
+            frame.replay = {4, 7, ReplayState::Offered};
             Check(controller.Update(enabled, frame, 1999).command.empty() &&
                 controller.Update(enabled, frame, 2000).command == "/q SKY-DUOS",
                 "a one-frame terminal result starts the delay even before the phase change");
@@ -69,13 +69,13 @@ namespace
             controller = {};
             controller.Update(enabled, Playing("SKY-DUOS"), 0);
             frame = Results(outcome);
-            frame.queueAvailable = false;
+            frame.replay.state = ReplayState::Unavailable;
             frame.result = {4, 7, outcome, ResultSource::TeamResults};
             Check(controller.Update(enabled, frame, 3000).command.empty() &&
                 controller.Update(enabled, frame, 4999).command.empty(), "delay starts on first matching result");
             frame.result = {};
             Check(controller.Update(enabled, frame, 5010).command.empty(), "wait for the actual replay control");
-            frame.queueAvailable = true;
+            frame.replay.state = ReplayState::Offered;
             Check(controller.Update(enabled, frame, 5020).command == "/q SKY-DUOS", "one replay request");
             Check(controller.Update(enabled, Results(outcome), 8000).command.empty() &&
                 controller.Update(enabled, Playing("SKY-DUOS"), 8100).command.empty() &&
@@ -194,7 +194,7 @@ namespace
 
     void TestCancellation()
     {
-        for (int reason = 0; reason < 24; ++reason)
+        for (int reason = 0; reason < 29; ++reason)
         {
             Controller controller;
             controller.Update(enabled, Playing("SKY"), 0);
@@ -212,7 +212,7 @@ namespace
             case 6: settings.delaySeconds = 31; break;
             case 7: frame.match = 0; break;
             case 8: frame.controlsFree = false; break;
-            case 9: frame.queueAvailable = false; break;
+            case 9: frame.replay.state = ReplayState::Unavailable; break;
             case 10: frame.phase = static_cast<Phase>(123); break;
             case 11: frame.mode = {4, 7, static_cast<Source>(123), "SKY-DUOS"}; break;
             case 12: frame.result.outcome = static_cast<Outcome>(123); break;
@@ -227,6 +227,11 @@ namespace
             case 21: frame.mode = {4, 7, Source::Untrusted, "SKY"}; break;
             case 22: frame.output = Reply(); break;
             case 23: frame.result.outcome = Outcome::Unknown; break;
+            case 24: --frame.replay.session; break;
+            case 25: --frame.replay.match; break;
+            case 26: frame.replay = {}; break;
+            case 27: frame.replay.state = ReplayState::ServerAdvancing; break;
+            case 28: frame.replay.state = static_cast<ReplayState>(123); break;
             }
             Check(controller.Update(settings, frame, 2001).command.empty() &&
                 controller.Update(enabled, Results(), 4000).command.empty(), "cancel instead of sending a stale request");
@@ -273,6 +278,7 @@ namespace
         auto end = Results();
         ++end.match;
         ++end.result.match;
+        ++end.replay.match;
         const auto fresh = controller.Update({true, 0}, end, 4);
         auto stale = controller;
         Check(!stale.TryDispatch(dropped, instant, end, 4, Accept) &&
@@ -312,6 +318,14 @@ namespace
         conflict = Results();
         conflict.matchmakingState = uint8_t{8};
         rejected(conflict);
+        conflict = Results();
+        conflict.replay.state = ReplayState::ServerAdvancing;
+        conflict.matchmakingState = uint8_t{0};
+        rejected(conflict);
+        conflict.replay = {4, 6, ReplayState::Offered};
+        rejected(conflict);
+        conflict.replay = {3, 7, ReplayState::Offered};
+        rejected(conflict);
         rejected(Playing("SKY-DUOS"));
         auto frame = Results();
         ++frame.match;
@@ -323,7 +337,7 @@ namespace
         frame.verifiedHive = false;
         rejected(frame);
         frame = Results();
-        frame.queueAvailable = false;
+        frame.replay.state = ReplayState::Unavailable;
         rejected(frame);
         frame = Results();
         frame.controlsFree = false;
@@ -444,6 +458,7 @@ namespace
             auto end = Results();
             ++end.match;
             ++end.result.match;
+            ++end.replay.match;
             Check(controller.Update({true, 0}, end, 6).command == (same ? "/q SKY-DUOS" : "/q SKY"),
                 "each new round needs its own detection");
 

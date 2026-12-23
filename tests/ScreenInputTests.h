@@ -4,7 +4,7 @@ namespace
 {
     struct ScreenFixture
     {
-        std::array<unsigned char, autoreq::profile::kStateOffset + 8> client{};
+        std::array<unsigned char, autoreq::profile::kPresentOffset + 1> client{};
         std::array<unsigned char, screens::kGameStackOffset + sizeof(uintptr_t)> game{};
         std::array<unsigned char, screens::kStackCountOffset + sizeof(uint32_t)> local{}, global{};
         std::array<screens::SceneEntry, 4> entries{};
@@ -96,7 +96,12 @@ namespace
         ScreenFixture fixture;
         const auto client = reinterpret_cast<uintptr_t>(fixture.client.data());
         const auto game = reinterpret_cast<uintptr_t>(fixture.game.data());
-        auto owner = [&](uintptr_t address) { return AutoReqClientEligible(address, game); };
+        bool local = false;
+        auto owner = [&](uintptr_t address) { return AutoReqClientEligible(address, game, local); };
+        ScreenFixture::Store(fixture.client, 0x98, screens::moduleBase + autoreq::profile::kLocalTableRva);
+        auto& present = fixture.client[autoreq::profile::kPresentOffset];
+        auto& marker = fixture.client[autoreq::profile::kLocalOffset];
+        present = 1;
         auto state = [&](uint32_t value)
         {
             ScreenFixture::Store(fixture.client, autoreq::profile::kStateOffset, value);
@@ -107,8 +112,21 @@ namespace
             Check(!owner(client), "unknown or transitional connection state cannot authorize observation");
         }
         state(3);
-        Check(owner(client) && !AutoReqClientEligible(client, game + 8) &&
+        Check(owner(client) && !local && !AutoReqClientEligible(client, game + 8, local) &&
             !autoreq::profile::Matches(screens::moduleBase), "only paired objects pass, synthetic code fails the profile");
+        for (unsigned value = 0; value <= 255; ++value)
+        {
+            present = static_cast<uint8_t>(value);
+            Check(owner(client) == (value == 1) && !local, "only an engaged record can pass");
+            present = 1;
+            marker = static_cast<uint8_t>(value);
+            Check(owner(client) == (value == 0) && local == (value == 1),
+                "local and malformed flags veto the check with distinct reasons");
+            marker = 0;
+        }
+        fixture.client[0x98] ^= 1;
+        Check(!owner(client), "a mismatched local launcher interface invalidates the record");
+        fixture.client[0x98] ^= 1;
         auto& bypass = fixture.client[autoreq::profile::kStateOffset + 4];
         bypass = 1;
         Check(!owner(client), "a bypassed lifecycle notification invalidates the sample");
@@ -166,7 +184,7 @@ namespace
         Check(update() == Status::Observing, "one correlated output supplies the exact variant");
         binding.frame.output.reset();
         binding.frame.phase = Phase::Results;
-        binding.frame.queueAvailable = true;
+        binding.frame.replay = {10, 5, ReplayState::Offered};
         binding.frame.result = {10, 5, Outcome::Win, ResultSource::TeamResults};
         ++now;
         Check(update() == Status::Submitted && binding.command == "/q SKY-DUOS" &&
@@ -216,6 +234,23 @@ namespace
                 Check(!attempt.Requested(), "late menu and settings work cannot reverse F10");
             }
         }
+        TestBinding countdown;
+        Runtime automatic(&countdown);
+        automatic.Enable(1, enabled);
+        automatic.Refresh(1, enabled, now);
+        countdown.frame.mode = {10, 5, Source::MatchUi, "SKY"};
+        Check(automatic.Update(1, client, owner, clock) == Status::Observing, "known mode bypasses the probe");
+        countdown.frame.phase = Phase::Results;
+        countdown.frame.result = {10, 5, Outcome::Loss, ResultSource::PlayerResults};
+        countdown.frame.replay = {10, 5, ReplayState::Offered};
+        countdown.frame.matchmakingState = uint8_t{0};
+        countdown.beforeRead = [&]
+        {
+            if (countdown.observations == 3) countdown.frame.replay.state = ReplayState::ServerAdvancing;
+        };
+        Check(automatic.Update(1, client, owner, clock) == Status::Refused && countdown.observations == 3 &&
+            !countdown.submissions && !automatic.Requested(), "a server countdown at the final read vetoes replay");
+
         TestBinding missing;
         missing.session = 0;
         Runtime denied(&missing);
@@ -364,9 +399,10 @@ namespace
         // at submission so an intervening UI change overrides the original HUD.
         autoreq::Controller pending;
         const autoreq::Settings enabled{true, 0};
-        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, true, {1, 1, autoreq::Source::MatchUi, "SKY"}};
+        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, {}, {1, 1, autoreq::Source::MatchUi, "SKY"}};
         pending.Update(enabled, frame, 0);
         frame.phase = autoreq::Phase::Results;
+        frame.replay = {1, 1, autoreq::ReplayState::Offered};
         frame.result = {1, 1, autoreq::Outcome::Win, autoreq::ResultSource::PlayerResults};
         const auto request = pending.Update(enabled, frame, 1);
         auto checkReplay = [&](bool allowed)

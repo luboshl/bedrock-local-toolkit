@@ -5983,7 +5983,12 @@ namespace
             const auto control = target.Selected();
             if (target.page == Page::Home)
             {
-                if ((event.kind == MenuMouseEvent::Left) != (control == Avatar) || !target.OpenSettings()) return;
+                // Both buttons open Pack Switcher. Other Home tiles toggle
+                // on a left press, so only their context action may follow.
+                const bool navigate = event.kind == MenuMouseEvent::Left
+                    ? control == Avatar || control == MenuPacks
+                    : event.kind == MenuMouseEvent::Right && control != Avatar;
+                if (!navigate || !target.OpenSettings()) return;
             }
             else if (event.kind == MenuMouseEvent::Left && control == Avatar) target.Show(Page::Home);
             else return;

@@ -3411,10 +3411,20 @@ namespace
             const auto rect = input.geometry->layout.Find(control)->rect;
             QueueMenuMouse({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
         };
+        struct Destination { Control target; MenuMouseEvent::Kind button; Page expected; };
+        constexpr Destination destinations[] = {
+            {MenuZoom, MenuMouseEvent::Right, Page::Zoom},
+            {MenuNametag, MenuMouseEvent::Right, Page::Nametag},
+            {MenuFps, MenuMouseEvent::Right, Page::Fps},
+            {MenuSneak, MenuMouseEvent::Right, Page::Sneak},
+            {Avatar, MenuMouseEvent::Left, Page::General},
+            {MenuPacks, MenuMouseEvent::Left, Page::Packs},
+            {MenuPacks, MenuMouseEvent::Right, Page::Packs}
+        };
         enum class Timing { Together, Separate, Prepared, PresentedAfterQueue };
         for (const int width : {640, 1280, 1920})
         for (const auto timing : {Timing::Together, Timing::Separate, Timing::Prepared, Timing::PresentedAfterQueue})
-        for (const auto target : {MenuZoom, MenuNametag, MenuFps, MenuSneak, Avatar})
+        for (const auto& [target, button, expected] : destinations)
         {
             ClearMenuFrame();
             g_menuSize = {width, width * 9 / 16};
@@ -3428,7 +3438,7 @@ namespace
             PresentFixtureBitmap();
             const auto zoom = g_zoomEnabled.load();
             const auto blur = g_menuBlur;
-            if (target == Avatar) queue(MenuZoom, MenuMouseEvent::Right);
+            if (target == Avatar || target == MenuPacks) queue(MenuZoom, MenuMouseEvent::Right);
             else queue(Avatar, MenuMouseEvent::Left);
             if (timing != Timing::Together) DrainMenuMouse();
             if (timing == Timing::Prepared || timing == Timing::PresentedAfterQueue)
@@ -3436,18 +3446,18 @@ namespace
                 CommitMenuPage({MenuView(), 0, .6f});
                 PrepareFixtureBitmap();
             }
-            queue(target, target == Avatar ? MenuMouseEvent::Left : MenuMouseEvent::Right);
+            queue(target, button);
             queue(MenuZoom, MenuMouseEvent::Left);
             queue(MenuDay, MenuMouseEvent::Right);
             queue(Avatar, MenuMouseEvent::Right);
             if (timing == Timing::PresentedAfterQueue) PresentFixtureBitmap();
             DrainMenuMouse();
-            const auto expected = target == Avatar ? Page::General : target == MenuZoom ? Page::Zoom :
-                target == MenuNametag ? Page::Nametag : target == MenuSneak ? Page::Sneak : Page::Fps;
             Check(g_menuNavigation.page == expected && !g_pendingNavigation && g_pageSlide.from == 1 &&
                 OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
                 !g_menuHasSelection && !g_menuDrag && !g_menuEditing && g_menuBlur == blur && g_zoomEnabled == zoom,
                 "distinct navigation follows the clicked Home frame without applying stale controls");
+            if (target == MenuPacks)
+                Check(g_scanPacks.exchange(false), "the latest Pack Switcher request refreshes the inventory");
             if (timing != Timing::Prepared || target != Avatar) continue;
             const auto clickZoom = [&]
             {

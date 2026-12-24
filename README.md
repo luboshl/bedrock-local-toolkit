@@ -49,7 +49,7 @@ The menu uses installed Proxima Soft Bold. If unavailable, it uses Arial Rounded
 
 **Auto RQ** saves an offline preference and delay. Set `[AutoReq] DetailedLogging=true` in `bedrock-toolkit.ini` to enable its [dedicated decision log](diagnostics/AutoReq.md#detailed-logging) without global diagnostics. In gameplay, switch Auto RQ off and on, then close the menu to check the current Hive signalling target and peer once. When both match, the diagnostic also checks for a guarded command service without invoking it. The toolkit cannot yet monitor matches or send commands.
 
-**Pack Switcher** opens a read-only list of shared unpacked resource pack folders. It checks for a nonempty manifest, without certifying that Minecraft can load the pack. Use Up and Down to scroll by one row and Enter on the avatar to return Home. For changes, use Global Resources in Minecraft's main-menu settings. See the [switching and recovery investigation](diagnostics/PackSwitcher.md).
+Left-click or right-click **Pack Switcher** to open a read-only list of shared unpacked resource pack folders. It checks for a nonempty manifest, without certifying that Minecraft can load the pack. Use Up and Down to scroll by one row and Enter on the avatar to return Home. For changes, use Global Resources in Minecraft's main-menu settings. See the [switching and recovery investigation](diagnostics/PackSwitcher.md).
 
 Click a switch to toggle it, or click a track or drag its white thumb to change a number.
 The box on the right shows the saved value. Click it to type an exact number or change a key.

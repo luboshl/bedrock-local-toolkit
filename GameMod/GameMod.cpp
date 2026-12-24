@@ -2856,7 +2856,10 @@ namespace
         const auto host = menupresent::window.load();
         bool local = false;
         using autoreq::profile::Evidence;
-        bool requestOwnerPresent = false;
+        using autoreq::profile::QueueState;
+        using autoreq::profile::RequestState;
+        autoreq::profile::Readiness readiness;
+        bool inspected = false;
         Evidence evidence = Evidence::MissingHandler;
         const auto owner = [&](uintptr_t client)
         {
@@ -2871,8 +2874,11 @@ namespace
                 nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
                     fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
                 autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance, local);
-            if (valid) evidence = autoreq::profile::Inspect(client, instance, g_autoReqLogging.load(), &requestOwnerPresent);
-            return valid;
+            if (!valid) return false;
+            evidence = autoreq::profile::Inspect(client, instance, g_autoReqLogging.load(), &readiness);
+            // A stable idle value does not establish a match or permit a request.
+            inspected = true;
+            return readiness.PrerequisitesMatch(evidence);
         };
         const auto status = g_autoReq.Update(g_settingsRevision.load(), screens::client.load(), owner, GetTickCount64);
         if (status == autoreq::RuntimeStatus::Refused || status == autoreq::RuntimeStatus::NoBinding)
@@ -2880,7 +2886,7 @@ namespace
             // Only a fixed readiness reason. Never log the connection or any event data.
             const char* text = local ? "auto-rq-offline-local-server\r\n" :
                 "auto-rq-offline-prerequisite-failed\r\n";
-            if (status == autoreq::RuntimeStatus::NoBinding)
+            if (inspected)
             {
                 switch (evidence)
                 {
@@ -2896,7 +2902,7 @@ namespace
                 }
             }
             if (local) kAutoReqTrace.Note("stage=identity decision=local-server");
-            else if (status == autoreq::RuntimeStatus::Refused)
+            else if (!inspected)
                 kAutoReqTrace.Note("stage=identity decision=prerequisite-failed");
             else switch (evidence)
             {
@@ -2910,9 +2916,25 @@ namespace
             case Evidence::SessionUnverified: kAutoReqTrace.Note("stage=identity decision=session-unverified"); break;
             case Evidence::SessionMatched:
                 kAutoReqTrace.Note("stage=identity host=official session=matched decision=binding-unavailable");
-                kAutoReqTrace.Note("stage=receiver decision=origin-unverified");
-                if (requestOwnerPresent) kAutoReqTrace.Note("stage=request owner=present decision=lifetime-unverified");
-                else kAutoReqTrace.Note("stage=request decision=owner-unverified");
+                if (readiness.queue == QueueState::Unknown)
+                    kAutoReqTrace.Note("stage=queue decision=state-unverified");
+                else if (readiness.queue == QueueState::Active)
+                    kAutoReqTrace.Note("stage=queue decision=matchmaking-active");
+                else if (readiness.queue == QueueState::Advancing)
+                    kAutoReqTrace.Note("stage=queue decision=match-found");
+                else
+                {
+                    kAutoReqTrace.Note("stage=queue state=idle decision=eligibility-unverified");
+                    kAutoReqTrace.Note("stage=receiver decision=origin-unverified");
+                    switch (readiness.request)
+                    {
+                    case RequestState::Unknown: kAutoReqTrace.Note("stage=request decision=owner-unverified"); break;
+                    case RequestState::Service: kAutoReqTrace.Note("stage=request decision=provider-unverified"); break;
+                    case RequestState::Provider: kAutoReqTrace.Note("stage=request decision=level-unverified"); break;
+                    case RequestState::Level: kAutoReqTrace.Note("stage=request decision=sender-unverified"); break;
+                    case RequestState::Sender: kAutoReqTrace.Note("stage=request owner=matched decision=lifetime-unverified"); break;
+                    }
+                }
                 break;
             }
             if (g_verboseDiagnostics && !g_statusLogPath.empty())

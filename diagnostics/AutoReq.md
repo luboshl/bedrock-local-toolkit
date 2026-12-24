@@ -6,7 +6,7 @@
 
 The basic one-time diagnostic requires `[Diagnostics] Enabled=true` at startup or the independent [detailed logging](#detailed-logging) option. Both require an explicit switch from off to on in Client Menu. A saved preference or reload alone cannot arm the connection check. The settings worker must confirm the same enabled revision and delay in a stable read within one second of the check. A settings change, failed read or safe detach revokes the request. Once safe detach begins, the module instance permanently blocks further activation.
 
-After the menu closes, the existing counted update callback checks the exact package and PE independently of compatibility mode, the installed update replacement and caller, foreground window thread, screen profile, paired client and game, and connection lifecycle. It makes no new hook and reads no gameplay events. With global diagnostics enabled the Zoom status log contains one fixed reason. No address, peer identifier or event body is retained. There is no background connection sampling.
+After the menu closes, the existing counted update callback checks the exact package and PE independently of compatibility mode, the installed update replacement and caller, foreground window thread, screen profile, paired client and game, and connection lifecycle. It installs no new hook and reads no message bodies. With global diagnostics enabled the Zoom status log contains one fixed reason. No address, peer identifier or event body is retained. There is no background connection sampling.
 
 | `auto-rq-offline-` suffix | Meaning |
 | --- | --- |
@@ -31,7 +31,15 @@ Add the following to the existing `[AutoReq]` section in the running launcher's 
 DetailedLogging=true
 ```
 
-This option defaults to false, has no menu control and works with `[Diagnostics] Enabled=false`. The settings reader applies changes during play. Look for `logs\auto-req-status-<process-id>.log` beside the INI. A startup record explains the saved preference or invalid delay. For a fresh check, turn Auto RQ off if enabled, switch it on and close Client Menu. Subsequent records explain the identity check. A missing handler, peer, connector, official host, signalling client or matching transport session prevents further progress. On `host=official session=matched decision=binding-unavailable`, inspect the receiver and request decisions. The diagnostic checks for live client and instance guards and a nonempty command service slot between matching identity samples. It never dereferences the service. Missing guards or a changed slot prevent a positive owner observation. No owner sample can establish safe invocation. No gameplay events are read, and no server command is sent. Set `DetailedLogging=false` to stop new records.
+This option defaults to false, has no menu control and works with `[Diagnostics] Enabled=false`. The settings reader applies changes during play. Look for `logs\auto-req-status-<process-id>.log` beside the INI. A startup record explains the saved preference or invalid delay. For a fresh check, turn Auto RQ off if enabled, switch it on and close Client Menu. Subsequent records explain the identity check. A missing handler, peer, connector, official host, signalling client or matching transport session prevents further progress. After `host=official session=matched decision=binding-unavailable`, check the following stages.
+
+| Stage | What the diagnostic can establish |
+| --- | --- |
+| `queue` | An unreadable or changing matchmaking model, matchmaking in progress or a match found stops the check. Only a stable idle value permits the owner comparison. Idle does not establish a match, terminal result or eligibility. |
+| `receiver` | The current build cannot establish a trusted origin for a Hive reply or result. No body is read. |
+| `request` | Failure identifies the missing service owner, provider, level or sender guard. `owner=matched decision=lifetime-unverified` means the same service and guarded level were found on both paths. No reference was acquired and no command was issued. |
+
+The module repeats the identity check before reporting any of these observations. Set `DetailedLogging=false` to stop new records.
 
 The asynchronous writer can drop records when busy. Each module load allows at most 512 numbered records. Elapsed times refer to the current probe or terminal result, with zero for standalone decisions. Only fixed labels, relative timing, digit counts and known game codes can enter the trace. It excludes the original message, instance digits, team and player names, host, peer, addresses and other identifiers.
 
@@ -45,6 +53,21 @@ The probe, source, parsing, terminal, cancellation and dispatch stages currently
 The first prints `source=offline prefix=matched digits=3 code=SKY-DUOS decision=candidate` and exits with 0. The second reports `digits=2 code=- decision=unknown-variant` and exits with 1. Use made-up samples only. Shell history may retain command lines. This test program is separate from the launcher and cannot submit the result.
 
 ## Authorized Hive observations
+
+### Matchmaking and command ownership
+
+On the supported build with global diagnostics disabled, a featured join and four explicit activations produced the following results. Times are approximate seconds since game launch, recorded by the tester. The end of each sample is shown.
+
+| Time | Independently observed game phase | Detailed log records | Diagnostic |
+| --- | --- | --- | --- |
+| +142 s | Featured Hive hub | 2–6 | Host and session matched, idle, owner matched |
+| +214 s | SkyWars hub via the game selector | 8–12 | Same decisions |
+| +263 s | Staging after one tester-entered `/q SKY` at about +246 s | 14–18 | Same decisions |
+| +297 s | Playing after the Game Start countdown seen at +283 s | 20–24 | Same decisions |
+
+All four checks reported unverified eligibility, origin and lifetime. These samples cannot exclude a brief queue state in between. The game also displayed a team elimination while the local player retained full health. No match or result was inferred. F10 recorded detach and the module unloaded before Save & Quit. The toolkit issued no command. There was no live busy-state veto, correlated reply, terminal detection or automated requeue.
+
+### Earlier checks
 
 An earlier local Creative check produced one `auto-rq-offline-local-server` entry. Joining The Hive with the saved preference still enabled produced no further entry.
 
@@ -109,19 +132,35 @@ The pinned executable contains schema registration code matching the names in Mo
 | `0x89B4D00`, `0x89B0C60`, `0x9EE8B40`, `0x9EEA1C0` | `CommandRequestPacketPayload`, `CommandOutputPacketPayload`, `CommandOriginData`, `CommandOutputMessage` | The schemas expose a command invocation UUID. They do not prove that the local command path returns that UUID to the caller or that Hive replies through CommandOutput. |
 | `0x8981460` | `ClientboundMatchmakingStatePacketPayload` with state, destination and options | Queue updates can invalidate pending work. None identifies a terminal outcome or replay offer for a particular Hive game. |
 
-The static inspector checks distinct packet tables for Text (9), Transfer (85) and SetTitle (88). It also checks the following instructions without installing hooks.
+The static inspector checks distinct packet tables for Text (9), Transfer (85), SetTitle (88), CommandOutput (79) and ClientboundMatchmakingState (353). It also checks the following instructions without installing hooks.
 
 - The client handler at `+0x98` processes managed chat, including sender and verification failures. The separate `+0x7C8` method at `0x79F6D20` reads the text variant at `+0xE8` and type at `+0xA0`. Before the switch, it handles translation, filtering and optional author data. The check at `0x79F71ED` receives the type, an author or empty fallback and the two metadata fields at `+0x38` and `+0x58`. The incoming second argument is overwritten before dispatch. No verified current peer, source classification or generation reaches case 6 at `0x79F795F`. The case receives already processed text. It cannot prove the original shape or distinguish server-owned text from relayed user content. The display call at `0x79F79CE` shares its destination with local command sites `0x772DE5C` and `0x772E18B`. No message body was captured.
 - The method at `+0x478` branches on the Transfer reload byte at `0x7A0F89C`. Its other path uses the address and port and calls `0xA475D0`. These fields match the Transfer schema at `0x60ABB60`. This is a potential veto on a verified session. There is no proof it runs for every proxy-side match transition, or that its callback lifetime and restoration are safe. No polling interval proves that an intervening transition was absent.
 - The command context moves the origin from the caller at `0x2714CA1` and destroys it after processing. The remote branch looks up the game-owned sender again at `0x2706432` and hands off a stack request at `0x2706454`. At `0x270645B` it copies a global result value before immediate cleanup. No acknowledgement bound to the current session returns through that dispatch. The lifetime of the guarded client and permission to invoke this path from an update remain unverified. Neither a status byte nor a UUID alone would establish an exclusive text probe.
 
+### Guarded matchmaking model
+
+The factory at `0x2BA8233` pairs ClientboundMatchmakingState with dispatcher `0x2BBD5B0`. Client handler slot `+0xB8` gets the game through client slot `+0x1C8` and its guarded owner through game slot `+0x400`. The getter at `0x1246090` reads `game+0x15D8`. The constructor at `0x2A18A00` initializes a separately guarded model at `owner+0x188` and a 32-bit state at `model+0x18`. The switch at `0x7A11B63` selects writers at `0x2A1E8C5` and `0x2A1EFF5` for Matchmaking and MatchFound. Idle and cancellation paths can reset the state to zero.
+
+Only this scalar is sampled. The game owns the model, which need not distinguish individual Hive rounds. Two reads must agree on both guards, the owner and the entire state. Unknown and nonzero states veto the check. No destination, name or options are read. The surrounding registered peer and host must match again before any result is reported.
+
+### Other structured candidates
+
+SetTitle slot `+0x460` checks metadata at `0x7A1653A`, then selects the title type and string at `0x7A1658C`. This does not distinguish server-controlled titles from arbitrary relayed text. The schema at `0x1F59410` exposes objective names and display strings, and `0x6AEA040` exposes score changes. Neither supplies a trusted mapping to this player’s final outcome. DeathInfo at `0x436CA70` describes a cause without proving elimination. ServerStats at `0x1F12CE0` carries timing. GameTestResults at `0x4393590` reports an internal test result.
+
 ### Before the display handler
 
 At `0x2B977BC` the factory constructs a TextPacket, then installs the dispatcher at `0x13921E58`. Its table at `0x103E4990` points to `0x2BBB620`. This thunk forwards the second argument unchanged, moves the handler into the first argument, takes the packet from the fourth argument and jumps to slot `+0x7C8`. It performs no comparison with the registered peer and supplies no independent server-only indicator. A different caller at `0x275F0DA` constructs a stack TextPacket and calls the same slot at `0x275F279`. Neither slot dispatch nor an empty sender field establishes who controlled the message. There is no verified source boundary for exposing a body, even with exact identity checks around the operation.
 
+### Structured command output
+
+The CommandOutput factory at `0x2B9D1E5` installs dispatcher `0x2BBC1F0`. Handler slot `+0x530` checks a guarded level and passes the origin data, sender argument and subclient to the resolver at `0x276D4C0`. It then uses the service at `handler+0xB0` to process output at `0x79F6C6C`. Local command paths at `0x2706821` and `0x27069B7` also reach that processor. Observing the common processor would lose the distinction. The typed path has no demonstrated Hive response correlated with an invocation created and owned by Auto RQ.
+
 ### Ordinary command ownership
 
-The UI obtains a reference at `0x1686249` before calling `0x772D4E0`. That path checks a live client guard, can move and reset its input string at `0x772DD04` and takes a second guarded instance via client slot `+0x468`. At `0x1241277` and `0x1241295` the getter reads `client+0x1E0` and acquires the guard reference. After another guard check the command path loads the service from `instance+0xD8` at `0x772DF33`. Guard failure can be fatal. The processor calls a provider through `service+8` at `0x27063BD` and reacquires the sender through virtual slot `+0xA40`. The ordinary UI owns its command storage and these references. The counted game update does not supply that ownership, a proven safe command phase, or an exclusive probe boundary. Reading a guard cannot substitute for acquiring it. No game function was called by the diagnostic.
+The UI obtains a reference at `0x1686249` before calling `0x772D4E0`. That path checks a live client guard, can move and reset its input string at `0x772DD04` and takes a second guarded instance via client slot `+0x468`. At `0x1241277` and `0x1241295` the getter reads `client+0x1E0` and acquires the guard reference. After another guard check the command path loads the service from `instance+0xD8` at `0x772DF33`. Guard failure can be fatal. The processor calls a provider through `service+8` at `0x27063BD` and reacquires the sender through virtual slot `+0xA40`. The provider getter at `0x27095F0` follows the instance back to the same network owner and its guarded level. Level methods at `0x2B49F30` and `0x2B4A210` test a flag and fetch a guarded sender. The diagnostic compares the provider and service with the instance, checks the service and level against the registered CommandOutput handler, and checks for a live sender guard and nonempty slot. It never follows the sender or calls the service.
+
+Both the UI and macro paths supply an owned client reference to `0x772D4E0`. The routine clears and releases that reference at `0x772E9FF`. The command context moves the player origin and releases it at `0x2714CD9`. The shared entry returns status at `0x772EA73` without exposing the invocation UUID. Other callers construct their own origins and command storage for specific UI actions. The counted update supplies neither the owned reference and storage nor a verified command phase. Matching read-only guards cannot substitute for ownership. No exclusive probe boundary or authenticated reply was established.
 
 The controller accepts decoded server system messages (`MessageOnly`, type 6) or plain titles (type 2) only after independent verification of server origin. A missing author alone is insufficient. Reject sender or platform identity, translation, filtered content and unknown shapes. No verified native receiver yet distinguishes these server-owned bodies from user-controlled text before exposing the body. The schema alone cannot supply that guarantee.
 
@@ -131,7 +170,7 @@ The text probe requires an accepted request, exclusive observation and a nonzero
 
 Run `python tests/visual/isolated.py build` for the native tests and `.\visual-test.ps1 -Scene Auto-Req -Frames 3` for the settings page. The latter uses the production Home registry. The editor test saves both settings to a temporary INI, reloads them and checks that the controller uses the persisted delay.
 
-`python tests/InspectBuildProfileTests.py` checks missing or changed executable evidence. The native screen fixtures pair a synthetic game and client, exercise valid and rejected connection states and verify that the unbound runtime stops after one check. A test receiver drives the same runtime through a probe, correlated reply, terminal result and one exact queue. The runtime verifies the current session before reading a snapshot, then rechecks the owner, settings, session and decision age before submission. A newly known exact mode can supersede an unnecessary probe. The binding must live through the counted callback drain.
+`python tests/InspectBuildProfileTests.py` checks missing or changed executable evidence. The native screen fixtures pair a synthetic game and client, exercise valid and rejected connection states and verify that the unbound runtime stops after one check. They reject mismatched service owners, provider back-references, handler levels and sender guards. They also cover both busy states, a changed model, malformed high bytes and an unverified session despite matching owner evidence. A test receiver drives the same runtime through a probe, correlated reply, terminal result and one exact queue. The runtime verifies the current session before reading a snapshot, then rechecks the owner, settings, session and decision age before submission. A newly known exact mode can supersede an unnecessary probe. The binding must live through the counted callback drain.
 
 The [queue command list](https://support.playhive.com/commands/) supplies 27 individual game and variant codes, including `SKY`, `SKY-DUOS`, `SKY-SQUADS`, `SKY-MEGA` and `BUILD-DUOSX`. Only one canonical code per destination is accepted. Explicit unavailability cancels the attempt. Random choices, hubs, unlisted variants and conflicting observations cannot trigger a queue request.
 

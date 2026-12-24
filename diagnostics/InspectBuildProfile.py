@@ -26,6 +26,29 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
     for slot, method in ((0x10, "kHandlerMethodRva"), (0x78, "kHandlerReadyRva"),
                          (0x98, "kHandlerEventRva")):
         check("Auto RQ " + method, constants["kHandlerTableRva"] + slot, struct.pack("<Q", image_base + constants[method]))
+    for label, slot, method in (
+            ("game getter", client_table + 0x1C8, 0x281020),
+            ("queue owner getter", 0x10346FC0 + 0x400, 0x1246090),
+            ("queue handler", constants["kHandlerTableRva"] + 0xB8, 0x7A11890),
+            ("queue dispatcher", 0x103E5780 + 8, 0x2BBD5B0),
+            ("queue owner", 0x103DD7E0, 0x2A6C280),
+            ("queue model", 0x103DE3F0, 0x2A520F0),
+            ("command provider", 0x103CB010 + 8, 0x27095F0),
+            ("command service", 0x103CB030, 0x27548C0),
+            ("level condition", 0x10483270 + 0x9E8, 0x2B49F30),
+            ("level sender", 0x10483270 + 0xA40, 0x2B4A210),
+            ("output dispatcher", 0x103E4E30 + 8, 0x2BBC1F0),
+            ("output handler", constants["kHandlerTableRva"] + 0x530, 0x79F6A80),
+            ("title dispatcher", 0x103E4F90 + 8, 0x2BBC4B0),
+            ("title handler", constants["kHandlerTableRva"] + 0x460, 0x7A16500)):
+        check("Auto RQ " + label, slot, struct.pack("<Q", image_base + method))
+    queue_cases = (0x7A11D18, 0x7A11E2E, 0x7A11D0A) + (0x7A11B88,) * 6
+    check("Auto RQ matchmaking transitions", 0x105DF0AC,
+          struct.pack("<9i", *(case - 0x105DF0AC for case in queue_cases)))
+    check("Auto RQ queue packet name", 0x10840359, b"ClientboundMatchmakingStatePacket\0")
+    check("Auto RQ queue packet ID", 0x897F140, bytes.fromhex("b8 61 01 00 00 c3"))
+    check("Auto RQ queue packet getters", 0x10622A38,
+          struct.pack("<QQ", image_base + 0x897F140, image_base + 0x897F150))
     check("Auto RQ wrapper", constants["kWrapperTableRva"] + 0x88, struct.pack("<Q", image_base + 0x2AEE7E0))
     check("Auto RQ descriptor", constants["kConnectorTableRva"] + 0x18,
           struct.pack("<Q", image_base + constants["kDescriptorGetterRva"]))
@@ -65,6 +88,8 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
                                ("request payload", 0x270641B, 0x89B64D0),
                                ("request construction", 0x2706429, 0x89B2790),
                                ("request command cleanup", 0x27064AE, 0x100E0EC0),
+                               ("local output", 0x2706821, 0x2715120),
+                               ("local output fallback", 0x27069B7, 0x2715120),
                                ("output construction", 0x27152B5, 0x89AFDA0)):
         check("Auto RQ " + name, site, b"\xe8" + struct.pack("<i", target - site - 5))
     # The type-6 branch is distinct before display. The client handler
@@ -76,6 +101,11 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
             ("instance guard", 0x1241295, "48 8b 47 10 48 85 c0 74 51 f0 ff 40 08 48 8b 72 08 0f 10 47 08"),
             ("command input move", 0x772DD04, "0f 10 06 0f 10 4e 10 0f 29 8d 90 00 00 00 0f 29 85 80 00 00 00 48 c7 46 10 00 00 00 00"),
             ("request provider", 0x27063BD, "48 8b 4b 08 48 8b 01 48 8b 40 08 ff 15 72 99 5e 0e"),
+            ("output origin type", 0x276D4F1, "0f b6 02 83 f8 05 74 08 85 c0 0f 85 bf 03 00 00"),
+            ("command guard release", 0x772E9FF, "49 8b 7e 08 41 0f 11 06 48 85 ff 74 67 f0 ff 4f 08"),
+            ("command status return", 0x772EA73, "89 f0 48 81 c4 80 01 00 00 5b 5f 5e 41 5c 41 5e 41 5f 5d c3"),
+            ("command origin release", 0x2714CD9, "48 8b 4d d8 48 85 c9 74 11 48 8b 01 48 8b 00 ba 01 00 00 00 ff 15 4d b0 5d 0e"),
+            ("title type", 0x7A1658C, "8b 46 30 8d 48 fa 83 f9 03 72 4b 83 c0 fe 83 f8 02 0f 87 d5 01 00 00 4c 8d 4e 38"),
             ("text variant", 0x79F6D46, "41 0f b6 80 e8 00 00 00 3c ff 0f 84 a9 10 00 00"),
             ("text type", 0x79F6D5C, "4d 8d a8 a0 00 00 00 41 80 b8 a0 00 00 00 01"),
             ("text translation", 0x79F6DC4, "c6 46 11 01 80 7e 30 00"),

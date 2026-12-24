@@ -223,27 +223,112 @@ namespace
             ScreenFixture::Store(session, 0x78, pointer(manager));
             session[0x70] = 2;
             Check(detailed() == Evidence::SessionMatched, "matching registered peer and singleton session");
-            bool ownerPresent = true;
-            const auto inspectOwner = [&] { return autoreq::profile::Inspect(client, game, true, &ownerPresent); };
-            Check(inspectOwner() == Evidence::SessionMatched && !ownerPresent, "no command owner inferred from host");
-            ScreenFixture::Store(fixture.client, 8, pointer(lifetime) + 16);
-            ScreenFixture::Store(fixture.client, 16, pointer(lifetime));
-            ScreenFixture::Store(instance, 8, pointer(lifetime) + 16);
-            ScreenFixture::Store(instance, 16, pointer(lifetime));
-            ScreenFixture::Store(instance, 0xD8, uintptr_t{1}); // Opaque. Must not be dereferenced.
-            Check(inspectOwner() == Evidence::SessionMatched && ownerPresent, "guarded owner slot is present");
-            instance[8] ^= 1;
-            Check(inspectOwner() == Evidence::SessionMatched && !ownerPresent, "reject a mismatched guard");
-            instance[8] ^= 1;
+            using namespace autoreq::profile;
+            Readiness result;
+            const auto inspectOwner = [&] { return Inspect(client, game, true, &result); };
+            Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Unknown &&
+                result.request == RequestState::Unknown, "no queue or command owner inferred from host");
+
+            std::array<unsigned char, 0x1A4> model{};
+            std::array<unsigned char, 0x10> service{}, provider{};
+            std::array<unsigned char, 0x239> level{};
+            std::array<unsigned char, 17> levelLifetime{};
+            levelLifetime[16] = 1;
+            const auto guard = [&](auto& object, size_t offset, auto& control)
+            {
+                ScreenFixture::Store(object, offset, pointer(control) + 16);
+                ScreenFixture::Store(object, offset + 8, pointer(control));
+            };
+            ScreenFixture::Store(fixture.game, kQueueOwnerOffset, pointer(model));
+            ScreenFixture::Store(model, 0, screens::moduleBase + kQueueOwnerTableRva);
+            ScreenFixture::Store(model, kQueueOffset, screens::moduleBase + kQueueTableRva);
+            guard(model, 8, lifetime);
+            guard(model, kQueueOffset + 8, lifetime);
+            Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Clear &&
+                result.request == RequestState::Unknown, "idle is not sufficient for a request");
+            guard(fixture.client, 8, lifetime);
+            guard(instance, 8, lifetime);
+            ScreenFixture::Store(instance, 0xD8, uintptr_t{1});
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Unknown,
+                "an unreadable service cannot satisfy the owner check");
+            ScreenFixture::Store(instance, 0xD8, pointer(service));
+            ScreenFixture::Store(service, 0, screens::moduleBase + kServiceTableRva);
+            ScreenFixture::Store(handler, 0xB0, pointer(service));
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Service,
+                "service without the same provider");
+            ScreenFixture::Store(instance, 0xD0, pointer(provider));
+            ScreenFixture::Store(service, 8, pointer(provider));
+            ScreenFixture::Store(provider, 0, screens::moduleBase + kProviderTableRva);
+            ScreenFixture::Store(provider, 8, pointer(instance));
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Provider,
+                "provider without a verified level");
+            handlerOwner[0x28] = 1;
+            guard(handlerOwner, 0x30, levelLifetime);
+            ScreenFixture::Store(handlerOwner, 0x40, pointer(level));
+            guard(handler, 0xB8, levelLifetime);
+            ScreenFixture::Store(handler, 0xC8, pointer(level));
+            ScreenFixture::Store(level, 0, screens::moduleBase + kLevelTableRva);
+            guard(level, 8, levelLifetime);
+            level[0x238] = 1;
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Level,
+                "current level without a guarded sender");
+            guard(level, 0x28, lifetime);
+            ScreenFixture::Store(level, 0x38, uintptr_t{1}); // Opaque sender slot, never followed.
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Sender,
+                "observed guarded sender slot");
+            Check(result.PrerequisitesMatch(Evidence::SessionMatched) &&
+                !result.PrerequisitesMatch(Evidence::HostUnverified) &&
+                !result.PrerequisitesMatch(Evidence::PeerMismatch) &&
+                !result.PrerequisitesMatch(Evidence::SessionUnverified),
+                "matching owner and queue cannot compensate for unverified identity");
+            Check(Inspect(client, game, false, &result) == Evidence::HostUnverified &&
+                result.queue == QueueState::Unknown && result.request == RequestState::Unknown,
+                "basic diagnostics never read or retain queue or command evidence");
+            for (auto byte : {&instance[8], &service[0], &service[8], &provider[0], &provider[8],
+                &handler[0xB0], &handler[0xB8], &handler[0xC8],
+                &handlerOwner[0x28], &handlerOwner[0x30], &level[0], &level[8], &levelLifetime[16],
+                &level[0x238], &level[0x28], &level[0x38]})
+            {
+                *byte ^= 1;
+                Check(inspectOwner() == Evidence::SessionMatched && !result.PrerequisitesMatch(Evidence::SessionMatched),
+                    "reject a broken command ownership chain");
+                *byte ^= 1;
+            }
+            guard(handlerOwner, 0x30, lifetime);
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Provider,
+                "a different live level guard fails the owner comparison");
+            guard(handlerOwner, 0x30, levelLifetime);
+            for (auto byte : {&model[0], &model[8], &model[kQueueOffset], &model[kQueueOffset + 8], &model[0x1A1]})
+            {
+                *byte ^= 1;
+                Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Unknown &&
+                    result.request == RequestState::Unknown, "reject a stale or malformed matchmaking model");
+                *byte ^= 1;
+            }
+            QueueSample idle, changed;
+            Check(idle.Read(game), "idle matchmaking sample");
+            for (unsigned value : {1u, 2u, 3u, 8u, 256u, UINT_MAX})
+            {
+                ScreenFixture::Store(model, 0x1A0, value);
+                const auto expected = value == 1 ? QueueState::Active :
+                    value == 2 ? QueueState::Advancing : QueueState::Unknown;
+                Check(inspectOwner() == Evidence::SessionMatched && result.queue == expected &&
+                    !result.PrerequisitesMatch(Evidence::SessionMatched) &&
+                    result.request == RequestState::Unknown, "busy or unknown queue vetoes further observation");
+                Check(!changed.Read(game) || !idle.Same(changed), "queue changed during a sample");
+            }
+            ScreenFixture::Store(model, 0x1A0, 0u);
             marker = 1;
-            Check(inspectOwner() != Evidence::SessionMatched && !ownerPresent, "do not query a local service");
+            Check(inspectOwner() != Evidence::SessionMatched && result.queue == QueueState::Unknown &&
+                result.request == RequestState::Unknown, "do not query a local service");
             marker = 0;
             for (auto byte : {&transport[0], &transport[0x2D8], &shared[0x168], &shared[0x178],
                 &manager[0x88], &head[0x19], &node[0x19], &node[0x20], &node[0x30], &node[0x40],
                 &session[0], &session[8], &session[0x70], &session[0x78]})
             {
                 *byte ^= 8;
-                Check(detailed() != Evidence::SessionMatched, "reject changed owner, peer or ambiguous session");
+                Check(inspectOwner() != Evidence::SessionMatched && result.queue == QueueState::Unknown &&
+                    result.request == RequestState::Unknown, "reject changed owner, peer or ambiguous session");
                 *byte ^= 8;
             }
             for (auto byte : {&connector[0x238], &connector[0x288], &connector[0x290], &registration[0], &lifetime[16]})

@@ -223,6 +223,21 @@ namespace
             ScreenFixture::Store(session, 0x78, pointer(manager));
             session[0x70] = 2;
             Check(detailed() == Evidence::SessionMatched, "matching registered peer and singleton session");
+            bool ownerPresent = true;
+            const auto inspectOwner = [&] { return autoreq::profile::Inspect(client, game, true, &ownerPresent); };
+            Check(inspectOwner() == Evidence::SessionMatched && !ownerPresent, "no command owner inferred from host");
+            ScreenFixture::Store(fixture.client, 8, pointer(lifetime) + 16);
+            ScreenFixture::Store(fixture.client, 16, pointer(lifetime));
+            ScreenFixture::Store(instance, 8, pointer(lifetime) + 16);
+            ScreenFixture::Store(instance, 16, pointer(lifetime));
+            ScreenFixture::Store(instance, 0xD8, uintptr_t{1}); // Opaque. Must not be dereferenced.
+            Check(inspectOwner() == Evidence::SessionMatched && ownerPresent, "guarded owner slot is present");
+            instance[8] ^= 1;
+            Check(inspectOwner() == Evidence::SessionMatched && !ownerPresent, "reject a mismatched guard");
+            instance[8] ^= 1;
+            marker = 1;
+            Check(inspectOwner() != Evidence::SessionMatched && !ownerPresent, "do not query a local service");
+            marker = 0;
             for (auto byte : {&transport[0], &transport[0x2D8], &shared[0x168], &shared[0x178],
                 &manager[0x88], &head[0x19], &node[0x19], &node[0x20], &node[0x30], &node[0x40],
                 &session[0], &session[8], &session[0x70], &session[0x78]})

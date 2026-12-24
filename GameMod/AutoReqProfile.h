@@ -445,6 +445,22 @@ namespace autoreq::profile
         0x46, 0x02, 0x01, 0x89, 0x46, 0x40
     };
 
+    // Text-specific factory dispatch and the ordinary command UI's guarded
+    // instance getter. These landmarks do not authorize a call or a hook.
+    constexpr uintptr_t kTextDispatchRva = 0x2BBB620;
+    constexpr unsigned char kTextDispatchBytes[] = {
+        0x4C, 0x89, 0xC1, 0x4D, 0x8B, 0x01, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x80, 0xC8, 0x07, 0x00, 0x00,
+        0x4C, 0x8B, 0x0D, 0x09, 0x47, 0x13, 0x0E, 0x49, 0xFF, 0xE1
+    };
+    constexpr uintptr_t kInstanceGetterRva = 0x1241277;
+    constexpr unsigned char kInstanceGetterBytes[] = {
+        0x48, 0x8B, 0xB9, 0xE0, 0x01, 0x00, 0x00, 0x48, 0x85, 0xFF, 0x0F, 0x84, 0x90, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kCommandOwnerRva = 0x772DF2C;
+    constexpr unsigned char kCommandOwnerBytes[] = {
+        0x48, 0x8B, 0x85, 0xD0, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x98, 0xD8, 0x00, 0x00, 0x00
+    };
+
     inline bool Matches(uintptr_t base)
     {
         return base && base == screens::moduleBase && screens::profileValid &&
@@ -455,6 +471,12 @@ namespace autoreq::profile
             screens::Slot(base, kHandlerTableRva, 0x10, kHandlerMethodRva) &&
             screens::Slot(base, kHandlerTableRva, 0x78, kHandlerReadyRva) &&
             screens::Slot(base, kHandlerTableRva, 0x98, kHandlerEventRva) &&
+            screens::Slot(base, kHandlerTableRva, 0x7C8, 0x79F6D20) &&
+            screens::Slot(base, 0x103E4990, 8, kTextDispatchRva) &&
+            screens::Code(base, kTextDispatchRva, kTextDispatchBytes) &&
+            screens::Slot(base, screens::kClientVtableRva, 0x468, 0x1241270) &&
+            screens::Code(base, kInstanceGetterRva, kInstanceGetterBytes) &&
+            screens::Code(base, kCommandOwnerRva, kCommandOwnerBytes) &&
             screens::Slot(base, kHandlerTableRva, 0x28, 0x7A1F010) &&
             screens::Slot(base, kWrapperTableRva, 0x88, 0x2AEE7E0) &&
             screens::Slot(base, kConnectorTableRva, 0x18, kDescriptorGetterRva) &&
@@ -721,15 +743,36 @@ namespace autoreq::profile
         return inspectSignalling ? InspectSession(active) : Evidence::HostUnverified;
     }
 
-    inline Evidence Inspect(uintptr_t client, uintptr_t game, bool inspectSignalling = false)
+    struct RequestOwner
     {
+        uintptr_t clientGuard = 0, instanceGuard = 0, service = 0;
+
+        bool Present(uintptr_t client, uintptr_t instance)
+        {
+            // Observe the two live guards and slot only. The game also
+            // acquires references. Never dereference or call this service.
+            return Live(client, 8, clientGuard) && Live(instance, 8, instanceGuard) &&
+                Field(instance, 0xD8, service) && service;
+        }
+    };
+
+    inline Evidence Inspect(uintptr_t client, uintptr_t game, bool inspectSignalling = false,
+        bool* requestOwnerPresent = nullptr)
+    {
+        if (requestOwnerPresent) *requestOwnerPresent = false;
         Connection before, after;
         Handler first, second;
         if (!Connected(client, game, before) || before.local) return Evidence::MissingHandler;
         const auto status = Sample(client, first, inspectSignalling);
+        RequestOwner opening, closing;
+        const bool present = requestOwnerPresent && status == Evidence::SessionMatched &&
+            opening.Present(client, first.instance) && screens::AllowsShortcuts() &&
+            closing.Present(client, first.instance) && opening.clientGuard == closing.clientGuard &&
+            opening.instanceGuard == closing.instanceGuard && opening.service == closing.service;
         if (!screens::AllowsShortcuts() || status != Sample(client, second, inspectSignalling) || !first.Same(second) ||
             !Connected(client, game, after) || after.local || before.attempt != after.attempt)
             return Evidence::MissingHandler;
+        if (requestOwnerPresent) *requestOwnerPresent = present;
         return status;
     }
 }

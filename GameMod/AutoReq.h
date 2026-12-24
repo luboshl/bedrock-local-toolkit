@@ -258,7 +258,7 @@ namespace autoreq
         std::string_view command_, pending_, awaiting_;
         Invocation probe_;
         uint64_t serverFence_ = 0;
-        std::string_view candidate_, team_, winner_;
+        std::string_view team_, winner_;
         Result terminal_;
         bool tracking_ = false, probeOffered_ = false, resultsSeen_ = false, issued_ = false;
         bool replaySeen_ = false, dispatching_ = false;
@@ -272,7 +272,7 @@ namespace autoreq
             command_ = pending_ = awaiting_ = {};
             probe_ = {};
             serverFence_ = 0;
-            winner_ = team_ = candidate_ = {};
+            winner_ = team_ = {};
             terminal_ = {};
         }
 
@@ -330,16 +330,8 @@ namespace autoreq
         {
             if (serverFence_ && nowMs - probeAt_ >= kProbeTimeoutMs)
             {
-                if (candidate_.empty())
-                {
-                    trace_.Note("stage=probe decision=timeout", nowMs - probeAt_);
-                    return false;
-                }
-                if (!command_.empty() && command_ != candidate_) return false;
-                trace_.Note("stage=probe decision=unique", nowMs - probeAt_, candidate_);
-                command_ = candidate_;
-                candidate_ = {};
-                serverFence_ = 0;
+                trace_.Note("stage=probe decision=timeout", nowMs - probeAt_);
+                return false;
             }
             const auto& replay = frame.replay;
             if (replay.state == ReplayState::ServerAdvancing)
@@ -352,8 +344,11 @@ namespace autoreq
             if (frame.phase == Phase::Results)
             {
                 const bool server = replay.state == ReplayState::ServerEligible;
-                if (replay.session != session_ || replay.match != match_ ||
-                    (!server && replay.state != ReplayState::Unavailable && replay.state != ReplayState::Offered))
+                // No replay indication is required. An explicit veto, a
+                // withdrawn offer or a failed snapshot still cancels work.
+                const bool silent = replay.state == ReplayState::Unknown && !replay.session && !replay.match;
+                if (!silent && (replay.session != session_ || replay.match != match_ ||
+                    (!server && replay.state != ReplayState::Unavailable && replay.state != ReplayState::Offered)))
                     return false;
                 if (server && (!replay.source.Valid() || command_.empty() ||
                     QueueCommand(replay.eligibleCode) != command_))
@@ -361,7 +356,7 @@ namespace autoreq
                     trace_.Note("stage=queue decision=eligibility-unverified");
                     return false;
                 }
-                if (replaySeen_ && replay.state == ReplayState::Unavailable)
+                if (replay.state == ReplayState::Unavailable || (replaySeen_ && silent))
                 {
                     trace_.Note("stage=queue decision=eligibility-lost");
                     return false;
@@ -398,21 +393,21 @@ namespace autoreq
                     trace_.Note("stage=reply decision=uncorrelated");
                     return false;
                 }
-                if (!candidate_.empty() || reply.candidates != 1)
+                if (reply.candidates != 1)
                 {
                     trace_.Note("stage=reply decision=ambiguous", nowMs - probeAt_);
                     return false;
                 }
                 trace_.Note("stage=reply decision=in-window", nowMs - probeAt_);
-                candidate_ = ConnectionCommand(reply.text, trace_, ReplySource::System);
-                if (candidate_.empty()) return false;
+                const auto next = ConnectionCommand(reply.text, trace_, ReplySource::System);
+                if (next.empty() || (!command_.empty() && next != command_)) return false;
+                command_ = next;
+                // Close the fence now. A second reply before submission
+                // is unsolicited and cancels this match, even if identical.
+                serverFence_ = 0;
+                trace_.Note("stage=probe decision=accepted", nowMs - probeAt_, command_);
             }
-            if (serverFence_)
-            {
-                // Wait out the entire reply window before trusting uniqueness.
-                if (frame.phase != Phase::Playing || (!candidate_.empty() && !command_.empty() &&
-                    candidate_ != command_)) return false;
-            }
+            if (serverFence_ && frame.phase != Phase::Playing) return false;
             if (frame.output)
             {
                 const auto& output = *frame.output;
@@ -451,7 +446,7 @@ namespace autoreq
 
         bool Ready(const Settings& settings, const Frame& frame, uint64_t nowMs) const
         {
-            return terminal_.match && !command_.empty() && frame.phase == Phase::Results && replaySeen_ &&
+            return terminal_.match && !command_.empty() && frame.phase == Phase::Results &&
                 nowMs - finishedAt_ >= settings.delaySeconds * 1000ULL;
         }
 
@@ -485,6 +480,7 @@ namespace autoreq
             if (!issued_ && !command_.empty()) return false; // The probe just became redundant.
             dispatching_ = true;
             Submission receipt(false);
+            if (issued_) trace_.Note("stage=queue decision=consumed", nowMs - finishedAt_, request);
             try { receipt = submit(request); }
             catch (...) { Cancel(); }
             dispatching_ = false;

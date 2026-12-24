@@ -52,6 +52,8 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
                                ("join verifier factory", 0x126580A, 0x2AEC3A0),
                                ("join continuation", 0x1265C71, 0x123D5A0),
                                ("transfer destination", 0x7A0FF8B, 0xA475D0),
+                               ("text factory", 0x2B977BC, 0x60A0120),
+                               ("stack text construction", 0x275F0DA, 0x60A35B0),
                                ("system display", 0x79F79CE, 0x1C39A20),
                                ("local command display", 0x772DE5C, 0x1C39A20),
                                ("local origin display", 0x772E18B, 0x1C39A20),
@@ -68,6 +70,12 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
     # The type-6 branch is distinct before display. The client handler
     # itself doesn't retain its second argument through the switch.
     for name, site, expected in (
+            ("text dispatcher registration", 0x2B977C1, "48 8d 05 90 a6 d8 10 48 89 47 30"),
+            ("stack text call", 0x275F263, "48 8b 41 10 48 83 c1 10 48 8b 80 c8 07 00 00 4c 8d 45 b0 48 89 f2"),
+            ("command UI guard", 0x1686249, "48 8b 48 50 48 85 c9 74 08 f0 ff 41 08 48 8b 58 50 48 8b 48 48"),
+            ("instance guard", 0x1241295, "48 8b 47 10 48 85 c0 74 51 f0 ff 40 08 48 8b 72 08 0f 10 47 08"),
+            ("command input move", 0x772DD04, "0f 10 06 0f 10 4e 10 0f 29 8d 90 00 00 00 0f 29 85 80 00 00 00 48 c7 46 10 00 00 00 00"),
+            ("request provider", 0x27063BD, "48 8b 4b 08 48 8b 01 48 8b 40 08 ff 15 72 99 5e 0e"),
             ("text variant", 0x79F6D46, "41 0f b6 80 e8 00 00 00 3c ff 0f 84 a9 10 00 00"),
             ("text type", 0x79F6D5C, "4d 8d a8 a0 00 00 00 41 80 b8 a0 00 00 00 01"),
             ("text translation", 0x79F6DC4, "c6 46 11 01 80 7e 30 00"),
@@ -80,6 +88,8 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
             ("owned origin move", 0x2714CA1, "49 8b 08 4c 89 45 f0 49 c7 00 00 00 00 00"),
             ("sender result", 0x270645B, "8b 05 4b 03 2d 11 89 06")):
         check("Auto RQ " + name, site, bytes.fromhex(expected))
+    check("Auto RQ guarded client instance", client_table + 0x468, struct.pack("<Q", image_base + 0x1241270))
+    check("Auto RQ text dispatcher", 0x103E4998, struct.pack("<Q", image_base + 0x2BBB620))
     check("Auto RQ system case", 0x105DEFEC + 6 * 4, struct.pack("<i", 0x79F795F - 0x105DEFEC))
     check("Auto RQ text handler", constants["kHandlerTableRva"] + 0x7C8, struct.pack("<Q", image_base + 0x79F6D20))
     check("Auto RQ transfer handler", constants["kHandlerTableRva"] + 0x478, struct.pack("<Q", image_base + 0x7A0F870))
@@ -178,8 +188,8 @@ def inspect(path, compare_reference=False):
         result["autoReq"] = {
             "staticEvidenceMatches": all(item["matches"] for item in checks[start:]),
             "liveBindingAvailable": False,
-            "missing": ["transfer-safe Hive session", "verified server-only event source",
-                        "match result and replay source", "owned request binding"],
+            "missing": ["verified server-only event source",
+                        "match result and transition source", "owned request binding"],
         }
     def code_contexts(header, feature, matcher):
         constants, arrays = source(header)

@@ -110,14 +110,17 @@ namespace
             controller = {};
             controller.Update(enabled, Playing("SKY-DUOS"), 0);
             frame = Results(outcome);
-            frame.replay.state = ReplayState::Unavailable;
+            frame.replay = {};
             frame.result = {4, 7, outcome, ResultSource::TeamResults};
             Check(controller.Update(enabled, frame, 3000).command.empty() &&
                 controller.Update(enabled, frame, 4999).command.empty(), "delay starts on first matching result");
             frame.result = {};
-            Check(controller.Update(enabled, frame, 5010).command.empty(), "wait for the actual replay control");
-            frame.replay.state = ReplayState::Offered;
-            Check(controller.Update(enabled, frame, 5020).command == "/q SKY-DUOS", "one replay request");
+            const auto decision = controller.Update(enabled, frame, 5000);
+            unsigned attempts = 0;
+            Check(decision.command == "/q SKY-DUOS" && !controller.TryDispatch(decision, enabled, frame, 5001,
+                [&](std::string_view) { ++attempts; return false; }) && attempts == 1 &&
+                !controller.TryDispatch(decision, enabled, frame, 5002, Accept),
+                "no replay UI required and an unconfirmed attempt consumes this match");
             Check(controller.Update(enabled, Results(outcome), 8000).command.empty() &&
                 controller.Update(enabled, Playing("SKY-DUOS"), 8100).command.empty() &&
                 controller.Update(enabled, Results(outcome), 12000).command.empty(),
@@ -295,8 +298,45 @@ namespace
             "a unique timely reply matures on the first results frame and duplicates do not restart delay");
         Check(traceText.find("decision=in-window elapsed_ms=4999") != std::string::npos &&
             traceText.find("source=system prefix=matched digits=2 code=SKY-DUOS") != std::string::npos &&
-            traceText.find("decision=unique elapsed_ms=5000") != std::string::npos &&
+            traceText.find("decision=accepted elapsed_ms=4999") != std::string::npos &&
             traceText.find("DUOS42") == std::string::npos, "trace probe timing and redact the instance");
+        auto early = waiting;
+        early.Update(enabled, reply, 101);
+        auto silent = end;
+        silent.replay = {};
+        Check(early.Update(enabled, silent, 102).command.empty() &&
+            early.Update(enabled, silent, 2101).command.empty() &&
+            early.Update(enabled, silent, 2102).command == "/q SKY-DUOS",
+            "system reply and own team elimination need no replay offer or wait for the probe deadline");
+        for (int reason = 0; reason < 5; ++reason)
+        {
+            auto interrupted = waiting;
+            interrupted.Update(enabled, reply, 101);
+            interrupted.Update(enabled, silent, 102);
+            auto fresh = silent;
+            fresh.teamEvent.reset();
+            switch (reason)
+            {
+            case 0: fresh.replay.state = ReplayState::ServerAdvancing; break;
+            case 1: fresh.replay = {4, 7, ReplayState::Unavailable}; break;
+            case 2: fresh.phase = Phase::Left; break;
+            case 3: fresh.reply = reply.reply; break;
+            case 4: fresh.verifiedHive = false; break;
+            }
+            const auto due = interrupted.Update(enabled, silent, 2102);
+            unsigned sent = 0;
+            Check(!due.command.empty() && !interrupted.TryDispatch(due, enabled, fresh, 2103,
+                [&](std::string_view) { ++sent; return true; }) && !sent &&
+                interrupted.Update(enabled, silent, 2104).command.empty(),
+                "last-moment veto, transfer, duplicate or departure cancels a combined team result");
+        }
+        auto conflict = waiting;
+        conflict.Update(enabled, reply, 101);
+        auto different = reply;
+        different.reply->text = "You are connected to server name SKY1";
+        ++different.reply->sequence;
+        conflict.Update(enabled, different, 102);
+        Check(conflict.Update(instant, silent, 103).command.empty(), "conflicting reply retires the match");
         for (int reason = 0; reason < 21; ++reason)
         {
             auto test = waiting;

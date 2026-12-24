@@ -213,6 +213,7 @@ namespace autoreq
                     if (now < checkedAt || now - decidedAt > kDispatchWindowMs ||
                         now - refreshed_.load() > 1000 || revision != Requested())
                         return false;
+                    trace_.Note("stage=dispatch decision=handoff", now - decidedAt, command);
                     auto receipt = binding_->Submit(session, decision.match, Request(command));
                     return current() ? receipt : Submission(false);
                 });

@@ -2856,6 +2856,7 @@ namespace
         const auto host = menupresent::window.load();
         bool local = false;
         using autoreq::profile::Evidence;
+        bool requestOwnerPresent = false;
         Evidence evidence = Evidence::MissingHandler;
         const auto owner = [&](uintptr_t client)
         {
@@ -2870,7 +2871,7 @@ namespace
                 nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
                     fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
                 autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance, local);
-            if (valid) evidence = autoreq::profile::Inspect(client, instance, g_autoReqLogging.load());
+            if (valid) evidence = autoreq::profile::Inspect(client, instance, g_autoReqLogging.load(), &requestOwnerPresent);
             return valid;
         };
         const auto status = g_autoReq.Update(g_settingsRevision.load(), screens::client.load(), owner, GetTickCount64);
@@ -2890,8 +2891,8 @@ namespace
                 case Evidence::SignalMismatch:
                 case Evidence::PeerMismatch:
                 case Evidence::SessionUnverified:
-                case Evidence::SessionMatched:
                 case Evidence::HostUnverified: text = "auto-rq-offline-host-unverified\r\n"; break;
+                case Evidence::SessionMatched: text = "auto-rq-offline-binding-unavailable\r\n"; break;
                 }
             }
             if (local) kAutoReqTrace.Note("stage=identity decision=local-server");
@@ -2908,7 +2909,11 @@ namespace
             case Evidence::PeerMismatch: kAutoReqTrace.Note("stage=identity decision=peer-mismatch"); break;
             case Evidence::SessionUnverified: kAutoReqTrace.Note("stage=identity decision=session-unverified"); break;
             case Evidence::SessionMatched:
-                kAutoReqTrace.Note("stage=identity host=official session=matched decision=continuity-unverified"); break;
+                kAutoReqTrace.Note("stage=identity host=official session=matched decision=binding-unavailable");
+                kAutoReqTrace.Note("stage=receiver decision=origin-unverified");
+                if (requestOwnerPresent) kAutoReqTrace.Note("stage=request owner=present decision=lifetime-unverified");
+                else kAutoReqTrace.Note("stage=request decision=owner-unverified");
+                break;
             }
             if (g_verboseDiagnostics && !g_statusLogPath.empty())
                 g_diagnosticWriter.Submit(g_statusLogPath.c_str(), text, std::strlen(text));

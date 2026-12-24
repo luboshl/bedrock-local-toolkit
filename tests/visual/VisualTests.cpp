@@ -307,7 +307,10 @@ namespace
         auto home = SampleView(Page::Home, blur);
 #ifdef VISUAL_SNEAK
         auto overflow = Controls(Page::Home);
-#ifdef VISUAL_AUTO_REQ
+#ifdef VISUAL_TABS
+        home.values[MenuAutoReq] = L"Offline only";
+        home.values[MenuPacks] = L"Browse packs only";
+#elif defined(VISUAL_AUTO_REQ)
         if (scene == L"auto-req")
         {
             overflow.push_back(MenuAutoReq);
@@ -316,6 +319,10 @@ namespace
 #endif
         if (scene == L"home-scroll")
         {
+#ifdef VISUAL_TABS
+            overflow.push_back(MenuDay);
+            overflow.push_back(MenuBright);
+#endif
             overflow.push_back(Settings); // Stand-in for the next module, only in this fixture.
             home.navigation.home = overflow;
             home.enabled[MenuSneak] = true;
@@ -363,6 +370,9 @@ namespace
             const auto general = Settings;
 #endif
             const auto tile =
+#ifdef VISUAL_TABS
+                scene == L"packs" ? MenuPacks :
+#endif
 #ifdef VISUAL_SNEAK
                 scene == L"sneak" ? MenuSneak :
 #endif
@@ -379,6 +389,26 @@ namespace
         }
 
         auto view = page == Page::Home ? home : SampleView(page, blur);
+#ifdef VISUAL_TABS
+        if (scene == L"navigation" || scene == L"module-toggle" || scene == L"binding")
+        {
+            if (scene != L"binding") view = home;
+            SwitchMotion motion;
+            motion.Sample(view, 0);
+            if (scene == L"navigation") view.navigation.Show(Page::Favorites);
+            else if (scene == L"binding") view.values[ActivationKey] = L"J";
+            else view.enabled[MenuZoom] = false;
+            motion.Sample(view, 0);
+            motion.Sample(view, t * 155);
+        }
+        if (scene == L"packs")
+        {
+            view.packs = {L"Live switching unavailable", L"Development folder / Glass", L"Development folder / Lanterns",
+                L"Resource folder / Base", L"Resource folder / Incomplete", L"Resource folder / Items",
+                L"Resource folder / Sky", L"Resource folder / Stone", L"Resource folder / Terrain", L"Resource folder / Water"};
+            view.navigation.packRows = int(view.packs.size());
+        }
+#endif
 #ifdef VISUAL_MAIN_COLOR
         if (scene == L"main-color")
         {
@@ -387,6 +417,9 @@ namespace
         }
 #endif
         float scroll = 0;
+#ifdef VISUAL_TABS
+        if (scene == L"packs") scroll = t * Layout(width, height, view.navigation).maxScroll;
+#endif
 #ifdef VISUAL_AUTO_REQ
         if (scene == L"auto-req")
         {
@@ -400,6 +433,10 @@ namespace
             motion.Sample(view, t * 120);
             view.values[RequeueDelay] = std::to_wstring(std::lround(30 * t));
             view.progress[RequeueDelay] = t;
+#ifdef VISUAL_TABS
+            view.dragging = RequeueDelay;
+            motion.Sample(view, t * 120);
+#endif
         }
 #endif
 #ifdef VISUAL_SNEAK
@@ -409,7 +446,7 @@ namespace
             const Layout grid(width, height, view.navigation, scroll);
             Require(grid.maxScroll == WHEEL_DELTA && grid.items[0].rect.Equals(start.items[0].rect),
                 "Home should overflow by one row below the fixed avatar");
-            if (t == 1) Require(hit(grid, Settings) == 7, "Cannot reach last Home tile");
+            if (t == 1) Require(hit(grid, Settings) == int(overflow.size()) - 1, "Cannot reach last Home tile");
         }
         if (scene == L"sneak")
         {
@@ -757,6 +794,9 @@ int wmain(int argc, wchar_t** argv)
         scenes.emplace_back(L"sneak");
 #ifdef VISUAL_AUTO_REQ
         scenes.emplace_back(L"auto-req");
+#ifdef VISUAL_TABS
+        for (auto scene : {L"navigation", L"packs", L"module-toggle", L"binding"}) scenes.emplace_back(scene);
+#endif
 #endif
 #endif
 #endif
@@ -774,7 +814,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"auto-req" || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"packs" || scene == L"navigation" || scene == L"module-toggle" || scene == L"binding" || scene == L"auto-req" || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"open-press" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)

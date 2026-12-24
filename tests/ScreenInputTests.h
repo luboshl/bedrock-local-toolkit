@@ -4,7 +4,7 @@ namespace
 {
     struct ScreenFixture
     {
-        std::array<unsigned char, screens::kClientStackOffset + sizeof(uintptr_t)> client{};
+        std::array<unsigned char, autoreq::profile::kPresentOffset + 1> client{};
         std::array<unsigned char, screens::kGameStackOffset + sizeof(uintptr_t)> game{};
         std::array<unsigned char, screens::kStackCountOffset + sizeof(uint32_t)> local{}, global{};
         std::array<screens::SceneEntry, 4> entries{};
@@ -88,6 +88,404 @@ namespace
             screens::profileValid = false;
         }
     };
+
+    void TestAutoReqUpdate()
+    {
+        using Status = autoreq::RuntimeStatus;
+        using namespace autoreq;
+        ScreenFixture fixture;
+        const auto client = reinterpret_cast<uintptr_t>(fixture.client.data());
+        const auto game = reinterpret_cast<uintptr_t>(fixture.game.data());
+        bool local = false;
+        auto owner = [&](uintptr_t address) { return AutoReqClientEligible(address, game, local); };
+        ScreenFixture::Store(fixture.client, 0x98, screens::moduleBase + autoreq::profile::kLocalTableRva);
+        auto& present = fixture.client[autoreq::profile::kPresentOffset];
+        auto& marker = fixture.client[autoreq::profile::kLocalOffset];
+        present = 1;
+        auto state = [&](uint32_t value)
+        {
+            ScreenFixture::Store(fixture.client, autoreq::profile::kStateOffset, value);
+        };
+        for (auto value : {0u, 1u, 2u, 4u, 256u, UINT32_MAX})
+        {
+            state(value);
+            Check(!owner(client), "unknown or transitional connection state cannot authorize observation");
+        }
+        state(3);
+        Check(owner(client) && !local && !AutoReqClientEligible(client, game + 8, local) &&
+            !autoreq::profile::Matches(screens::moduleBase), "only paired objects pass, synthetic code fails the profile");
+        for (unsigned value = 0; value <= 255; ++value)
+        {
+            present = static_cast<uint8_t>(value);
+            Check(owner(client) == (value == 1) && !local, "only an engaged record can pass");
+            present = 1;
+            marker = static_cast<uint8_t>(value);
+            Check(owner(client) == (value == 0) && local == (value == 1),
+                "local and malformed flags veto the check with distinct reasons");
+            marker = 0;
+        }
+        fixture.client[0x98] ^= 1;
+        Check(!owner(client), "a mismatched local launcher interface invalidates the record");
+        fixture.client[0x98] ^= 1;
+        auto& bypass = fixture.client[autoreq::profile::kStateOffset + 4];
+        bypass = 1;
+        Check(!owner(client), "a bypassed lifecycle notification invalidates the sample");
+        bypass = 0;
+        fixture.SetName("chat_screen");
+        Check(!owner(client), "chat vetoes a connected client");
+        fixture.SetName("hud_screen");
+
+        {
+            using autoreq::profile::Evidence;
+            std::array<unsigned char, 0x110> instance{};
+            std::array<unsigned char, 0x61> handlerOwner{};
+            std::array<unsigned char, 0x431> handler{};
+            std::array<unsigned char, 17> lifetime{};
+            auto check = [&] { return autoreq::profile::Inspect(client, game); };
+            const auto pointer = [](auto& object) { return reinterpret_cast<uintptr_t>(object.data()); };
+            Check(check() == Evidence::MissingHandler, "the lifecycle alone supplies no handler");
+            ScreenFixture::Store(fixture.client, 0x1E0, pointer(instance));
+            ScreenFixture::Store(instance, 0xE0, pointer(handlerOwner));
+            ScreenFixture::Store(handlerOwner, 0x50, pointer(handler));
+            ScreenFixture::Store(handler, 0, screens::moduleBase + autoreq::profile::kHandlerTableRva);
+            ScreenFixture::Store(handler, 8, pointer(lifetime) + 16);
+            ScreenFixture::Store(handler, 16, pointer(lifetime));
+            ScreenFixture::Store(handler, 0x60, client);
+            lifetime[16] = handler[0x430] = 1;
+            Check(check() == Evidence::MissingPeer, "owned handler is insufficient");
+            handler[0x3C8] = 3;
+            handler[0x330] = 1;
+            Check(check() == Evidence::MissingPeer, "empty peer cannot match");
+            ScreenFixture::Store(handler, 0x320, uint64_t{0x0123456789ABCDEF});
+            Check(check() == Evidence::MissingConnector, "peer has no network registration");
+            std::array<unsigned char, 0x208> network{};
+            std::array<unsigned char, 0x98> wrapper{};
+            std::array<unsigned char, 0x298> connector{};
+            std::array<unsigned char, 8> registration{};
+            ScreenFixture::Store(handlerOwner, 0, pointer(network));
+            ScreenFixture::Store(instance, 0x108, pointer(network));
+            ScreenFixture::Store(network, 0, screens::moduleBase + autoreq::profile::kNetworkTableRva);
+            ScreenFixture::Store(network, 0x20, screens::moduleBase + autoreq::profile::kNetworkSubTableRva);
+            ScreenFixture::Store(network, 0x200, pointer(registration));
+            ScreenFixture::Store(registration, 0, pointer(handler));
+            ScreenFixture::Store(network, 0x120, pointer(wrapper));
+            ScreenFixture::Store(wrapper, 0, screens::moduleBase + autoreq::profile::kWrapperTableRva);
+            ScreenFixture::Store(wrapper, 0x68, pointer(lifetime) + 16);
+            ScreenFixture::Store(wrapper, 0x70, pointer(lifetime));
+            ScreenFixture::Store(wrapper, 0x90, pointer(connector));
+            ScreenFixture::Store(connector, 0, screens::moduleBase + autoreq::profile::kConnectorTableRva);
+            ScreenFixture::Store(connector, 0x68, pointer(lifetime) + 16);
+            ScreenFixture::Store(connector, 0x70, pointer(lifetime));
+            connector[0x250] = 2;
+            Check(check() == Evidence::HostUnverified, "active remote peer does not identify The Hive");
+            connector[0x238] = 1;
+            connector[0x23A] = 0x7f; // Unrelated bytes after the 16-bit selector.
+            char url[] = "https://eu.nethernet.playhive.com:19132";
+            ScreenFixture::Store(connector, 0x278, reinterpret_cast<uintptr_t>(url));
+            ScreenFixture::Store(connector, 0x288, sizeof(url) - 1);
+            ScreenFixture::Store(connector, 0x290, size_t{47});
+            const auto detailed = [&] { return autoreq::profile::Inspect(client, game, true); };
+            Check(check() == Evidence::HostUnverified && detailed() == Evidence::MissingSignal,
+                "explicit signalling check cannot prove the accepted peer");
+            std::array<unsigned char, 0x2E8> transport{};
+            std::array<unsigned char, 0x1A0> shared{};
+            std::array<unsigned char, 0x90> manager{};
+            std::array<unsigned char, 0x20> head{};
+            std::array<unsigned char, 0x48> node{};
+            std::array<unsigned char, 0x80> session{};
+            std::array<unsigned char, 8> list{};
+            ScreenFixture::Store(connector, 0xE8, pointer(transport));
+            ScreenFixture::Store(transport, 0, screens::moduleBase + autoreq::profile::kTransportTableRva);
+            ScreenFixture::Store(transport, 0x2D8, pointer(shared) + 16);
+            ScreenFixture::Store(transport, 0x2E0, pointer(shared));
+            shared[8] = 1;
+            ScreenFixture::Store(shared, 16, screens::moduleBase + autoreq::profile::kSignalTableRva);
+            Check(detailed() == Evidence::SignalMismatch, "missing active signalling URL");
+            std::memcpy(&shared[0x180], &connector[0x278], 32);
+            Check(detailed() == Evidence::PeerMismatch, "a URL cannot prove the typed peer");
+            std::memcpy(&shared[0x168], &handler[0x320], 8);
+            shared[0x178] = 1;
+            Check(detailed() == Evidence::SessionUnverified, "typed peer alone cannot prove transport state");
+            ScreenFixture::Store(transport, 0x40, pointer(manager));
+            ScreenFixture::Store(manager, 0x80, pointer(head));
+            manager[0x88] = 1;
+            head[0x19] = 1;
+            ScreenFixture::Store(head, 8, pointer(node));
+            ScreenFixture::Store(node, 8, pointer(head));
+            std::memcpy(&node[0x20], &handler[0x320], 8);
+            node[0x30] = 1;
+            ScreenFixture::Store(node, 0x38, pointer(list));
+            ScreenFixture::Store(node, 0x40, pointer(list) + 8);
+            ScreenFixture::Store(list, 0, pointer(session));
+            ScreenFixture::Store(session, 0, screens::moduleBase + autoreq::profile::kSessionTableRva);
+            ScreenFixture::Store(session, 8, pointer(lifetime) + 16);
+            ScreenFixture::Store(session, 16, pointer(lifetime));
+            ScreenFixture::Store(session, 0x78, pointer(manager));
+            session[0x70] = 2;
+            Check(detailed() == Evidence::SessionMatched, "matching registered peer and singleton session");
+            using namespace autoreq::profile;
+            Readiness result;
+            const auto inspectOwner = [&] { return Inspect(client, game, true, &result); };
+            Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Unknown &&
+                result.request == RequestState::Unknown, "no queue or command owner inferred from host");
+
+            std::array<unsigned char, 0x1A4> model{};
+            std::array<unsigned char, 0x10> service{}, provider{};
+            std::array<unsigned char, 0x239> level{};
+            std::array<unsigned char, 17> levelLifetime{};
+            levelLifetime[16] = 1;
+            const auto guard = [&](auto& object, size_t offset, auto& control)
+            {
+                ScreenFixture::Store(object, offset, pointer(control) + 16);
+                ScreenFixture::Store(object, offset + 8, pointer(control));
+            };
+            ScreenFixture::Store(fixture.game, kQueueOwnerOffset, pointer(model));
+            ScreenFixture::Store(model, 0, screens::moduleBase + kQueueOwnerTableRva);
+            ScreenFixture::Store(model, kQueueOffset, screens::moduleBase + kQueueTableRva);
+            guard(model, 8, lifetime);
+            guard(model, kQueueOffset + 8, lifetime);
+            Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Clear &&
+                result.request == RequestState::Unknown, "idle is not sufficient for a request");
+            guard(fixture.client, 8, lifetime);
+            guard(instance, 8, lifetime);
+            ScreenFixture::Store(instance, 0xD8, uintptr_t{1});
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Unknown,
+                "an unreadable service cannot satisfy the owner check");
+            ScreenFixture::Store(instance, 0xD8, pointer(service));
+            ScreenFixture::Store(service, 0, screens::moduleBase + kServiceTableRva);
+            ScreenFixture::Store(handler, 0xB0, pointer(service));
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Service,
+                "service without the same provider");
+            ScreenFixture::Store(instance, 0xD0, pointer(provider));
+            ScreenFixture::Store(service, 8, pointer(provider));
+            ScreenFixture::Store(provider, 0, screens::moduleBase + kProviderTableRva);
+            ScreenFixture::Store(provider, 8, pointer(instance));
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Provider,
+                "provider without a verified level");
+            handlerOwner[0x28] = 1;
+            guard(handlerOwner, 0x30, levelLifetime);
+            ScreenFixture::Store(handlerOwner, 0x40, pointer(level));
+            guard(handler, 0xB8, levelLifetime);
+            ScreenFixture::Store(handler, 0xC8, pointer(level));
+            ScreenFixture::Store(level, 0, screens::moduleBase + kLevelTableRva);
+            guard(level, 8, levelLifetime);
+            level[0x238] = 1;
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Level,
+                "current level without a guarded sender");
+            guard(level, 0x28, lifetime);
+            ScreenFixture::Store(level, 0x38, uintptr_t{1}); // Opaque sender slot, never followed.
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Sender,
+                "observed guarded sender slot");
+            Check(result.PrerequisitesMatch(Evidence::SessionMatched) &&
+                !result.PrerequisitesMatch(Evidence::HostUnverified) &&
+                !result.PrerequisitesMatch(Evidence::PeerMismatch) &&
+                !result.PrerequisitesMatch(Evidence::SessionUnverified),
+                "matching owner and queue cannot compensate for unverified identity");
+            Check(Inspect(client, game, false, &result) == Evidence::HostUnverified &&
+                result.queue == QueueState::Unknown && result.request == RequestState::Unknown,
+                "basic diagnostics never read or retain queue or command evidence");
+            for (auto byte : {&instance[8], &service[0], &service[8], &provider[0], &provider[8],
+                &handler[0xB0], &handler[0xB8], &handler[0xC8],
+                &handlerOwner[0x28], &handlerOwner[0x30], &level[0], &level[8], &levelLifetime[16],
+                &level[0x238], &level[0x28], &level[0x38]})
+            {
+                *byte ^= 1;
+                Check(inspectOwner() == Evidence::SessionMatched && !result.PrerequisitesMatch(Evidence::SessionMatched),
+                    "reject a broken command ownership chain");
+                *byte ^= 1;
+            }
+            guard(handlerOwner, 0x30, lifetime);
+            Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Provider,
+                "a different live level guard fails the owner comparison");
+            guard(handlerOwner, 0x30, levelLifetime);
+            for (auto byte : {&model[0], &model[8], &model[kQueueOffset], &model[kQueueOffset + 8], &model[0x1A1]})
+            {
+                *byte ^= 1;
+                Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Unknown &&
+                    result.request == RequestState::Unknown, "reject a stale or malformed matchmaking model");
+                *byte ^= 1;
+            }
+            QueueSample idle, changed;
+            Check(idle.Read(game), "idle matchmaking sample");
+            for (unsigned value : {1u, 2u, 3u, 8u, 256u, UINT_MAX})
+            {
+                ScreenFixture::Store(model, 0x1A0, value);
+                const auto expected = value == 1 ? QueueState::Active :
+                    value == 2 ? QueueState::Advancing : QueueState::Unknown;
+                Check(inspectOwner() == Evidence::SessionMatched && result.queue == expected &&
+                    !result.PrerequisitesMatch(Evidence::SessionMatched) &&
+                    result.request == RequestState::Unknown, "busy or unknown queue vetoes further observation");
+                Check(!changed.Read(game) || !idle.Same(changed), "queue changed during a sample");
+            }
+            ScreenFixture::Store(model, 0x1A0, 0u);
+            marker = 1;
+            Check(inspectOwner() != Evidence::SessionMatched && result.queue == QueueState::Unknown &&
+                result.request == RequestState::Unknown, "do not query a local service");
+            marker = 0;
+            for (auto byte : {&transport[0], &transport[0x2D8], &shared[0x168], &shared[0x178],
+                &manager[0x88], &head[0x19], &node[0x19], &node[0x20], &node[0x30], &node[0x40],
+                &session[0], &session[8], &session[0x70], &session[0x78]})
+            {
+                *byte ^= 8;
+                Check(inspectOwner() != Evidence::SessionMatched && result.queue == QueueState::Unknown &&
+                    result.request == RequestState::Unknown, "reject changed owner, peer or ambiguous session");
+                *byte ^= 8;
+            }
+            for (auto byte : {&connector[0x238], &connector[0x288], &connector[0x290], &registration[0], &lifetime[16]})
+            {
+                *byte ^= 0x20;
+                Check(detailed() != Evidence::SessionMatched, "reject malformed endpoint or stale registration");
+                *byte ^= 0x20;
+            }
+            url[sizeof(url) - 1] = 'x';
+            Check(detailed() == Evidence::HostUnverified, "missing terminator");
+            url[sizeof(url) - 1] = 0;
+            handler[0x330] = 2;
+            ScreenFixture::Store(handler, 0x328, uint64_t{0x9876543210ABCDEF});
+            Check(check() == Evidence::HostUnverified, "second form also needs independent host proof");
+            for (auto byte : {&handler[0], &handler[8], &handler[16], &handler[0x60], &lifetime[16],
+                &handler[0x430], &handlerOwner[0x48], &handlerOwner[8], &handlerOwner[0x60], &handler[0x3C8],
+                &handler[0x330], &marker, &network[0], &network[0x20], &instance[0x108], &registration[0],
+                &wrapper[0], &wrapper[0x68], &wrapper[0x70], &connector[0], &connector[0x68],
+                &connector[0x70], &connector[0x250]})
+            {
+                *byte ^= 1;
+                Check(check() != Evidence::HostUnverified, "reject unowned, stale, malformed or local evidence");
+                *byte ^= 1;
+            }
+            ScreenFixture::Store(fixture.client, 0x1E0, uintptr_t{0});
+        }
+
+        constexpr autoreq::Settings enabled{true, 0};
+        uint64_t now = 100;
+        auto clock = [&] { return now; };
+        Runtime unbound;
+        unbound.Refresh(1, enabled, now);
+        Check(unbound.Update(1, client, owner, clock) == Status::Inactive, "INI reload alone never activates a check");
+        unbound.Enable(1, enabled);
+        Check(unbound.Update(1, client, owner, clock) == Status::Inactive, "wait for stable settings readback");
+        unbound.Refresh(1, enabled, now);
+        Check(unbound.Update(1, client, owner, clock) == Status::NoBinding && !unbound.Requested(),
+            "a connected client never proves Hive identity or causes repeated sampling");
+
+        struct TestBinding final : HiveBinding
+        {
+            uint64_t session = 10;
+            Frame frame{10, 5, false, Phase::Playing, true};
+            unsigned observations = 0, submissions = 0;
+            std::string_view command;
+            std::function<void()> beforeRead, onSessionCheck;
+            Host host = OfficialHost("eu.nethernet.playhive.com");
+            bool active = true, bound = true;
+            ConnectionIdentity CurrentConnection(uintptr_t) noexcept override
+            {
+                if (onSessionCheck) onSessionCheck();
+                return {session, host, active, bound};
+            }
+            bool Observe(uint64_t current, Frame& snapshot) noexcept override
+            {
+                ++observations;
+                if (beforeRead) beforeRead();
+                snapshot = frame;
+                return current == session;
+            }
+            Submission Submit(uint64_t current, uint64_t match, Request request) noexcept override
+            {
+                ++submissions;
+                command = request.Command();
+                return {current == session && frame.match == match, {123, 456}};
+            }
+        } binding;
+        Runtime runtime(&binding);
+        auto update = [&] { return runtime.Update(1, client, owner, clock); };
+        runtime.Enable(1, enabled);
+        runtime.Refresh(1, enabled, now);
+        Check(update() == Status::Submitted && binding.command == "/connection", "submit a single fixed probe");
+        binding.frame.output = CommandOutput{10, 5, {123, 456}, 3, 1, 1, true, 0, 0, 0,
+            "You are connected to server name SKY-DUOS"};
+        ++now;
+        Check(update() == Status::Observing, "one correlated output supplies the exact variant");
+        binding.frame.output.reset();
+        binding.frame.phase = Phase::Results;
+        binding.frame.replay = {10, 5, ReplayState::Offered};
+        binding.frame.result = {10, 5, Outcome::Win, ResultSource::TeamResults};
+        ++now;
+        Check(update() == Status::Submitted && binding.command == "/q SKY-DUOS" &&
+            update() == Status::Observing && binding.submissions == 2, "one exact queue through the same owner path");
+
+        for (int reason = 0; reason < 15; ++reason)
+        {
+            TestBinding test;
+            Runtime attempt(&test);
+            attempt.Enable(1, enabled);
+            attempt.Refresh(1, enabled, now - 1);
+            unsigned finalChecks = 0;
+            test.onSessionCheck = [&]
+            {
+                // First check validates the second snapshot, next one runs
+                // in the submission callback after TryDispatch's time check.
+                if (test.observations != 2) return;
+                if (++finalChecks == 1 && reason == 10) now += 10;
+                if (finalChecks != 2) return;
+                if (reason == 9) now += kDispatchWindowMs + 1;
+                if (reason == 10) --now;
+            };
+            test.beforeRead = [&]
+            {
+                if (test.observations != 2) return;
+                switch (reason)
+                {
+                case 0: ++test.session; break;
+                case 1: ++test.frame.match; break;
+                case 2: state(0); break;
+                case 3: attempt.Stop(true); break;
+                case 4: attempt.Refresh(1, {}, 0); break;
+                case 5: attempt.Enable(2, enabled); break;
+                case 6: now += 1001; break;
+                case 7: attempt.Update(1, client, owner, clock); break;
+                case 8: test.frame.mode = {10, 5, Source::MatchUi, "SKY"}; break;
+                case 11: test.host = Host::Asia; break;
+                case 12: test.host = Host::Unknown; break;
+                case 13: test.active = false; break;
+                case 14: test.bound = false; break;
+                }
+            };
+            const auto outcome = attempt.Update(1, client, owner, clock);
+            Check(!test.submissions && outcome == (reason == 8 ? Status::Observing : Status::Refused),
+                "recheck the binding, client state, lease, duplicate entry and redundant probe before submission");
+            state(3);
+            if (reason == 3)
+            {
+                attempt.Enable(2, enabled);
+                attempt.Refresh(2, enabled, now);
+                Check(!attempt.Requested(), "late menu and settings work cannot reverse F10");
+            }
+        }
+        TestBinding countdown;
+        Runtime automatic(&countdown);
+        automatic.Enable(1, enabled);
+        automatic.Refresh(1, enabled, now);
+        countdown.frame.mode = {10, 5, Source::MatchUi, "SKY"};
+        Check(automatic.Update(1, client, owner, clock) == Status::Observing, "known mode bypasses the probe");
+        countdown.frame.phase = Phase::Results;
+        countdown.frame.result = {10, 5, Outcome::Loss, ResultSource::PlayerResults};
+        countdown.frame.replay = {10, 5, ReplayState::Offered};
+        countdown.frame.matchmakingState = uint8_t{0};
+        countdown.beforeRead = [&]
+        {
+            if (countdown.observations == 3) countdown.frame.replay.state = ReplayState::ServerAdvancing;
+        };
+        Check(automatic.Update(1, client, owner, clock) == Status::Refused && countdown.observations == 3 &&
+            !countdown.submissions && !automatic.Requested(), "a server countdown at the final read vetoes replay");
+
+        TestBinding missing;
+        missing.session = 0;
+        Runtime denied(&missing);
+        denied.Enable(3, enabled);
+        denied.Refresh(3, enabled, now);
+        Check(denied.Update(3, client, owner, clock) == Status::Refused && !missing.observations &&
+            !missing.submissions, "no gameplay observations before verified session identity");
+    }
 
     void TestMenuScreenRecovery()
     {
@@ -224,8 +622,29 @@ namespace
         Check(screens::AllowsShortcuts(),
             "live gameplay topology: HUD/crosshair and shared cubemap/debug/toast with zero transition flags");
 
+        // The match and foreground are synthetic. Read both native stacks again
+        // at submission so an intervening UI change overrides the original HUD.
+        autoreq::Controller pending;
+        const autoreq::Settings enabled{true, 0};
+        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, {}, {1, 1, autoreq::Source::MatchUi, "SKY"}};
+        pending.Update(enabled, frame, 0);
+        frame.phase = autoreq::Phase::Results;
+        frame.replay = {1, 1, autoreq::ReplayState::Offered};
+        frame.result = {1, 1, autoreq::Outcome::Win, autoreq::ResultSource::PlayerResults};
+        const auto request = pending.Update(enabled, frame, 1);
+        auto checkReplay = [&](bool allowed)
+        {
+            auto controller = pending;
+            frame.controlsFree = !g_menuOpen.load() && screens::AllowsShortcuts();
+            bool submitted = false;
+            auto submit = [&](std::string_view command) { submitted = true; return command == "/q SKY"; };
+            Check(controller.TryDispatch(request, enabled, frame, 2, submit) == allowed && submitted == allowed,
+                "replay submission requires fresh gameplay on both stacks and a closed Client Menu");
+        };
+        checkReplay(true);
         Check(!MenuSuppressesNativeWheel(), "a closed menu leaves the gameplay wheel alone");
         g_menuOpen.store(true);
+        checkReplay(false);
         Check(!menupresent::drawing && MenuSuppressesNativeWheel() && !MenuCapturesInput(),
             "suspension blocks delayed gameplay wheel consumption without capturing background input");
         menupresent::presentedMenu.SetPassive(std::make_shared<MenuPixels>(), 1);
@@ -295,7 +714,7 @@ namespace
         }
         Check(ShouldHideZoomKeyFromGame(screens::AllowsShortcuts()), "native gameplay captures Zoom input");
         for (const char* name : {"chat_screen", "pause_screen", "inventory_screen", "sign_screen",
-            "anvil_screen", "unknown_screen"})
+            "anvil_screen", "server_form.third_party_server_screen", "unknown_screen"})
         {
             menu.SetName(name);
             fixture.SetStack(fixture.local, fixture.entries.data(), 4, 4);
@@ -304,6 +723,7 @@ namespace
             const auto expected = scene == "chat_screen" || scene == "pause_screen" || scene == "inventory_screen"
                 ? screens::State::MinecraftScreen : screens::State::Uncertain;
             Check(!allowed && screens::ReadState() == expected, "classify the player screen without enabling shortcuts");
+            checkReplay(false);
             ObserveShortcut(g_zoomConfig.zoomKey, true, allowed);
             Check(ShortcutNeedsRelease(g_zoomConfig.zoomKey) && !ShouldHideZoomKeyFromGame(allowed),
                 "native chat topology passes its letter and latches the held Zoom shortcut");
@@ -314,6 +734,7 @@ namespace
             fixture.SetStack(fixture.global, shared.data(), 4, 4);
             Check(!screens::AllowsShortcuts() && screens::ReadState() == expected,
                 "classify a shared screen above native overlays without enabling shortcuts");
+            checkReplay(false);
             fixture.view[screens::kViewTransitionOffset] = 1;
             Check(screens::ReadState() == screens::State::Uncertain, "a shared screen cannot mask player uncertainty");
             fixture.view[screens::kViewTransitionOffset] = 0;
@@ -323,6 +744,7 @@ namespace
         {
             layer->view[screens::kViewTransitionOffset] = 1;
             Check(!screens::AllowsShortcuts(), "transitioning HUD/debug/toast denies shortcuts");
+            checkReplay(false);
             layer->view[screens::kViewTransitionOffset] = 0;
         }
         menu.SetName("chat_screen");

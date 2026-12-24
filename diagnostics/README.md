@@ -11,6 +11,8 @@ python diagnostics\InspectBuildProfile.py (Join-Path $game.InstallLocation 'Mine
 
 It validates the exact PE identity, option and screen vtable bindings, screen and input instructions, camera and FPS call destinations, and complete Full Bright producer and consumer bytes. It also validates Nametag gates/getter bindings and all Always day helper/caller contexts. It does not open a process, modify files, or establish visual behavior.
 
+On the reference PE, `autoReq.staticEvidenceMatches` covers the [connection lifecycle, signalling and peer checks](AutoReq.md#resolved-signalling-target-and-registered-session) and [incoming event and request sites](AutoReq.md#incoming-events-and-request-ownership). The separate `liveBindingAvailable` field remains false. These comparisons cannot establish an authenticated Hive session.
+
 After a game update, the inspector reports the observed PE timestamp and image size and exits with status 1 if the identity differs. To compare the same reference addresses against the newly installed executable, use:
 
 ```powershell

@@ -339,6 +339,11 @@ namespace
             key('V', VK_CONTROL, true, true) == WM_NULL && key('V', 'V', true, true) == WM_NULL &&
             !input.latched && key('V', 'V', false, true) == WM_NULL && key('V', VK_CONTROL, false) == WM_KEYUP,
             "Custom emits Ctrl and preserves a physical Ctrl hold after unlatching without touching Shift");
+        Check(key('V', 'V', true) == WM_KEYDOWN && message.wParam == VK_CONTROL &&
+            key('V', 'V', true, false, true) == WM_NULL && input.latched &&
+            key('V', 'V', true) == WM_KEYUP && message.wParam == VK_CONTROL &&
+            key('V', 'V', false) == WM_NULL && !input.latched,
+            "a fresh press after a lost Custom release still stands up, while autorepeat stays suppressed");
         input.native = VK_SHIFT;
         Check(key('V', 'V', true, false, true) == WM_KEYDOWN && !input.latched &&
             key('V', 'V', false) == WM_KEYUP, "a held key from outside gameplay cannot latch");
@@ -550,9 +555,15 @@ namespace
             std::string entries;
             bool enabled;
             unsigned seconds;
+            bool logging = false;
         };
         const IniCase cases[] = {
             {"Enabled=true", true, 2},
+            {"DetailedLogging=' TrUe '", false, 2, true},
+            {"Enabled=true\r\nDetailedLogging=true\r\nRequeueDelaySeconds=31", false, 2, true},
+            {"DetailedLogging=true!", false, 2},
+            {"DetailedLogging=1", false, 2},
+            {"DetailedLogging=" + std::string(200, 'x'), false, 2},
             {"Enabled=true\r\nRequeueDelaySeconds=", false, 2},
             {"Enabled=true\r\nRequeueDelaySeconds=" + std::string(200, '9'), false, 2},
             {"Enabled=true\r\nRequeueDelaySeconds=31", false, 2},
@@ -591,7 +602,8 @@ namespace
                 file.close();
                 ZoomConfig loaded;
                 Check(file && ReadZoomConfig(temp.Path(), loaded) && loaded.firstPersonFov == 19 &&
-                    loaded.autoReq.enabled == test.enabled && loaded.autoReq.delaySeconds == test.seconds,
+                    loaded.autoReq.enabled == test.enabled && loaded.autoReq.delaySeconds == test.seconds &&
+                    loaded.autoReq.detailedLogging == test.logging,
                     ("unexpected Auto Req settings for " + name + " " + test.entries).c_str());
             }
         }
@@ -604,26 +616,42 @@ namespace
         const auto previousConfig = g_zoomConfig;
         const auto navigation = g_menuNavigation;
         auto home = Controls(Page::Home);
-        Check(std::find(home.begin(), home.end(), MenuAutoReq) == home.end(),
-            "a live Home tile needs a verified Hive observer");
-        home.push_back(MenuAutoReq);
-        g_menuNavigation.home = home;
         g_menuNavigation.Show(Page::Home);
-        g_menuNavigation.index = static_cast<int>(home.size()) - 1;
+        const auto tile = std::find(home.begin(), home.end(), MenuAutoReq);
+        Check(tile != home.end() && MenuView().values[MenuAutoReq] == L"Offline only",
+            "production Home exposes the saved preference with an explicit live restriction");
+        g_menuNavigation.index = int(tile - home.begin());
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
             g_zoomConfig.autoReq.delaySeconds == 2, "Auto Req is opt-in with a two-second delay");
         ActivateMenuControl(MenuAutoReq);
-        Check(MenuView().enabled[MenuAutoReq] && g_menuNavigation.OpenSettings() &&
+        Check(!g_autoReq.Requested() && MenuView().enabled[MenuAutoReq] && g_menuNavigation.OpenSettings() &&
             g_menuNavigation.Selected() == AutoReqEnabled && MenuView().enabled[AutoReqEnabled],
             "tile and settings switch share the saved Auto Req value");
         ActivateMenuControl(AutoReqEnabled);
         Check(!MenuView().enabled[AutoReqEnabled], "settings toggle disables Auto Req");
+        const auto diagnostics = std::exchange(g_verboseDiagnostics, false);
+        temp.Set(L"AutoReq", L"DetailedLogging", L"true");
+        const auto exact = std::exchange(g_autoReqExactBuild, true);
+        const auto verified = std::exchange(g_minecraftGameUpdateReplacementVerified, true);
+        const auto worker = InterlockedExchange(&g_workerState, WorkerActive);
         ActivateMenuControl(AutoReqEnabled);
+        Check(g_autoReq.Requested() && g_autoReq.Requested() == g_settingsRevision.load(),
+            "explicit activation requests a detailed check without global diagnostics");
+        temp.Set(L"AutoReq", L"DetailedLogging", L"false");
+        ActivateMenuControl(AutoReqEnabled);
+        Check(!g_autoReqLogging.load() && !g_autoReq.Requested(), "saving a disabled opt-in stops detailed checks");
+        g_verboseDiagnostics = true;
+        ActivateMenuControl(AutoReqEnabled);
+        Check(g_autoReq.Requested() && !g_autoReqLogging.load(), "global diagnostics retain the legacy check only");
+        InterlockedExchange(&g_workerState, worker);
+        g_minecraftGameUpdateReplacementVerified = verified;
+        g_autoReqExactBuild = exact;
+        g_verboseDiagnostics = diagnostics;
         g_menuNavigation.Move(0, 1);
         Check(g_menuNavigation.Selected() == RequeueDelay &&
             SettingForRow(RequeueDelay).SliderValue(.5f) == 15 &&
             !SaveMenuNumber(RequeueDelay, -1) && !SaveMenuNumber(RequeueDelay, 1.25) &&
-            !SaveMenuNumber(RequeueDelay, 31) && SaveMenuNumber(RequeueDelay, 0),
+            !SaveMenuNumber(RequeueDelay, 31) && SaveMenuNumber(RequeueDelay, 0) && !g_autoReq.Requested(),
             "Auto Req slider and editor use whole seconds in range");
         ActivateMenuControl(RequeueDelay);
         for (const int key : {int('3'), int('0'), int(VK_RETURN)}) EditMenuValue(RequeueDelay, key);
@@ -632,9 +660,10 @@ namespace
             MenuView().progress[RequeueDelay] == 1 && ReadZoomConfig(temp.Path(), saved) &&
             saved.autoReq.enabled && saved.autoReq.delaySeconds == 30, "Auto Req persists both controls");
         autoreq::Controller controller;
-        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, true, {1, 1, autoreq::Source::MatchUi, "SKY"}};
+        autoreq::Frame frame{1, 1, true, autoreq::Phase::Playing, true, {}, {1, 1, autoreq::Source::MatchUi, "SKY"}};
         controller.Update(saved.autoReq, frame, 0);
         frame.phase = autoreq::Phase::Results;
+        frame.replay = {1, 1, autoreq::ReplayState::Offered};
         frame.result = {1, 1, autoreq::Outcome::Win, autoreq::ResultSource::PlayerResults};
         Check(controller.Update(saved.autoReq, frame, 100).command.empty() &&
             controller.Update(saved.autoReq, frame, 30099).command.empty() &&
@@ -1826,7 +1855,7 @@ namespace
             const int ax = screen(avatar.X + avatar.Width / 2, width);
             const int ay = screen(avatar.Y + avatar.Height / 2, height);
             const auto press = presentedMenu.Read();
-            Check(press.Hit(ax, ay, width, height) == 0 && next.Hit(ax, ay, width, height) == 0 &&
+            Check(press.Hit(ax, ay, width, height) == 0 && (opacity == 1 || next.Hit(ax, ay, width, height) != 0) &&
                 press.Hit(ax, ay, width + 1, height) < 0 && press.Hit(x, y, width, height) == 3,
                 "cursor follows the visible avatar and slider even after the worker prepares a new offset");
             const auto revision = g_settingsRevision.load();
@@ -1963,27 +1992,28 @@ namespace
             g_homeMotion = {};
             const auto input = FixtureInput(0, .35f);
             const auto& rect = input.geometry->layout.Find(MenuZoom)->rect;
-            const POINT pointer{LONG(width / 2 + (rect.GetRight() - width / 2) * MenuScale(input.opacity) - 1),
+            const POINT pointer{LONG(std::ceil(rect.X + 1)), LONG(height / 2)};
+            const POINT hovered{LONG(width / 2 + (rect.X + rect.Width / 2 - width / 2) * MenuScale(input.opacity)),
                 LONG(height / 2 + (rect.Y + rect.Height / 2 - height / 2) * MenuScale(input.opacity))};
             auto future = input;
             future.opacity = 1;
-            Check(input.Hit(pointer.x, pointer.y, width, height) == MenuZoom &&
-                future.Hit(pointer.x, pointer.y, width, height) != MenuZoom,
-                "opening pointer lies inside the presented tile only");
+            Check(input.Hit(pointer.x, pointer.y, width, height) != MenuZoom &&
+                future.Hit(pointer.x, pointer.y, width, height) == MenuZoom,
+                "opening pointer lies inside the future tile only");
             Check(!AdvanceHomeMotion({}, &pointer, width, height, 16) &&
                 !AdvanceHomeMotion(input, &pointer, width + 1, height, 16),
                 "an unconfirmed or resized page cannot start a hover");
-            Check(AdvanceHomeMotion(input, &pointer, width, height, 16) && g_homeMotion.scale[MenuZoom] > 0,
+            Check(AdvanceHomeMotion(input, &hovered, width, height, 16) && g_homeMotion.scale[MenuZoom] > 0,
                 "a confirmed, partially open Home page animates hover");
             g_homeMotion.Press(MenuZoom, 20);
-            Check(AdvanceHomeMotion(input, &pointer, width, height, 32) &&
-                AdvanceHomeMotion(input, &pointer, width, height, 48) && g_homeMotion.scale[MenuZoom] < 0,
+            Check(AdvanceHomeMotion(input, &hovered, width, height, 32) &&
+                AdvanceHomeMotion(input, &hovered, width, height, 48) && g_homeMotion.scale[MenuZoom] < 0,
                 "a press contracts before the opening finishes");
-            Check(AdvanceHomeMotion(input, &pointer, width, height, 80) &&
+            Check(AdvanceHomeMotion(input, &hovered, width, height, 80) &&
                 g_homeMotion.scale[MenuZoom] > 0 && g_homeMotion.pressed < 0,
                 "the tile rebounds while opening");
-            for (int time = 96; time <= 320; time += 16) AdvanceHomeMotion(input, &pointer, width, height, time);
-            Check(!AdvanceHomeMotion(input, &pointer, width, height, 336),
+            for (int time = 96; time <= 320; time += 16) AdvanceHomeMotion(input, &hovered, width, height, time);
+            Check(!AdvanceHomeMotion(input, &hovered, width, height, 336),
                 "a settled stationary pointer needs no new raster");
         }
         g_menuSize = size;
@@ -2613,16 +2643,115 @@ namespace
         lastDraw.store(oldLastDraw);
     }
 
+    void TestMenuTabsAndPacks()
+    {
+        TemporaryToolkitConfig temp;
+        const std::filesystem::path root = temp.Path() + L"-test";
+        const auto shared = root / L"Minecraft Bedrock/Users/Shared/games/com.mojang";
+        const auto packsRoot = shared / L"resource_packs";
+        std::filesystem::create_directories(packsRoot / "Base");
+        std::filesystem::create_directories(packsRoot / "Incomplete");
+        std::filesystem::create_directories(shared / L"development_resource_packs/Trial");
+        std::filesystem::create_directories(packsRoot / "Missing");
+        std::ofstream(packsRoot / "Incomplete/manifest.json") << "{}";
+        std::ofstream(packsRoot / "Base/manifest.json") << R"({
+            "format_version":2,
+            "header":{"name":"Base","description":"Example","version":[1,0,0],"min_engine_version":[1,20,0],
+                "uuid":"472a174c-d441-42b9-bc4b-ad367a0a23db"},
+            "modules":[{"type":"resources","version":[1,0,0],"uuid":"77cc6043-008f-4702-b068-c12027a5abc6"}]
+        })";
+        std::ofstream(shared / "development_resource_packs/Trial/manifest.json") << "{}";
+        const auto rows = packs::Discover(root.wstring());
+        Check(rows.size() == 4 && rows[1] == L"Development folder / Trial" &&
+            rows[2] == L"Resource folder / Base" && rows[3] == L"Resource folder / Incomplete",
+            "valid and incomplete manifests label only their folders and missing manifests stay hidden");
+        std::filesystem::remove(shared / "development_resource_packs/Trial/manifest.json");
+        const auto retry = packs::Discover(root.wstring());
+        Check(retry.size() == 3 && retry[1] == rows[2] && retry.back() == rows.back() && !std::filesystem::exists(shared / "global_resource_packs.json"),
+            "loss of a candidate cannot mutate the saved selection or hide another directory");
+        std::filesystem::remove_all(root);
+        Navigation packPage;
+        packPage.Show(Page::Packs);
+        packPage.packRows = 10;
+        const Layout packsTop(1280,720,packPage);
+        const Layout packsEnd(1280,720,packPage,10000);
+        Check(packsTop.maxScroll == 4 * WHEEL_DELTA && packsEnd.scroll == packsTop.maxScroll &&
+            std::abs(packsEnd.scrollThumb.GetBottom() - packsTop.viewport.GetBottom()) < .01f,
+            "pack inventory can scroll all the way through ten rows");
+        ClearMenuFrame();
+        g_menuSize = {1280, 720};
+        g_menuOpen.store(true);
+        g_menuNavigation = {};
+        g_menuHasSelection = false;
+        g_packFolders.resize(10);
+        SetMenuScroll(0);
+        auto press = [](int key) { ApplyMenuKey(key, false, FixtureInput(0, 1)); };
+        for (int key : {VK_RIGHT, VK_RIGHT, VK_DOWN, VK_DOWN, VK_DOWN, VK_RETURN}) press(key);
+        Check(g_menuNavigation.page == Page::Packs && g_menuNavigation.packRows == 10 && !g_menuScroll,
+            "keyboard opens the ten-row pack inventory at the top");
+        for (int i = 1; i <= 5; ++i)
+        {
+            press(VK_DOWN);
+            Check(g_menuScroll == (std::min)(i, 4) * WHEEL_DELTA, "Down reveals each row and stops at the last");
+        }
+        for (int i = 0; i < 5; ++i) press(VK_UP);
+        Check(!g_menuScroll, "Up reaches the first pack row and stops");
+        for (int i = 0; i < 4; ++i) press(VK_DOWN);
+        press(VK_RETURN);
+        Check(g_menuNavigation.page == Page::Home && !g_menuScroll, "Enter returns Home from the last pack row");
+        g_scanPacks.store(false);
+        g_packFolders.clear();
+        CloseMenu();
+
+        ClearMenuFrame();
+        g_menuSize = {1280, 720};
+        g_menuOpen.store(true);
+        g_menuNavigation.Show(Page::Home);
+        press(VK_TAB);
+        Check(g_menuNavigation.page == Page::Favorites, "Tab opens empty Favorites");
+        for (int arrow : {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT})
+        {
+            g_menuKeysPending = {arrow, VK_RETURN};
+            DrainMenuKeys(false);
+            Check(g_menuOpen.load() && g_menuNavigation.page == Page::Favorites &&
+                !g_menuHasSelection && !g_menuKeyboardSelection && !g_menuEditing,
+                "arrows and Enter cannot activate a hidden avatar on Favorites");
+        }
+        press(VK_APPS);
+        press(VK_TAB);
+        Check(g_menuNavigation.page == Page::General, "Tab still leaves Favorites for Settings");
+        press(VK_TAB);
+        press(VK_TAB);
+        press(VK_ESCAPE);
+        Check(!g_menuOpen.load(), "Escape still dismisses the menu from Favorites");
+        CloseMenu();
+        for (auto tab : {1, 2, 0})
+        {
+            ClearMenuFrame();
+            g_menuSize = {1280, 720};
+            g_menuOpen.store(true);
+            g_menuNavigation.Show(tab ? Page::Home : Page::Packs);
+            auto input = FixtureInput(0, 1);
+            const auto& rect = input.geometry->layout.tabs[tab];
+            UseMenuMouseEvent({MenuMouseEvent::Left, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
+            Check(g_menuNavigation.page == kTabs[tab], "the visible tab opens its own page");
+            ApplyMenuKey(VK_TAB, false, input);
+            Check(g_menuNavigation.page == kTabs[(tab + 1) % 3], "Tab follows the latest requested destination");
+            CloseMenu();
+        }
+        g_menuNavigation = {};
+    }
+
     void TestHomeScroll()
     {
-        auto seven = Controls(Page::Home);
-        seven.insert(seven.end() - 1, Settings);
+        auto overflow = Controls(Page::Home);
+        overflow.insert(overflow.end(), {Settings, MenuDay, MenuBright});
         for (const int width : {480, 960, 1920})
         {
             ClearMenuFrame();
             g_menuSize = {width, width * 9 / 16};
             g_menuOpen.store(true);
-            g_menuNavigation = {Page::Home, 1, seven};
+            g_menuNavigation = {Page::Home, 1, overflow};
             g_menuHasSelection = true;
             SetMenuScroll(0);
             menuOpacity.store(1);
@@ -2643,11 +2772,11 @@ namespace
             const POINT pointer{int(last.X + last.Width / 2), int(last.Y + last.Height / 2)};
             g_homeMotion = {};
             Check(AdvanceHomeMotion(bottom, &pointer, width, g_menuSize.cy, 20) &&
-                g_homeMotion.scale[MenuSneak] > 0, "the seventh visible tile receives hover feedback");
+                g_homeMotion.scale[MenuSneak] > 0, "the visible tile receives hover feedback");
             SetMenuScroll(0);
             UseMenuMouseEvent({MenuMouseEvent::Left, pointer.x, pointer.y, 0, bottom});
             Check(g_sneakEnabled && g_menuNavigation.Selected() == MenuSneak,
-                "queued press activates the seventh tile from the displayed frame");
+                "queued press activates the displayed tile from the displayed frame");
             ActivateMenuControl(MenuSneak);
             CloseMenu();
         }
@@ -3282,10 +3411,20 @@ namespace
             const auto rect = input.geometry->layout.Find(control)->rect;
             QueueMenuMouse({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
         };
+        struct Destination { Control target; MenuMouseEvent::Kind button; Page expected; };
+        constexpr Destination destinations[] = {
+            {MenuZoom, MenuMouseEvent::Right, Page::Zoom},
+            {MenuNametag, MenuMouseEvent::Right, Page::Nametag},
+            {MenuFps, MenuMouseEvent::Right, Page::Fps},
+            {MenuSneak, MenuMouseEvent::Right, Page::Sneak},
+            {Avatar, MenuMouseEvent::Left, Page::General},
+            {MenuPacks, MenuMouseEvent::Left, Page::Packs},
+            {MenuPacks, MenuMouseEvent::Right, Page::Packs}
+        };
         enum class Timing { Together, Separate, Prepared, PresentedAfterQueue };
         for (const int width : {640, 1280, 1920})
         for (const auto timing : {Timing::Together, Timing::Separate, Timing::Prepared, Timing::PresentedAfterQueue})
-        for (const auto target : {MenuZoom, MenuNametag, MenuFps, MenuSneak, Avatar})
+        for (const auto& [target, button, expected] : destinations)
         {
             ClearMenuFrame();
             g_menuSize = {width, width * 9 / 16};
@@ -3299,7 +3438,7 @@ namespace
             PresentFixtureBitmap();
             const auto zoom = g_zoomEnabled.load();
             const auto blur = g_menuBlur;
-            if (target == Avatar) queue(MenuZoom, MenuMouseEvent::Right);
+            if (target == Avatar || target == MenuPacks) queue(MenuZoom, MenuMouseEvent::Right);
             else queue(Avatar, MenuMouseEvent::Left);
             if (timing != Timing::Together) DrainMenuMouse();
             if (timing == Timing::Prepared || timing == Timing::PresentedAfterQueue)
@@ -3307,18 +3446,18 @@ namespace
                 CommitMenuPage({MenuView(), 0, .6f});
                 PrepareFixtureBitmap();
             }
-            queue(target, target == Avatar ? MenuMouseEvent::Left : MenuMouseEvent::Right);
+            queue(target, button);
             queue(MenuZoom, MenuMouseEvent::Left);
             queue(MenuDay, MenuMouseEvent::Right);
             queue(Avatar, MenuMouseEvent::Right);
             if (timing == Timing::PresentedAfterQueue) PresentFixtureBitmap();
             DrainMenuMouse();
-            const auto expected = target == Avatar ? Page::General : target == MenuZoom ? Page::Zoom :
-                target == MenuNametag ? Page::Nametag : target == MenuSneak ? Page::Sneak : Page::Fps;
             Check(g_menuNavigation.page == expected && !g_pendingNavigation && g_pageSlide.from == 1 &&
                 OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
                 !g_menuHasSelection && !g_menuDrag && !g_menuEditing && g_menuBlur == blur && g_zoomEnabled == zoom,
                 "distinct navigation follows the clicked Home frame without applying stale controls");
+            if (target == MenuPacks)
+                Check(g_scanPacks.exchange(false), "the latest Pack Switcher request refreshes the inventory");
             if (timing != Timing::Prepared || target != Avatar) continue;
             const auto clickZoom = [&]
             {
@@ -4584,6 +4723,34 @@ namespace
             while (!g_diagnosticWriter.FinishShutdown()) Sleep(1);
         }
     };
+
+    void TestAutoReqLogging()
+    {
+        TemporaryToolkitConfig log;
+        DiagnosticWriterScope writer;
+        const auto originalPath = std::exchange(g_autoReqLogPath, log.Path());
+        const auto originalBuild = std::exchange(g_autoReqExactBuild, true);
+        const auto originalCount = g_autoReqLines.exchange(0);
+        const auto originalLogging = g_autoReqLogging.exchange(false);
+        kAutoReqTrace.Note("stage=test decision=hidden");
+        SetAutoReqLogging({false, 2, true, true});
+        SetAutoReqLogging({});
+        kAutoReqTrace.Note("stage=test decision=hidden");
+        Check(g_autoReqLines.load() == 1, "disabled trace submits nothing");
+        g_autoReqLines.store(511);
+        SetAutoReqLogging({false, 2, true});
+        kAutoReqTrace.Note("stage=test decision=hidden");
+        writer.Stop();
+        std::ifstream input(log.Path());
+        const std::string text((std::istreambuf_iterator<char>(input)), {});
+        Check(text.find("record=1 stage=startup decision=invalid-delay") != std::string::npos &&
+            text.find("record=512 stage=startup decision=disabled") != std::string::npos &&
+            text.find("hidden") == std::string::npos, "dedicated asynchronous trace honors opt-in and cap");
+        g_autoReqLogging.store(originalLogging);
+        g_autoReqLines.store(originalCount);
+        g_autoReqExactBuild = originalBuild;
+        g_autoReqLogPath = originalPath;
+    }
 
     void TestDeferredZoomDiagnostics()
     {
@@ -6374,6 +6541,7 @@ int wmain(int argc, wchar_t** argv)
         TestSneak();
         TestAutoReqIni();
         TestAutoReqMenu();
+        TestAutoReqUpdate();
         TestMenuEditor();
         TestMenuShortcutBeforeRefresh();
         TestMenuKeyboardInput();
@@ -6410,6 +6578,7 @@ int wmain(int argc, wchar_t** argv)
         TestIdleMenuOverlay();
         g_menuPainter.Stop();
         TestMenuCommitFocusLoss();
+        TestMenuTabsAndPacks();
         TestHomeScroll();
         TestSuspendedMenuScroll();
         TestPresentedMenuOpening();
@@ -6428,6 +6597,7 @@ int wmain(int argc, wchar_t** argv)
         TestScreenInput();
         TestZoomTransitionInterpolation();
         TestZoomMouseSensitivityInterpolation();
+        TestAutoReqLogging();
         TestDeferredZoomDiagnostics();
         TestBlockedDiagnosticWriter();
         TestPendingRestoreDiagnostics();

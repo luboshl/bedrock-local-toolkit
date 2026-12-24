@@ -43,14 +43,19 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 Press the menu key (default **6**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
 The menu fades and scales into view with a larger version of the Settings avatar. The Windows hand pointer marks clickable controls.
 Settings fade in from the right over a fixed panel. Home returns from the left. Switches animate as you change them.
-Left-click a module to toggle it, right-click
-Zoom, Nametag, FPS or Toggle Sneak to open its settings, and click the top-left avatar to return Home.
-Click the centered avatar on Home to open general Settings. Use the mouse wheel over the Home grid or a settings list to scroll smoothly when more rows are available. The avatar stays fixed. The hotbar keeps its slot.
+Use **HOME** for all modules, **FAVORITES** for the empty favorites page and **SETTINGS** for global settings. Favorites has no selectable controls. Click another tab to leave it. Tab advances to Settings unless you assigned it as the menu shortcut. Left-click a module or its square to toggle it. Right-click Zoom, Nametag, FPS, Toggle Sneak or Auto RQ to open the corresponding settings. The centered avatar also opens general settings and the small avatar returns Home. Scroll over the grid or list to see more rows. The hotbar keeps its slot.
+
+The menu uses installed Proxima Soft Bold. If unavailable, it uses Arial Rounded MT Bold. If neither is installed, it uses Segoe UI Bold throughout. Without any of these faces the menu renderer cannot start. No font is bundled or downloaded.
+
+**Auto RQ** saves an offline preference and delay. Set `[AutoReq] DetailedLogging=true` in `bedrock-toolkit.ini` to enable its [dedicated decision log](diagnostics/AutoReq.md#detailed-logging) without global diagnostics. In gameplay, switch Auto RQ off and on, then close the menu to check the current Hive signalling target and peer once. When both match, the diagnostic checks Minecraft’s matchmaking state. If it is idle, it also compares the command service and current level with the registered handler. Idle does not establish that a match ended. The toolkit cannot yet monitor matches or send commands.
+
+Left-click or right-click **Pack Switcher** to open a read-only list of shared unpacked resource pack folders. It checks for a nonempty manifest, without certifying that Minecraft can load the pack. Use Up and Down to scroll by one row and Enter on the avatar to return Home. For changes, use Global Resources in Minecraft's main-menu settings. See the [switching and recovery investigation](diagnostics/PackSwitcher.md).
+
 Click a switch to toggle it, or click a track or drag its white thumb to change a number.
 The box on the right shows the saved value. Click it to type an exact number or change a key.
 Camera smoothing, Ease out and both animation times have separate keyboard selections for the switch and slider. Changes save silently.
 
-Use the arrows to navigate Home,
+Use **Tab** to cycle through the three tabs unless it is your menu key. Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
 settings. Select the avatar and press **Enter** to return Home. In a settings page,
 use **Left** and **Right** to adjust a slider or **Enter** to edit a key binding or toggle a switch. Only a click inside the white number box starts numeric typing. **Esc** or the menu key closes the menu. While editing, **Esc** cancels the edit.
@@ -62,7 +67,7 @@ In **Settings**, drag **Background blur** or use the left and right arrows to ad
 from 0 to 8 pixels. The default is 4 for new configurations. The background updates immediately and the toolkit saves
 the value in its INI file.
 
-Choose **Settings → Main Color** and click the color value. Type six hexadecimal digits after the supplied #, or paste **#FF8800** or **FF8800** with **Ctrl+V**. A complete valid color saves immediately. Use **Backspace** to correct a digit, **Delete** to clear the field and **Enter** to finish. **Esc** discards unfinished input. The color preview, labels, sliders, active switches, module titles and notification branding update immediately. The default is `[ClientMenu] MainColor=#00BAFF`.
+Choose **Settings → Main Color** and click the color value. Type six hexadecimal digits after the supplied #, or paste **#FF8800** or **FF8800** with **Ctrl+V**. A complete valid color saves immediately. Use **Backspace** to correct a digit, **Delete** to clear the field and **Enter** to finish. **Esc** discards unfinished input. The preview, sliders and notification branding update immediately. Enabled module names and squares always use cyan (#00CCFF). The default is `[ClientMenu] MainColor=#00BAFF`.
 
 Choose **Settings → Open Client menu key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **6**. Existing bindings stay in place. If an older file omits the menu key and already assigns 6 elsewhere, the menu keeps K.
 

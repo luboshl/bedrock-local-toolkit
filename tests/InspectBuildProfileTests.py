@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "diagnostics"))
-from InspectBuildProfile import inspect
+from InspectBuildProfile import auto_req_evidence, inspect
 
 
 class BuildComparisonTests(unittest.TestCase):
@@ -36,6 +36,7 @@ class BuildComparisonTests(unittest.TestCase):
         self.assertEqual(result["peTimestamp"], "0x6AFF85C6")
         self.assertEqual(result["sizeOfImage"], "0x149C6000")
         self.assertEqual(result["checks"], [])
+        self.assertNotIn("autoReq", result)
         self.assertFalse(result["portedProfilesMatch"])
 
     def test_supported_identity_with_incomplete_profiles_fails(self):
@@ -51,6 +52,43 @@ class BuildComparisonTests(unittest.TestCase):
         self.assertTrue(matches["Background name"])
         self.assertFalse(matches["FOV wrapper binding"])
         self.assertFalse(matches["Camera call destination"])
+        self.assertFalse(result["autoReq"]["staticEvidenceMatches"])
+        self.assertFalse(result["autoReq"]["liveBindingAvailable"])
+
+    def test_auto_req_evidence_detects_changed_binding_and_call(self):
+        memory = {}
+        constants = {"kSuccessMethodRva": 0x200, "kCancelMethodRva": 0x300, "kConnectedRva": 0x400,
+                     "kConnectMethodRva": 0x500, "kLocalTableRva": 0x600, "kLocalMethodRva": 0x700,
+                     "kHandlerTableRva": 0x800, "kHandlerMethodRva": 0x900,
+                     "kHandlerReadyRva": 0xA00, "kHandlerEventRva": 0xB00,
+                     "kWrapperTableRva": 0xC00, "kConnectorTableRva": 0xD00, "kDescriptorGetterRva": 0xE00,
+                     "kTransportTableRva": 0x2000, "kSignalTableRva": 0x2100}
+        arrays = {"kConnectedBytes": b"\x41\xc7\x06\x03\x00\x00\x00"}
+        args = (0x140000000, 0x1000, constants, arrays)
+        auto_req_evidence(lambda name, site, expected: memory.update({site: expected}), *args)
+        self.assertEqual(memory[0x1AB0], struct.pack("<Q", 0x140000200))
+        self.assertEqual(memory[0x270641B], bytes.fromhex("e8 b0 00 2b 06"))
+        self.assertEqual(memory[0x608], struct.pack("<Q", 0x140000700))
+        for site in (0x400, 0x1AB0, 0x1018, 0x608, 0x810, 0x828, 0x878, 0x898, 0xC88, 0xD18, 0xD58, 0x10804A60,
+                     0x2020, 0x2038, 0x2040, 0x2108,
+                     0x11C8, 0x103473C0, 0x8B8, 0x103E5788, 0x103DD7E0, 0x103DE3F0,
+                     0x103CB018, 0x103CB030, 0x10483C58, 0x10483CB0, 0x103E4F98, 0xC60,
+                     0x105DF0AC, 0x10840359, 0x897F140, 0x10622A38, 0x103E4E38, 0xD30,
+                     0x2706821, 0x27069B7, 0x276D4F1, 0x772E9FF, 0x772EA73, 0x2714CD9, 0x7A1658C,
+                     0x10871CA1, 0xE390D3, 0x123C1E7, 0x126568E, 0x79F86EF, 0x2706443, 0x27064AE,
+                     0x270641B, 0x103CBAA8, 0x1083F5AF, 0xFC8, 0xC78, 0x79F6D46, 0x79F7208, 0x105DF004,
+                     0x79F79CE, 0x772DE5C, 0x772E18B, 0x7A0F896, 0x7A0FF8B, 0x2714CA1, 0x270645B,
+                     0x2B977BC, 0x275F0DA, 0x2B977C1, 0x275F263, 0x1686249, 0x1241295, 0x772DD04,
+                     0x27063BD, 0x1468, 0x103E4998, 0x60A014A, 0x787A10, 0x60A03C3, 0x1052B288, 0x6AF97A0):
+            original = memory[site]
+            memory[site] = bytes([original[0] ^ 1]) + original[1:]
+            failures = []
+            def compare(name, address, expected):
+                if memory.get(address) != expected:
+                    failures.append(address)
+            auto_req_evidence(compare, *args)
+            self.assertEqual(failures, [site])
+            memory[site] = original
 
     def test_reference_comparison_keeps_unknown_build_unsupported(self):
         result = inspect(self.path, compare_reference=True)

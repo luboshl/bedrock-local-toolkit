@@ -171,9 +171,9 @@ namespace clientmenu
         }
     };
 
-    enum class Page { Home, General, Zoom, Nametag, Fps, Sneak, AutoReq };
+    enum class Page { Home, General, Zoom, Nametag, Fps, Sneak, AutoReq, Favorites, Packs };
     enum Control {
-        Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, Settings,
+        Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, MenuPacks, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
         MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize, MenuFpsX, MenuFpsY,
         OpenKey, CloseKeys, MainColor, SneakEnabled, SneakKey, AutoReqEnabled, RequeueDelay, BlurStrength
@@ -181,7 +181,9 @@ namespace clientmenu
 
     inline const std::vector<Control>& Controls(Page page)
     {
-        static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak};
+        static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, MenuPacks};
+        static const std::vector<Control> favorites{};
+        static const std::vector<Control> packs{Avatar};
         static const std::vector<Control> autoReq{Avatar, AutoReqEnabled, RequeueDelay};
         static const std::vector<Control> sneak{Avatar, SneakKey, SneakEnabled};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov,
@@ -193,6 +195,8 @@ namespace clientmenu
         switch (page)
         {
         case Page::Home: return home;
+        case Page::Favorites: return favorites;
+        case Page::Packs: return packs;
         case Page::Zoom: return zoom;
         case Page::Nametag: return nametag;
         case Page::Fps: return fps;
@@ -213,6 +217,14 @@ namespace clientmenu
         case MenuEaseStrength: return MenuEaseOut;
         default: return control;
         }
+    }
+
+    constexpr Page kTabs[] = {Page::Home, Page::Favorites, Page::General};
+    constexpr const wchar_t* kTabLabels[] = {L"HOME", L"FAVORITES", L"SETTINGS"};
+
+    inline int ActiveTab(Page page)
+    {
+        return page == Page::General ? 2 : page == Page::Favorites ? 1 : 0;
     }
 
     struct HomeMotion
@@ -262,25 +274,28 @@ namespace clientmenu
     {
         Page page = Page::Home;
         int index = 1;
-        static constexpr int kHomeColumns = 3;
+        static constexpr int kHomeColumns = 2;
         std::reference_wrapper<const std::vector<Control>> home = Controls(Page::Home);
+        int packRows = 0;
         const std::vector<Control>& Items() const { return page == Page::Home ? home.get() : Controls(page); }
         Control Selected() const { return Items()[index]; }
 
         void Show(Page next)
         {
             page = next;
-            index = next == Page::General ? 0 : 1;
+            index = next == Page::General || Items().size() <= 1 ? 0 : 1;
         }
 
         bool OpenSettings()
         {
+            if (Items().empty()) return false;
             switch (Selected())
             {
             case MenuZoom: Show(Page::Zoom); return true;
             case MenuNametag: Show(Page::Nametag); return true;
             case MenuFps: Show(Page::Fps); return true;
             case MenuSneak: Show(Page::Sneak); return true;
+            case MenuPacks: Show(Page::Packs); return true;
             case MenuAutoReq: Show(Page::AutoReq); return true;
             case Avatar: if (page == Page::Home) { Show(Page::General); return true; } return false;
             default: return false;
@@ -289,6 +304,7 @@ namespace clientmenu
 
         void Move(int horizontal, int vertical)
         {
+            if (Items().empty()) return;
             const int last = static_cast<int>(Items().size()) - 1;
             if (page == Page::Home && vertical)
             {
@@ -308,12 +324,12 @@ namespace clientmenu
     inline const wchar_t* Label(Control control)
     {
         static constexpr const wchar_t* labels[] = {
-            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Toggle Sneak", L"Auto Req", L"Settings",
+            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Toggle Sneak", L"Auto RQ", L"Pack Switcher", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV",
             L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
             L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
             L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Main Color", L"Toggle Sneak", L"Custom Key",
-            L"Auto Req enabled", L"Requeue delay (s)", L"Background blur"
+            L"Auto RQ (offline only)", L"Requeue delay (s)", L"Background blur"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

@@ -1,0 +1,1068 @@
+#pragma once
+
+#include "ScreenInput.h"
+#include "AutoReqRuntime.h"
+
+namespace autoreq::profile
+{
+    // 1.26.7101.0 ClientInstance connection lifecycle. These fields can veto
+    // eligibility. They cannot authenticate a server or identify a match.
+    constexpr uintptr_t kStateOffset = 0xBB0;
+    constexpr uintptr_t kSuccessMethodRva = 0x799B880;
+    constexpr uintptr_t kCancelMethodRva = 0x796EBF0;
+    constexpr uintptr_t kSuccessRva = 0x799B97A;
+    constexpr unsigned char kSuccessBytes[] = {
+        0xE8, 0x31, 0x30, 0xFD, 0xFF, 0x80, 0xBE, 0xB4, 0x0B, 0x00, 0x00, 0x01, 0x75, 0x0C,
+        0xC6, 0x86, 0xB4, 0x0B, 0x00, 0x00, 0x00, 0xE9, 0xD4, 0x00, 0x00, 0x00, 0x4C, 0x8D,
+        0xB6, 0xB0, 0x0B, 0x00, 0x00, 0x41, 0x83, 0x3E, 0x03
+    };
+    constexpr uintptr_t kConnectingRva = 0x799B9A5;
+    constexpr unsigned char kConnectingBytes[] = {
+        0x48, 0x8D, 0x0D, 0x15, 0x38, 0xF3, 0x08, 0x48, 0x89, 0x4D, 0xE0, 0x48, 0xC7, 0x45,
+        0xE8, 0x0A, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x0D, 0xAE, 0x13, 0xEB, 0x08
+    };
+    constexpr uintptr_t kExpectedRva = 0x799B9CB;
+    constexpr unsigned char kExpectedBytes[] = {
+        0xC7, 0x45, 0x10, 0x02, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kConnectedRva = 0x799B9EF;
+    constexpr unsigned char kConnectedBytes[] = {
+        0xE8, 0x2C, 0x1F, 0x77, 0xFA, 0x41, 0xC7, 0x06, 0x03, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kCancelRva = 0x796ED7E;
+    constexpr unsigned char kCancelBytes[] = {
+        0x48, 0x81, 0xC6, 0xB0, 0x0B, 0x00, 0x00, 0x48, 0x8D, 0x05, 0x35, 0x04, 0xF6, 0x08
+    };
+    constexpr uintptr_t kCanceledRva = 0x796EDFC;
+    constexpr unsigned char kCanceledBytes[] = {
+        0xE8, 0x1F, 0xEB, 0x79, 0xFA, 0x90, 0xC7, 0x06, 0x00, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kDisconnectRva = 0x797AA9B;
+    constexpr unsigned char kDisconnectBytes[] = {
+        0x48, 0x81, 0xC7, 0xB0, 0x0B, 0x00, 0x00, 0x48, 0x89, 0x4C, 0x24, 0x30, 0x4C, 0x89,
+        0x74, 0x24, 0x28, 0x48, 0x89, 0x5C, 0x24, 0x20, 0x48, 0x89, 0xF9, 0x89, 0xC2, 0x45,
+        0x31, 0xC0, 0x41, 0x89, 0xF1, 0xE8, 0xDF, 0x36, 0x79, 0xFA
+    };
+    constexpr uintptr_t kResetRva = 0x210E25B;
+    constexpr unsigned char kResetBytes[] = {
+        0xE8, 0xC0, 0xF6, 0xFF, 0xFF, 0x8B, 0x07, 0xC7, 0x07, 0x00, 0x00, 0x00, 0x00, 0x83,
+        0xF8, 0x03, 0x0F, 0x84, 0x6F, 0x01, 0x00, 0x00, 0x83, 0xF8, 0x02, 0x0F, 0x85, 0x9A,
+        0x02, 0x00, 0x00
+    };
+    constexpr uintptr_t kCancelNameRva = 0x796ED9E;
+    constexpr unsigned char kCancelNameBytes[] = {
+        0x48, 0x8D, 0x05, 0x29, 0x7D, 0xFB, 0x08
+    };
+    constexpr uintptr_t kDisconnectNameRva = 0x210E1F9;
+    constexpr unsigned char kDisconnectNameBytes[] = {
+        0x48, 0x8D, 0x05, 0x45, 0x16, 0x81, 0x0E
+    };
+
+    // The local launcher supplies a connection record through the client
+    // subobject at +0x98. Both connect paths use the same record writer.
+    constexpr uintptr_t kLocalTableRva = 0x105DC060;
+    constexpr uintptr_t kLocalMethodRva = 0x796EAC0;
+    constexpr uintptr_t kConnectMethodRva = 0x796E1E0;
+    constexpr uintptr_t kLocalOffset = 0xBBA;
+    constexpr uintptr_t kPresentOffset = 0xDA0;
+    constexpr uintptr_t kLocalOwnerRva = 0x796491D;
+    constexpr unsigned char kLocalOwnerBytes[] = {
+        0x48, 0x8D, 0x05, 0x3C, 0x77, 0xC7, 0x08, 0x49, 0x89, 0x85, 0x98, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kLocalCallRva = 0x796EB9A;
+    constexpr unsigned char kLocalCallBytes[] = {
+        0x48, 0x81, 0xC1, 0x18, 0x0B, 0x00, 0x00, 0x48, 0x8D, 0x54, 0x24, 0x20, 0xE8, 0x35,
+        0xF1, 0x79, 0xFA
+    };
+    constexpr uintptr_t kLocalStartNameRva = 0x210DD28;
+    constexpr unsigned char kLocalStartNameBytes[] = {
+        0x48, 0x8D, 0x05, 0x4B, 0x3F, 0x76, 0x0E
+    };
+    constexpr uintptr_t kLocalStartRva = 0x210DD82;
+    constexpr unsigned char kLocalStartBytes[] = {
+        0xC7, 0x06, 0x01, 0x00, 0x00, 0x00, 0x8B, 0x86, 0xF8, 0x01, 0x00, 0x00, 0x89, 0xC1,
+        0xFF, 0xC0, 0x66, 0x89, 0x86, 0xF8, 0x01, 0x00, 0x00, 0x66, 0x89, 0x4D, 0xA8, 0xC6,
+        0x45, 0xAA, 0x01
+    };
+    constexpr uintptr_t kLocalStoreRva = 0x210DFFD;
+    constexpr unsigned char kLocalStoreBytes[] = {
+        0x48, 0x8D, 0x55, 0xA8, 0x48, 0x89, 0xF1, 0x45, 0x31, 0xC0, 0xE8, 0x04, 0xD1, 0xFF,
+        0xFF
+    };
+    constexpr uintptr_t kRecordWriteRva = 0x210B13F;
+    constexpr unsigned char kRecordWriteBytes[] = {
+        0x48, 0x89, 0xCE, 0xC6, 0x41, 0x04, 0x00, 0x0F, 0xB6, 0x81, 0xF0, 0x01, 0x00, 0x00,
+        0x48, 0x8B, 0x0A, 0x48, 0x89, 0x4E, 0x08
+    };
+    constexpr uintptr_t kRecordPresentRva = 0x210B3F8;
+    constexpr unsigned char kRecordPresentBytes[] = {
+        0xC6, 0x86, 0xF0, 0x01, 0x00, 0x00, 0x01
+    };
+    constexpr uintptr_t kConnectOwnerRva = 0x796E2B2;
+    constexpr unsigned char kConnectOwnerBytes[] = {
+        0x4C, 0x8D, 0xBE, 0xB0, 0x0B, 0x00, 0x00, 0x80, 0xBE, 0xA0, 0x0D, 0x00, 0x00, 0x01
+    };
+    constexpr uintptr_t kConnectCallRva = 0x796E313;
+    constexpr unsigned char kConnectCallBytes[] = {
+        0x4C, 0x89, 0xF9, 0x89, 0xDA, 0x41, 0x89, 0xC0, 0x49, 0x89, 0xF9, 0xE8, 0xED, 0xE8,
+        0x79, 0xFA
+    };
+    constexpr uintptr_t kConnectFlagRva = 0x210CC57;
+    constexpr unsigned char kConnectFlagBytes[] = {
+        0x88, 0x95, 0xDE, 0x03, 0x00, 0x00, 0x88, 0x95, 0xF2, 0x01, 0x00, 0x00
+    };
+    constexpr uintptr_t kLocalBranchRva = 0x210D095;
+    constexpr unsigned char kLocalBranchBytes[] = {
+        0x80, 0xBD, 0xDE, 0x03, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xDE, 0x01, 0x00, 0x00, 0x80,
+        0xBE, 0xF0, 0x01, 0x00, 0x00, 0x01, 0x0F, 0x85, 0xD1, 0x01, 0x00, 0x00, 0x80, 0x7E,
+        0x0A, 0x00, 0x0F, 0x84, 0xC7, 0x01, 0x00, 0x00, 0x48, 0x8D, 0x05, 0xCD, 0x4B, 0x76,
+        0x0E, 0x48, 0x89, 0x85, 0x90, 0x01, 0x00, 0x00, 0x48, 0xC7, 0x85, 0x98, 0x01, 0x00,
+        0x00, 0x13, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x05, 0xC8, 0x4B, 0x76, 0x0E
+    };
+    constexpr uintptr_t kConnectCopyRva = 0x210D2F6;
+    constexpr unsigned char kConnectCopyBytes[] = {
+        0x48, 0x8B, 0x85, 0xF0, 0x01, 0x00, 0x00, 0x48, 0x89, 0x45, 0xA8
+    };
+    constexpr uintptr_t kConnectStoreRva = 0x210D644;
+    constexpr unsigned char kConnectStoreBytes[] = {
+        0x48, 0x8D, 0x55, 0xA8, 0x48, 0x89, 0xF1, 0x44, 0x0F, 0xB6, 0x85, 0xDF, 0x03, 0x00,
+        0x00, 0xE8, 0xB8, 0xDA, 0xFF, 0xFF, 0x90, 0x66, 0xFF, 0x86, 0xF8, 0x01, 0x00, 0x00,
+        0xC7, 0x06, 0x02, 0x00, 0x00, 0x00
+    };
+
+    // Current primary client handler, independently of join history. The
+    // success path consults this handler through the guarded +0x78 getter.
+    constexpr uintptr_t kHandlerTableRva = 0x104840F0;
+    constexpr uintptr_t kHandlerMethodRva = 0x3F06620;
+    constexpr uintptr_t kNetworkTableRva = 0x10335610;
+    constexpr uintptr_t kNetworkSubTableRva = 0x10335630;
+    constexpr uintptr_t kWrapperTableRva = 0x103E1020;
+    constexpr uintptr_t kConnectorTableRva = 0x103E4000;
+    constexpr uintptr_t kHandlerEventRva = 0x79F8630;
+    constexpr uintptr_t kHandlerLookupRva = 0x796E9C4;
+    constexpr unsigned char kHandlerLookupBytes[] = {
+        0x48, 0x8B, 0x81, 0xE0, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x88, 0xE0, 0x00, 0x00, 0x00,
+        0x48, 0x85, 0xC9, 0x74, 0x2D, 0x48, 0x8D, 0x55, 0xE0, 0xE8, 0x90, 0xC2, 0xD2, 0xFA,
+        0x48, 0x8B, 0x45, 0xE0, 0x48, 0x85, 0xC0, 0x74, 0x22, 0x80, 0x38, 0x01, 0x75, 0x1D,
+        0x48, 0x8B, 0x4D, 0xF0, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, 0x78, 0xFF, 0x15, 0x41,
+        0x13, 0x38, 0x09
+    };
+    constexpr uintptr_t kHandlerChoiceRva = 0x269AC7A;
+    constexpr unsigned char kHandlerChoiceBytes[] = {
+        0x48, 0x8B, 0x79, 0x48, 0x48, 0x85, 0xFF, 0x74, 0x7B
+    };
+    constexpr uintptr_t kHandlerReadRva = 0x269ACFE;
+    constexpr unsigned char kHandlerReadBytes[] = {
+        0x48, 0x8B, 0x79, 0x50, 0x0F, 0x57, 0xC0, 0x0F, 0x11, 0x00, 0x48, 0xC7, 0x40, 0x10,
+        0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xFF, 0x74, 0x7E, 0x48, 0x8B, 0x4F, 0x10, 0x48,
+        0x85, 0xC9, 0x74, 0x7D, 0xF0, 0xFF, 0x41, 0x08, 0x48, 0x8B, 0x70, 0x08, 0x0F, 0x10,
+        0x47, 0x08, 0x48, 0x8B, 0x4F, 0x08
+    };
+    constexpr uintptr_t kHandlerGuardRva = 0x79E7591;
+    constexpr unsigned char kHandlerGuardBytes[] = {
+        0x48, 0x89, 0xC1, 0x48, 0x83, 0xC1, 0x10, 0xC6, 0x40, 0x10, 0x01, 0x49, 0x89, 0x4E,
+        0x08, 0x49, 0x89, 0x46, 0x10, 0x48, 0x8D, 0x05, 0x45, 0x6D, 0xBF, 0x08, 0x49, 0x89,
+        0x06
+    };
+    constexpr uintptr_t kHandlerClientRva = 0x79E76C3;
+    constexpr unsigned char kHandlerClientBytes[] = {
+        0x48, 0x8B, 0x46, 0x30, 0x48, 0x89, 0x42, 0x60
+    };
+    constexpr uintptr_t kHandlerCtorRva = 0x3F05679;
+    constexpr unsigned char kHandlerCtorBytes[] = {
+        0xE8, 0xA2, 0x1E, 0xAE, 0x03, 0x48, 0x8D, 0x05, 0x6B, 0xEA, 0x57, 0x0C, 0x48, 0x89,
+        0x07
+    };
+    constexpr uintptr_t kHandlerReadyRva = 0x3F07D30;
+    constexpr unsigned char kHandlerReadyBytes[] = {
+        0x0F, 0xB6, 0x81, 0x30, 0x04, 0x00, 0x00, 0xC3
+    };
+    constexpr uintptr_t kHandlerResetRva = 0x3F058D8;
+    constexpr unsigned char kHandlerResetBytes[] = {
+        0x41, 0xC6, 0x86, 0x30, 0x04, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kHandlerSetRva = 0x3F06629;
+    constexpr unsigned char kHandlerSetBytes[] = {
+        0x48, 0x89, 0xD7, 0x48, 0x89, 0xCE, 0xC6, 0x81, 0x30, 0x04, 0x00, 0x00, 0x01, 0x48,
+        0x8B, 0x49, 0x60, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x80, 0x50, 0x08, 0x00, 0x00
+    };
+    constexpr uintptr_t kHandlerPeerRva = 0x3F06693;
+    constexpr unsigned char kHandlerPeerBytes[] = {
+        0x48, 0x8B, 0x47, 0x10, 0x48, 0x89, 0x86, 0x30, 0x03, 0x00, 0x00, 0x0F, 0x10, 0x07,
+        0x0F, 0x11, 0x86, 0x20, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x47, 0x18, 0x48, 0x89, 0x86,
+        0x38, 0x03, 0x00, 0x00, 0x0F, 0xB7, 0x47, 0x20, 0x66, 0x89, 0x86, 0x40, 0x03, 0x00,
+        0x00, 0x48, 0x8D, 0x8E, 0x48, 0x03, 0x00, 0x00, 0x48, 0x83, 0xC7, 0x28, 0x41, 0xB8,
+        0x84, 0x00, 0x00, 0x00, 0x48, 0x89, 0xFA, 0xE8, 0x09, 0xB9, 0x1E, 0x0C
+    };
+    constexpr uintptr_t kTransportKindRva = 0x7A1F04A;
+    constexpr unsigned char kTransportKindBytes[] = {
+        0x8B, 0x86, 0xA8, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x74, 0x14, 0x83, 0xF8, 0x03, 0x75,
+        0x1F, 0x48, 0x8D, 0x54, 0x24, 0x30, 0x48, 0x89, 0xF1, 0xE8, 0x6A, 0x78, 0xF8, 0xFA
+    };
+    constexpr uintptr_t kPeerKindRva = 0x29A68EE;
+    constexpr unsigned char kPeerKindBytes[] = {
+        0x0F, 0xB6, 0x51, 0x10, 0x48, 0x8B, 0x01, 0x83, 0xFA, 0x01, 0x0F, 0x8F, 0xBE, 0x00,
+        0x00, 0x00, 0x85, 0xD2, 0x0F, 0x84, 0xBF, 0x01, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x0F,
+        0x84, 0xB6, 0x01, 0x00, 0x00
+    };
+    constexpr uintptr_t kPeerUuidRva = 0x29A69BC;
+    constexpr unsigned char kPeerUuidBytes[] = {
+        0x83, 0xFA, 0x02, 0x0F, 0x85, 0x25, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x49, 0x08, 0x48,
+        0x89, 0xC2, 0x48, 0x09, 0xCA, 0x0F, 0x84, 0xF0, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kPeerFormatRva = 0x29A6993;
+    constexpr unsigned char kPeerFormatBytes[] = {
+        0x48, 0x8D, 0x05, 0xC6, 0xE0, 0xE5, 0x0D, 0x48, 0x89, 0x45, 0x40, 0x48, 0xC7, 0x45,
+        0x48, 0x0D, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kPeerFormatUuidRva = 0x29A6A64;
+    constexpr unsigned char kPeerFormatUuidBytes[] = {
+        0x48, 0x8D, 0x05, 0xF5, 0xDF, 0xE5, 0x0D, 0x48, 0x89, 0x45, 0x40, 0x48, 0xC7, 0x45,
+        0x48, 0x0D, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kPrimaryIndexRva = 0x1E5897C;
+    constexpr unsigned char kPrimaryIndexBytes[] = {
+        0x44, 0x0F, 0xB6, 0xB6, 0x20, 0x01, 0x00, 0x00, 0x48, 0x8B, 0xBE, 0x18, 0x01, 0x00,
+        0x00, 0x80, 0xBE, 0x10, 0x01, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kNetworkOwnerRva = 0x1E589AE;
+    constexpr unsigned char kNetworkOwnerBytes[] = {
+        0x48, 0x8B, 0x9E, 0x08, 0x01, 0x00, 0x00
+    };
+    constexpr uintptr_t kNetworkStoreRva = 0x1E589ED;
+    constexpr unsigned char kNetworkStoreBytes[] = {
+        0x44, 0x88, 0x74, 0x24, 0x20, 0x4C, 0x8D, 0x45, 0xF0, 0x4C, 0x89, 0xF9, 0x48, 0x89,
+        0xDA, 0x49, 0x89, 0xF9, 0x4C, 0x89, 0x7D, 0xE8, 0xE8, 0x58, 0x1F, 0x84, 0x00, 0x90,
+        0x48, 0x8B, 0xBE, 0xE0, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x45, 0xE8, 0x48, 0x89, 0x86,
+        0xE0, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kOwnerNetworkRva = 0x269A977;
+    constexpr unsigned char kOwnerNetworkBytes[] = {
+        0x48, 0x89, 0xD6, 0x8A, 0x5D, 0x50, 0x48, 0x89, 0x11, 0xC6, 0x41, 0x08, 0x00
+    };
+    constexpr uintptr_t kOwnerHandlerRva = 0x269A99B;
+    constexpr unsigned char kOwnerHandlerBytes[] = {
+        0x0F, 0x11, 0x41, 0x30, 0x0F, 0x11, 0x41, 0x40, 0x4D, 0x8B, 0x30, 0x4C, 0x89, 0x45,
+        0xE8, 0x49, 0xC7, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4C, 0x89, 0x71, 0x50, 0x4C, 0x89,
+        0x49, 0x58, 0x48, 0x89, 0x4D, 0xF0, 0x88, 0x59, 0x60
+    };
+    constexpr uintptr_t kOwnerRegisterRva = 0x269A9E2;
+    constexpr unsigned char kOwnerRegisterBytes[] = {
+        0x4C, 0x89, 0x37, 0x0F, 0xB6, 0xC3, 0x48, 0x8B, 0x8C, 0xC6, 0x00, 0x02, 0x00, 0x00,
+        0x48, 0x89, 0xBC, 0xC6, 0x00, 0x02, 0x00, 0x00
+    };
+    constexpr uintptr_t kNetworkOffsetRva = 0xE3528D;
+    constexpr unsigned char kNetworkOffsetBytes[] = {
+        0x49, 0x8D, 0x55, 0x20
+    };
+    constexpr uintptr_t kNetworkSaveRva = 0xE352E7;
+    constexpr unsigned char kNetworkSaveBytes[] = {
+        0x48, 0x89, 0x95, 0xE8, 0x01, 0x00, 0x00, 0x49, 0x89, 0xD8, 0xE8, 0x3A, 0x57, 0xCA,
+        0x01
+    };
+    constexpr uintptr_t kNetworkTablesRva = 0xE35AEC;
+    constexpr unsigned char kNetworkTablesBytes[] = {
+        0x48, 0x8B, 0x8D, 0xE8, 0x01, 0x00, 0x00, 0xE8, 0x78, 0xA7, 0xD5, 0x01, 0x90, 0x48,
+        0x8D, 0x05, 0x10, 0xFB, 0x4F, 0x0F, 0x48, 0x89, 0x03, 0x48, 0x8D, 0x05, 0x1E, 0xFB,
+        0x4F, 0x0F, 0x48, 0x89, 0x43, 0x08, 0x48, 0x8D, 0x05, 0x1B, 0xFB, 0x4F, 0x0F, 0x48,
+        0x89, 0x43, 0x20, 0x48, 0x8D, 0x05, 0x30, 0xFB, 0x4F, 0x0F, 0x48, 0x89, 0x43, 0x28
+    };
+    constexpr uintptr_t kWrapperStoreRva = 0x2B904B9;
+    constexpr unsigned char kWrapperStoreBytes[] = {
+        0x48, 0x8B, 0x46, 0x08, 0x48, 0xC7, 0x46, 0x08, 0x00, 0x00, 0x00, 0x00, 0x49, 0x89,
+        0x86, 0x00, 0x01, 0x00, 0x00
+    };
+    constexpr uintptr_t kWrapperGuardRva = 0x2B914D7;
+    constexpr unsigned char kWrapperGuardBytes[] = {
+        0x48, 0x8B, 0xB9, 0x00, 0x01, 0x00, 0x00, 0x48, 0x85, 0xFF, 0x0F, 0x84, 0x90, 0x00,
+        0x00, 0x00, 0x0F, 0x57, 0xC0, 0x0F, 0x11, 0x02, 0x48, 0xC7, 0x42, 0x10, 0x00, 0x00,
+        0x00, 0x00, 0x48, 0x8B, 0x47, 0x70, 0x48, 0x85, 0xC0, 0x74, 0x51, 0xF0, 0xFF, 0x40,
+        0x08, 0x48, 0x8B, 0x72, 0x08, 0x0F, 0x10, 0x47, 0x68, 0x48, 0x8B, 0x47, 0x68
+    };
+    constexpr uintptr_t kWrapperAliveRva = 0x2B9155E;
+    constexpr unsigned char kWrapperAliveBytes[] = {
+        0x48, 0x85, 0xC0, 0x74, 0x14, 0x48, 0x89, 0x7A, 0x10, 0x80, 0x38, 0x00, 0x74, 0x0B
+    };
+    constexpr uintptr_t kConnectorGuardRva = 0x2AEE7F4;
+    constexpr unsigned char kConnectorGuardBytes[] = {
+        0x48, 0x8B, 0x81, 0x90, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x69, 0x01,
+        0x00, 0x00, 0x48, 0x89, 0xD6, 0x48, 0x8B, 0x48, 0x70, 0x48, 0x85, 0xC9, 0x74, 0x0A,
+        0xF0, 0xFF, 0x41, 0x08, 0x48, 0x8B, 0x78, 0x70, 0xEB, 0x02, 0x31, 0xFF, 0x48, 0x8B,
+        0x48, 0x68, 0x48, 0x85, 0xC9, 0x0F, 0x84, 0x44, 0x01, 0x00, 0x00, 0x80, 0x39, 0x00,
+        0x0F, 0x84, 0x3B, 0x01, 0x00, 0x00
+    };
+    constexpr uintptr_t kConnectorCtorRva = 0x2B78865;
+    constexpr unsigned char kConnectorCtorBytes[] = {
+        0x48, 0x8D, 0x05, 0x94, 0xB7, 0x86, 0x0D, 0x49, 0x89, 0x06, 0x48, 0x8D, 0x05, 0x3A,
+        0xB8, 0x86, 0x0D, 0x49, 0x89, 0x46, 0x10, 0x48, 0x8D, 0x05, 0x47, 0xB8, 0x86, 0x0D,
+        0x49, 0x89, 0x46, 0x60, 0x48, 0x8D, 0x05, 0x44, 0xB8, 0x86, 0x0D, 0x49, 0x89, 0x46,
+        0x78, 0x4C, 0x89, 0x75, 0x30, 0x49, 0x8D, 0x8E, 0x38, 0x02, 0x00, 0x00, 0xE8, 0x60,
+        0x7C, 0x2E, 0xFE
+    };
+    constexpr uintptr_t kDescriptorGetterRva = 0x2B78B00;
+    constexpr unsigned char kDescriptorGetterBytes[] = {
+        0x48, 0x8D, 0x81, 0x38, 0x02, 0x00, 0x00, 0xC3
+    };
+    constexpr uintptr_t kDescriptorStoreRva = 0x2B78B9E;
+    constexpr unsigned char kDescriptorStoreBytes[] = {
+        0x48, 0x89, 0xD7, 0x48, 0x89, 0xCE, 0x48, 0x81, 0xC1, 0x38, 0x02, 0x00, 0x00, 0xE8,
+        0x10, 0x53, 0xE5, 0xFD, 0x90, 0xC7, 0x86, 0x50, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00,
+        0x00, 0x8B, 0x07, 0x48, 0x8B, 0x8F, 0xC8, 0x00, 0x00, 0x00, 0x48, 0x89, 0x4D, 0x00,
+        0x0F, 0x10, 0x87, 0xB8, 0x00, 0x00, 0x00, 0x0F, 0x29, 0x45, 0xF0
+    };
+    constexpr uintptr_t kHandlerLabelRva = 0x79F9029;
+    constexpr unsigned char kHandlerLabelBytes[] = {
+        0x48, 0x8D, 0x05, 0x94, 0x59, 0xF0, 0x08, 0x48, 0x89, 0x44, 0x24, 0x28
+    };
+
+    // GameConnectionInfo signalling destination from the transport resolver.
+    // The connector copies and uses this field separately from the display name.
+    constexpr uintptr_t kProbeSelectRva = 0x123C180;
+    constexpr unsigned char kProbeSelectBytes[] = {
+        0x45, 0x88, 0xEC, 0x41, 0xC1, 0xE4, 0x05, 0x48, 0x8B, 0x8D, 0x98, 0x0F, 0x00, 0x00,
+        0x4D, 0x8D, 0x04, 0x0C, 0x49, 0x83, 0xC0, 0x20, 0x44, 0x8B, 0x89, 0xA4, 0x00, 0x00,
+        0x00
+    };
+    constexpr uintptr_t kProbeResolverRva = 0x123C1B5;
+    constexpr unsigned char kProbeResolverBytes[] = {
+        0x48, 0x8D, 0x95, 0x40, 0x0F, 0x00, 0x00, 0x48, 0x89, 0xC1, 0xE8, 0x2C, 0xCC, 0xBF,
+        0xFF
+    };
+    constexpr uintptr_t kProbeResultRva = 0x1265058;
+    constexpr unsigned char kProbeResultBytes[] = {
+        0x80, 0xBD, 0xA0, 0x04, 0x00, 0x00, 0x01, 0x0F, 0x85, 0x85, 0x00, 0x00, 0x00, 0x0F,
+        0x28, 0x85, 0x60, 0x04, 0x00, 0x00, 0x0F, 0x28, 0x8D, 0x70, 0x04, 0x00, 0x00, 0x0F,
+        0x29, 0x8D, 0xC0, 0x04, 0x00, 0x00
+    };
+    constexpr uintptr_t kProbeDestinationRva = 0x126509E;
+    constexpr unsigned char kProbeDestinationBytes[] = {
+        0x49, 0x8D, 0x5C, 0x24, 0x48, 0x4C, 0x8D, 0x8D, 0xB0, 0x04, 0x00, 0x00, 0x4C, 0x39,
+        0xCB, 0x0F, 0x84, 0xE5, 0x05, 0x00, 0x00
+    };
+    constexpr uintptr_t kDescriptorCopyRva = 0x9CDF6D;
+    constexpr unsigned char kDescriptorCopyBytes[] = {
+        0x48, 0x8B, 0x5F, 0x50, 0x48, 0x83, 0x7F, 0x58, 0x10, 0x72, 0x06, 0x4C, 0x8B, 0x4F,
+        0x40, 0xEB, 0x04, 0x4C, 0x8D, 0x4F, 0x40, 0x4C, 0x8D, 0x76, 0x40
+    };
+    constexpr uintptr_t kSignallingReadRva = 0x2B78D91;
+    constexpr unsigned char kSignallingReadBytes[] = {
+        0x48, 0x8B, 0x5F, 0x50, 0x48, 0x83, 0x7F, 0x58, 0x10, 0x72, 0x06, 0x48, 0x8B, 0x7F,
+        0x40, 0xEB, 0x04, 0x48, 0x83, 0xC7, 0x40
+    };
+
+    constexpr uintptr_t kTransportTableRva = 0x103DB280;
+    constexpr uintptr_t kSignalTableRva = 0x10335800;
+    constexpr uintptr_t kSessionTableRva = 0x103DB370;
+    // The HTTP client's own network ID is passed to the transport open
+    // operation. Status looks up this typed key in the session manager.
+    constexpr uintptr_t kDescriptorKindRva = 0x9CDEC9;
+    constexpr unsigned char kDescriptorKindBytes[] = {
+        0x48, 0x89, 0xD7, 0x48, 0x89, 0xCE, 0x0F, 0xB7, 0x02, 0x66, 0x89, 0x01
+    };
+    constexpr uintptr_t kSignalCreateRva = 0x2B78E64;
+    constexpr unsigned char kSignalCreateBytes[] = {
+        0x4C, 0x8B, 0xBD, 0xA0, 0x00, 0x00, 0x00, 0x49, 0x83, 0xC7, 0x10, 0x48, 0x8D, 0x55,
+        0x40, 0x4C, 0x8D, 0x45, 0x10, 0x4C, 0x89, 0xF9, 0xE8, 0x71, 0xC4, 0x2E, 0xFE, 0x90,
+        0x48, 0x8B, 0x8E, 0xE8, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, 0x40,
+        0x4C, 0x8B, 0x85, 0xA0, 0x00, 0x00, 0x00, 0x41, 0x0F, 0x10, 0x80, 0x68, 0x01, 0x00,
+        0x00, 0x0F, 0x29, 0x45, 0xF0, 0x49, 0x8B, 0x90, 0x78, 0x01, 0x00, 0x00, 0x48, 0x89,
+        0x55, 0x00, 0x4C, 0x89, 0x7D, 0x60, 0x4C, 0x89, 0x45, 0x68
+    };
+    constexpr uintptr_t kSignalOpenRva = 0x2B78F71;
+    constexpr unsigned char kSignalOpenBytes[] = {
+        0x48, 0x8B, 0x8E, 0xE8, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x85, 0x98, 0x00, 0x00, 0x00,
+        0x0F, 0x10, 0x00, 0x0F, 0x29, 0x45, 0xC0, 0x0F, 0x57, 0xC0, 0x0F, 0x11, 0x00, 0x48,
+        0x8B, 0x45, 0x00, 0x48, 0x89, 0x45, 0xE0, 0x0F, 0x28, 0x45, 0xF0, 0x0F, 0x29, 0x45,
+        0xD0, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, 0x20, 0x48, 0x8D, 0x55, 0xD0, 0x4C, 0x8D,
+        0x45, 0xC0, 0xFF, 0x15, 0x8F, 0x6D, 0x17, 0x0E
+    };
+    constexpr uintptr_t kSignalTypeRva = 0xE65452;
+    constexpr unsigned char kSignalTypeBytes[] = {
+        0x48, 0x8D, 0x05, 0xA7, 0x03, 0x4D, 0x0F, 0x48, 0x89, 0x06
+    };
+    constexpr uintptr_t kSignalInitRva = 0xE655C1;
+    constexpr unsigned char kSignalInitBytes[] = {
+        0xE8, 0x4A, 0x90, 0xF8, 0x00, 0x48, 0x8B, 0x45, 0x70, 0x48, 0x89, 0x86, 0x58, 0x01,
+        0x00, 0x00, 0xC6, 0x86, 0x68, 0x01, 0x00, 0x00, 0x01, 0x0F, 0x28, 0x85, 0x90, 0x00,
+        0x00, 0x00, 0x0F, 0x28, 0x8D, 0xA0, 0x00, 0x00, 0x00, 0x0F, 0x11, 0x8E, 0x80, 0x01,
+        0x00, 0x00, 0x0F, 0x11, 0x86, 0x70, 0x01, 0x00, 0x00
+    };
+    constexpr uintptr_t kSignalEndpointRva = 0xE661CD;
+    constexpr unsigned char kSignalEndpointBytes[] = {
+        0x48, 0x8B, 0x87, 0x80, 0x01, 0x00, 0x00, 0x48, 0x83, 0xBF, 0x88, 0x01, 0x00, 0x00,
+        0x10, 0x72, 0x09, 0x48, 0x8B, 0x8F, 0x70, 0x01, 0x00, 0x00, 0xEB, 0x07, 0x48, 0x8D,
+        0x8F, 0x70, 0x01, 0x00, 0x00
+    };
+    constexpr uintptr_t kSignalInstallRva = 0x299F4A4;
+    constexpr unsigned char kSignalInstallBytes[] = {
+        0x4C, 0x8B, 0x33, 0xE8, 0x34, 0x19, 0x75, 0x0D, 0x4C, 0x89, 0xB6, 0xD8, 0x02, 0x00,
+        0x00, 0x4C, 0x8B, 0xB6, 0xE0, 0x02, 0x00, 0x00, 0x4C, 0x89, 0xBE, 0xE0, 0x02, 0x00,
+        0x00, 0xE8, 0x2A, 0x19, 0x75, 0x0D
+    };
+    constexpr uintptr_t kSessionManagerRva = 0x299F2A4;
+    constexpr unsigned char kSessionManagerBytes[] = {
+        0x49, 0x8B, 0x5F, 0x40, 0x49, 0x8B, 0x46, 0x10, 0x48, 0x89, 0x45, 0xE0, 0x41, 0x0F,
+        0x10, 0x06, 0x0F, 0x29, 0x45, 0xD0
+    };
+    constexpr uintptr_t kSessionLookupRva = 0x299F2DD;
+    constexpr unsigned char kSessionLookupBytes[] = {
+        0x48, 0x8D, 0x8B, 0x80, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x55, 0xD0, 0xE8, 0x53, 0xEC,
+        0x02, 0x00, 0x48, 0x3B, 0x83, 0x80, 0x00, 0x00, 0x00, 0x4C, 0x89, 0x75, 0xF0, 0x0F,
+        0x84, 0x99, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x48, 0x38, 0x48, 0x8B, 0x40, 0x40, 0x48,
+        0x39, 0xC1, 0x0F, 0x84, 0x88, 0x00, 0x00, 0x00, 0x90, 0x4C, 0x8B, 0x31, 0x49, 0x8B,
+        0x56, 0x60
+    };
+    constexpr uintptr_t kSessionKeyRva = 0x29CDFAE;
+    constexpr unsigned char kSessionKeyBytes[] = {
+        0x4D, 0x0F, 0xBE, 0x58, 0x30, 0x49, 0x83, 0xFB, 0x01, 0x75, 0x17, 0x4D, 0x39, 0x50,
+        0x20, 0x72, 0xE1
+    };
+    constexpr uintptr_t kSessionSizeRva = 0x29D1DA6;
+    constexpr unsigned char kSessionSizeBytes[] = {
+        0x4C, 0x89, 0x70, 0x10, 0x66, 0xC7, 0x40, 0x18, 0x00, 0x00, 0x48, 0xFF, 0x47, 0x08
+    };
+    constexpr uintptr_t kSessionCtorRva = 0x299CF79;
+    constexpr unsigned char kSessionCtorBytes[] = {
+        0x4C, 0x89, 0xF8, 0x48, 0x83, 0xC0, 0x10, 0x41, 0xC6, 0x47, 0x10, 0x01, 0x48, 0x89,
+        0x43, 0x08, 0x4C, 0x89, 0x7B, 0x10, 0x48, 0x8D, 0x05, 0xFC, 0xF9, 0xA3, 0x0D, 0x48,
+        0x89, 0x03
+    };
+    constexpr uintptr_t kSessionTypeRva = 0x299D1C3;
+    constexpr unsigned char kSessionTypeBytes[] = {
+        0x4C, 0x89, 0x73, 0x18, 0x4C, 0x89, 0x7B, 0x20, 0x4C, 0x89, 0x6B, 0x28, 0x48, 0x8D,
+        0x05, 0x9A, 0xE1, 0xA3, 0x0D, 0x48, 0x89, 0x03
+    };
+    constexpr uintptr_t kSessionOwnerRva = 0x299D7F7;
+    constexpr unsigned char kSessionOwnerBytes[] = {
+        0x4C, 0x89, 0x7B, 0x60, 0x48, 0xC7, 0x43, 0x68, 0x00, 0x00, 0x00, 0x00, 0xC7, 0x43,
+        0x70, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0x73, 0x78
+    };
+    constexpr uintptr_t kSessionStateRva = 0x299F34A;
+    constexpr unsigned char kSessionStateBytes[] = {
+        0x41, 0x8B, 0x46, 0x70, 0x83, 0xF8, 0x01, 0x77, 0x04, 0xC6, 0x46, 0x01, 0x01, 0x83,
+        0xF8, 0x05, 0x77, 0x0D, 0xB9, 0x2C, 0x00, 0x00, 0x00, 0x0F, 0xA3, 0xC1, 0x73, 0x03,
+        0xC6, 0x06, 0x01, 0x89, 0xC1, 0x83, 0xE1, 0xFD, 0x83, 0xF9, 0x04, 0x75, 0x04, 0xC6,
+        0x46, 0x02, 0x01, 0x89, 0x46, 0x40
+    };
+
+    // Text-specific factory dispatch and the ordinary command UI's guarded
+    // instance getter. These landmarks do not authorize a call or a hook.
+    constexpr uintptr_t kTextDispatchRva = 0x2BBB620;
+    constexpr unsigned char kTextDispatchBytes[] = {
+        0x4C, 0x89, 0xC1, 0x4D, 0x8B, 0x01, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x80, 0xC8, 0x07, 0x00, 0x00,
+        0x4C, 0x8B, 0x0D, 0x09, 0x47, 0x13, 0x0E, 0x49, 0xFF, 0xE1
+    };
+    constexpr uintptr_t kInstanceGetterRva = 0x1241277;
+    constexpr unsigned char kInstanceGetterBytes[] = {
+        0x48, 0x8B, 0xB9, 0xE0, 0x01, 0x00, 0x00, 0x48, 0x85, 0xFF, 0x0F, 0x84, 0x90, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kCommandOwnerRva = 0x772DF2C;
+    constexpr unsigned char kCommandOwnerBytes[] = {
+        0x48, 0x8B, 0x85, 0xD0, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x98, 0xD8, 0x00, 0x00, 0x00
+    };
+
+    // The clientbound matchmaking handler updates a game-owned queue
+    // model. Only its guarded scalar can veto a one-time readiness check.
+    constexpr uintptr_t kQueueOwnerTableRva = 0x103DD7E0;
+    constexpr uintptr_t kQueueTableRva = 0x103DE3F0;
+    constexpr uintptr_t kQueueOwnerOffset = 0x15D8;
+    constexpr uintptr_t kQueueOffset = 0x188;
+    constexpr uintptr_t kQueueFactoryRva = 0x2BA8233;
+    constexpr unsigned char kQueueFactoryBytes[] = {
+        0x48, 0x8D, 0x15, 0xF6, 0xA7, 0xA7, 0x0D, 0x48, 0x89, 0x50, 0x10
+    };
+    constexpr uintptr_t kQueueRegistrationRva = 0x2BA8267;
+    constexpr unsigned char kQueueRegistrationBytes[] = {
+        0x48, 0x8D, 0x15, 0xD2, 0xA2, 0xD7, 0x10, 0x48, 0x89, 0x50, 0x30
+    };
+    constexpr uintptr_t kQueueDispatchRva = 0x2BBD5B0;
+    constexpr unsigned char kQueueDispatchBytes[] = {
+        0x4C, 0x89, 0xC1, 0x4D, 0x8B, 0x01, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x80, 0xB8, 0x00, 0x00, 0x00,
+        0x4C, 0x8B, 0x0D, 0x79, 0x27, 0x13, 0x0E, 0x49, 0xFF, 0xE1
+    };
+    constexpr uintptr_t kQueueGameRva = 0x281020;
+    constexpr unsigned char kQueueGameBytes[] = {
+        0x48, 0x8B, 0x81, 0xD0, 0x01, 0x00, 0x00, 0xC3
+    };
+    constexpr uintptr_t kQueueOwnerRva = 0x1246097;
+    constexpr unsigned char kQueueOwnerBytes[] = {
+        0x48, 0x8B, 0xB9, 0xD8, 0x15, 0x00, 0x00, 0x48, 0x85, 0xFF, 0x0F, 0x84, 0x90, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kQueueOwnerGuardRva = 0x12460B5;
+    constexpr unsigned char kQueueOwnerGuardBytes[] = {
+        0x48, 0x8B, 0x47, 0x10, 0x48, 0x85, 0xC0, 0x74, 0x51, 0xF0, 0xFF, 0x40, 0x08, 0x48, 0x8B, 0x72,
+        0x08, 0x0F, 0x10, 0x47, 0x08, 0x48, 0x8B, 0x47, 0x08
+    };
+    constexpr uintptr_t kQueueOwnerStoreRva = 0x11FB63E;
+    constexpr unsigned char kQueueOwnerStoreBytes[] = {
+        0xE8, 0xBD, 0xD3, 0x81, 0x01, 0x90, 0x48, 0x8B, 0x8E, 0xD8, 0x15, 0x00, 0x00, 0x48, 0x8B, 0x85,
+        0x50, 0x03, 0x00, 0x00, 0x48, 0x89, 0x86, 0xD8, 0x15, 0x00, 0x00
+    };
+    constexpr uintptr_t kQueueOwnerTypeRva = 0x2A18A8D;
+    constexpr unsigned char kQueueOwnerTypeBytes[] = {
+        0xC6, 0x47, 0x10, 0x01, 0x48, 0x89, 0x46, 0x08, 0x48, 0x89, 0x7E, 0x10, 0x48, 0x8D, 0x05, 0x40,
+        0x4D, 0x9C, 0x0D, 0x48, 0x89, 0x06
+    };
+    constexpr uintptr_t kQueueInitRva = 0x2A18C9F;
+    constexpr unsigned char kQueueInitBytes[] = {
+        0xC6, 0x47, 0x10, 0x01, 0x48, 0x89, 0x86, 0x90, 0x01, 0x00, 0x00, 0x48, 0x89, 0xBE, 0x98, 0x01,
+        0x00, 0x00, 0x48, 0x8D, 0x05, 0x38, 0x57, 0x9C, 0x0D, 0x48, 0x89, 0x86, 0x88, 0x01, 0x00, 0x00,
+        0xC7, 0x86, 0xA0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kQueueLookupRva = 0x7A119FA;
+    constexpr unsigned char kQueueLookupBytes[] = {
+        0x48, 0x8B, 0x4B, 0x60, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x80, 0xC8, 0x01, 0x00, 0x00, 0xFF, 0x15,
+        0x32, 0xE3, 0x2D, 0x09, 0x48, 0x8B, 0x08, 0x4C, 0x8B, 0x81, 0x00, 0x04, 0x00, 0x00, 0x4C, 0x8D,
+        0x75, 0xB0, 0x48, 0x89, 0xC1, 0x4C, 0x89, 0xF2, 0x4C, 0x89, 0xC0, 0xFF, 0x15, 0x15, 0xE3, 0x2D,
+        0x09
+    };
+    constexpr uintptr_t kQueueGuardRva = 0x7A11A46;
+    constexpr unsigned char kQueueGuardBytes[] = {
+        0x48, 0x8B, 0x7D, 0xC0, 0x48, 0x8B, 0x87, 0x98, 0x01, 0x00, 0x00, 0x48, 0x85, 0xC0
+    };
+    constexpr uintptr_t kQueueSwitchRva = 0x7A11B63;
+    constexpr unsigned char kQueueSwitchBytes[] = {
+        0x0F, 0xB6, 0x46, 0x30, 0x48, 0x83, 0xF8, 0x08, 0x0F, 0x87, 0x7D, 0x11, 0x00, 0x00, 0x48, 0x8D,
+        0x8F, 0x88, 0x01, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x2D, 0xD5, 0xBC, 0x08, 0x48, 0x63, 0x04, 0x82,
+        0x48, 0x01, 0xD0, 0xFF, 0xE0
+    };
+    constexpr uintptr_t kQueueResetRva = 0x7A11B88;
+    constexpr unsigned char kQueueResetBytes[] = {
+        0x83, 0xBF, 0xA0, 0x01, 0x00, 0x00, 0x00, 0x74, 0x19, 0xC7, 0x87, 0xA0, 0x01, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kQueueFirstRva = 0x7A11E2E;
+    constexpr unsigned char kQueueFirstBytes[] = {
+        0x48, 0x8D, 0x56, 0x38, 0xE8, 0x69, 0xCA, 0x00, 0xFB
+    };
+    constexpr uintptr_t kQueueSecondRva = 0x7A11D0A;
+    constexpr unsigned char kQueueSecondBytes[] = {
+        0x48, 0x8D, 0x56, 0x38, 0xE8, 0xBD, 0xD2, 0x00, 0xFB
+    };
+    constexpr uintptr_t kQueueFirstStoreRva = 0x2A1E8BF;
+    constexpr unsigned char kQueueFirstStoreBytes[] = {
+        0x48, 0x89, 0xD7, 0x48, 0x89, 0xCE, 0xC7, 0x41, 0x18, 0x01, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kQueueSecondStoreRva = 0x2A1EFEF;
+    constexpr unsigned char kQueueSecondStoreBytes[] = {
+        0x48, 0x89, 0xD7, 0x48, 0x89, 0xCE, 0xC7, 0x41, 0x18, 0x02, 0x00, 0x00, 0x00
+    };
+
+    // The command service's provider must resolve through this instance
+    // and this handler owner. A matching chain grants no call rights.
+    constexpr uintptr_t kProviderTableRva = 0x103CB010;
+    constexpr uintptr_t kServiceTableRva = 0x103CB030;
+    constexpr uintptr_t kLevelTableRva = 0x10483270;
+    constexpr uintptr_t kProviderCreateRva = 0x1E5406B;
+    constexpr unsigned char kProviderCreateBytes[] = {
+        0x48, 0x8D, 0x0D, 0x9E, 0x6F, 0x57, 0x0E, 0x48, 0x89, 0x08, 0x48, 0x89, 0x70, 0x08, 0x48, 0x8B,
+        0x8E, 0xD0, 0x00, 0x00, 0x00, 0x48, 0x89, 0x86, 0xD0, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kServiceStoreRva = 0x1E540CB;
+    constexpr unsigned char kServiceStoreBytes[] = {
+        0x48, 0x8B, 0x44, 0x24, 0x28, 0x48, 0xC7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8B,
+        0x8E, 0xD8, 0x00, 0x00, 0x00, 0x48, 0x89, 0x86, 0xD8, 0x00, 0x00, 0x00
+    };
+    constexpr uintptr_t kServiceCtorRva = 0x270987B;
+    constexpr unsigned char kServiceCtorBytes[] = {
+        0x48, 0x8D, 0x05, 0xAE, 0x17, 0xCC, 0x0D, 0x48, 0x89, 0x01, 0x48, 0x8B, 0x02, 0x48, 0x89, 0x41,
+        0x08
+    };
+    constexpr uintptr_t kServiceCallRva = 0x27063BD;
+    constexpr unsigned char kServiceCallBytes[] = {
+        0x48, 0x8B, 0x4B, 0x08, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, 0x08, 0xFF, 0x15, 0x72, 0x99, 0x5E,
+        0x0E
+    };
+    constexpr uintptr_t kProviderTargetRva = 0x27095F0;
+    constexpr unsigned char kProviderTargetBytes[] = {
+        0x48, 0x8B, 0x41, 0x08, 0x48, 0x8B, 0x80, 0xE0, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x19,
+        0x80, 0x78, 0x28, 0x01, 0x75, 0x13, 0x48, 0x8B, 0x48, 0x30, 0x48, 0x85, 0xC9, 0x74, 0x0A, 0x80,
+        0x39, 0x01, 0x75, 0x05, 0x48, 0x8B, 0x40, 0x40, 0xC3, 0x31, 0xC0, 0xC3
+    };
+    constexpr uintptr_t kLevelTypeRva = 0x3EFD6C0;
+    constexpr unsigned char kLevelTypeBytes[] = {
+        0xE8, 0x3B, 0xE2, 0xC1, 0xFE, 0x90, 0x48, 0x8D, 0x05, 0xA3, 0x5B, 0x58, 0x0C, 0x48, 0x89, 0x07
+    };
+    constexpr uintptr_t kLevelGuardRva = 0x2B1B97E;
+    constexpr unsigned char kLevelGuardBytes[] = {
+        0xC6, 0x40, 0x10, 0x01, 0x48, 0x89, 0x4F, 0x08, 0x48, 0x89, 0x47, 0x10
+    };
+    constexpr uintptr_t kLevelEnabledRva = 0x2B49F30;
+    constexpr unsigned char kLevelEnabledBytes[] = {
+        0x0F, 0xB6, 0x81, 0x38, 0x02, 0x00, 0x00, 0xC3
+    };
+    constexpr uintptr_t kLevelSenderRva = 0x2B4A210;
+    constexpr unsigned char kLevelSenderBytes[] = {
+        0x48, 0x8B, 0x41, 0x28, 0x48, 0x85, 0xC0, 0x74, 0x12, 0x80, 0x38, 0x00, 0x75, 0x0D, 0x48, 0x8B,
+        0x05, 0x1B, 0x64, 0xEB, 0x10, 0xC7, 0x00, 0xDE, 0xC0, 0xAD, 0xDE, 0x48, 0x8B, 0x41, 0x38, 0xC3
+    };
+    constexpr uintptr_t kLevelLookupRva = 0x27063DA;
+    constexpr unsigned char kLevelLookupBytes[] = {
+        0x48, 0x8B, 0x00, 0x48, 0x8B, 0x80, 0xE8, 0x09, 0x00, 0x00, 0x4C, 0x89, 0xF9, 0xFF, 0x15, 0x53,
+        0x99, 0x5E, 0x0E, 0x84, 0xC0, 0x0F, 0x84, 0x26, 0x01, 0x00, 0x00, 0x49, 0x8B, 0x07, 0x48, 0x8B,
+        0x80, 0x40, 0x0A, 0x00, 0x00, 0x4C, 0x89, 0xF9, 0xFF, 0x15, 0x38, 0x99, 0x5E, 0x0E
+    };
+    constexpr uintptr_t kSenderLookupRva = 0x270642F;
+    constexpr unsigned char kSenderLookupBytes[] = {
+        0x49, 0x8B, 0x07, 0x48, 0x8B, 0x80, 0x40, 0x0A, 0x00, 0x00, 0x4C, 0x89, 0xF9, 0xFF, 0x15, 0xFE,
+        0x98, 0x5E, 0x0E, 0x90, 0x48, 0x8B, 0x08, 0x4C, 0x8B, 0x41, 0x10
+    };
+
+    // The CommandOutput handler resolves an origin against its current
+    // level before sending output to its own command service.
+    constexpr uintptr_t kOutputRegistrationRva = 0x2B9D1E5;
+    constexpr unsigned char kOutputRegistrationBytes[] = {
+        0xE8, 0xB6, 0x2B, 0xE1, 0x05, 0x90, 0x48, 0x8D, 0x05, 0xA6, 0x4E, 0xD8, 0x10, 0x48, 0x8B, 0x4D,
+        0x10, 0x48, 0x89, 0x41, 0x30
+    };
+    constexpr uintptr_t kOutputDispatchRva = 0x2BBC1F0;
+    constexpr unsigned char kOutputDispatchBytes[] = {
+        0x4C, 0x89, 0xC1, 0x4D, 0x8B, 0x01, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x80, 0x30, 0x05, 0x00, 0x00,
+        0x4C, 0x8B, 0x0D, 0x39, 0x3B, 0x13, 0x0E, 0x49, 0xFF, 0xE1
+    };
+    constexpr uintptr_t kOutputLevelRva = 0x79F6A9B;
+    constexpr unsigned char kOutputLevelBytes[] = {
+        0x48, 0x8B, 0x81, 0xB8, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x0F, 0x84, 0xE6, 0x01, 0x00, 0x00,
+        0x80, 0x38, 0x01, 0x0F, 0x85, 0xDD, 0x01, 0x00, 0x00, 0x4C, 0x89, 0xC6, 0x48, 0x89, 0xD3, 0x48,
+        0x89, 0xCF, 0x48, 0x8B, 0x89, 0xC8, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x80, 0x00,
+        0x0B, 0x00, 0x00
+    };
+    constexpr uintptr_t kOutputOriginRva = 0x79F6BC7;
+    constexpr unsigned char kOutputOriginBytes[] = {
+        0x48, 0x8D, 0x56, 0x30, 0x44, 0x88, 0x7C, 0x24, 0x20, 0x48, 0x8D, 0x4D, 0xD8, 0x4C, 0x8D, 0x45,
+        0xE0, 0x49, 0x89, 0xD9, 0xE8, 0xE0, 0x68, 0xD7, 0xFA
+    };
+    constexpr uintptr_t kOutputServiceRva = 0x79F6C61;
+    constexpr unsigned char kOutputServiceBytes[] = {
+        0x48, 0x8B, 0x8F, 0xB0, 0x00, 0x00, 0x00, 0x4C, 0x8D, 0x46, 0x70, 0xE8, 0xAF, 0xE4, 0xD1, 0xFA,
+        0x90
+    };
+
+    inline bool Matches(uintptr_t base)
+    {
+        return base && base == screens::moduleBase && screens::profileValid &&
+            screens::Slot(base, screens::kClientVtableRva, 0xAB0, kSuccessMethodRva) &&
+            screens::Slot(base, screens::kClientVtableRva, 0x20, kCancelMethodRva) &&
+            screens::Slot(base, screens::kClientVtableRva, 0x18, kConnectMethodRva) &&
+            screens::Slot(base, kLocalTableRva, 0x8, kLocalMethodRva) &&
+            screens::Slot(base, kHandlerTableRva, 0x10, kHandlerMethodRva) &&
+            screens::Slot(base, kHandlerTableRva, 0x78, kHandlerReadyRva) &&
+            screens::Slot(base, kHandlerTableRva, 0x98, kHandlerEventRva) &&
+            screens::Slot(base, kHandlerTableRva, 0x7C8, 0x79F6D20) &&
+            screens::Slot(base, 0x103E4990, 8, kTextDispatchRva) &&
+            screens::Code(base, kTextDispatchRva, kTextDispatchBytes) &&
+            screens::Slot(base, screens::kClientVtableRva, 0x468, 0x1241270) &&
+            screens::Code(base, kInstanceGetterRva, kInstanceGetterBytes) &&
+            screens::Code(base, kCommandOwnerRva, kCommandOwnerBytes) &&
+            screens::Slot(base, 0x103E4E30, 8, kOutputDispatchRva) &&
+            screens::Slot(base, kHandlerTableRva, 0x530, 0x79F6A80) &&
+            screens::Code(base, kOutputRegistrationRva, kOutputRegistrationBytes) &&
+            screens::Code(base, kOutputDispatchRva, kOutputDispatchBytes) &&
+            screens::Code(base, kOutputLevelRva, kOutputLevelBytes) &&
+            screens::Code(base, kOutputOriginRva, kOutputOriginBytes) &&
+            screens::Code(base, kOutputServiceRva, kOutputServiceBytes) &&
+            screens::Slot(base, screens::kClientVtableRva, 0x1C8, kQueueGameRva) &&
+            screens::Slot(base, screens::kGameVtableRva, 0x400, 0x1246090) &&
+            screens::Slot(base, kHandlerTableRva, 0xB8, 0x7A11890) &&
+            screens::Slot(base, 0x103E5780, 8, kQueueDispatchRva) &&
+            screens::Slot(base, kQueueOwnerTableRva, 0, 0x2A6C280) &&
+            screens::Slot(base, kQueueTableRva, 0, 0x2A520F0) &&
+            screens::Slot(base, kProviderTableRva, 8, kProviderTargetRva) &&
+            screens::Slot(base, kServiceTableRva, 0, 0x27548C0) &&
+            screens::Slot(base, kLevelTableRva, 0x9E8, kLevelEnabledRva) &&
+            screens::Slot(base, kLevelTableRva, 0xA40, kLevelSenderRva) &&
+            screens::Code(base, kQueueFactoryRva, kQueueFactoryBytes) &&
+            screens::Code(base, kQueueRegistrationRva, kQueueRegistrationBytes) &&
+            screens::Code(base, kQueueDispatchRva, kQueueDispatchBytes) &&
+            screens::Code(base, kQueueGameRva, kQueueGameBytes) &&
+            screens::Code(base, kQueueOwnerRva, kQueueOwnerBytes) &&
+            screens::Code(base, kQueueOwnerGuardRva, kQueueOwnerGuardBytes) &&
+            screens::Code(base, kQueueOwnerStoreRva, kQueueOwnerStoreBytes) &&
+            screens::Code(base, kQueueOwnerTypeRva, kQueueOwnerTypeBytes) &&
+            screens::Code(base, kQueueInitRva, kQueueInitBytes) &&
+            screens::Code(base, kQueueLookupRva, kQueueLookupBytes) &&
+            screens::Code(base, kQueueGuardRva, kQueueGuardBytes) &&
+            screens::Code(base, kQueueSwitchRva, kQueueSwitchBytes) &&
+            screens::Code(base, kQueueResetRva, kQueueResetBytes) &&
+            screens::Code(base, kQueueFirstRva, kQueueFirstBytes) &&
+            screens::Code(base, kQueueSecondRva, kQueueSecondBytes) &&
+            screens::Code(base, kQueueFirstStoreRva, kQueueFirstStoreBytes) &&
+            screens::Code(base, kQueueSecondStoreRva, kQueueSecondStoreBytes) &&
+            screens::Code(base, kProviderCreateRva, kProviderCreateBytes) &&
+            screens::Code(base, kServiceStoreRva, kServiceStoreBytes) &&
+            screens::Code(base, kServiceCtorRva, kServiceCtorBytes) &&
+            screens::Code(base, kServiceCallRva, kServiceCallBytes) &&
+            screens::Code(base, kProviderTargetRva, kProviderTargetBytes) &&
+            screens::Code(base, kLevelTypeRva, kLevelTypeBytes) &&
+            screens::Code(base, kLevelGuardRva, kLevelGuardBytes) &&
+            screens::Code(base, kLevelEnabledRva, kLevelEnabledBytes) &&
+            screens::Code(base, kLevelSenderRva, kLevelSenderBytes) &&
+            screens::Code(base, kLevelLookupRva, kLevelLookupBytes) &&
+            screens::Code(base, kSenderLookupRva, kSenderLookupBytes) &&
+            screens::Slot(base, kHandlerTableRva, 0x28, 0x7A1F010) &&
+            screens::Slot(base, kWrapperTableRva, 0x88, 0x2AEE7E0) &&
+            screens::Slot(base, kConnectorTableRva, 0x18, kDescriptorGetterRva) &&
+            screens::Slot(base, kConnectorTableRva, 0x58, 0x2B78B70) &&
+            screens::ImageBytes(base, 0x108FE9C4, "virtual ClientNetworkHandler::handle", PAGE_READONLY) &&
+            screens::ImageBytes(base, 0x10804A60, "<nethernet>{}", PAGE_READONLY) &&
+            screens::ImageBytes(base, 0x10809499, "{0:04x}-{1:04x}-{2:04x}-{3:04x}", PAGE_READONLY) &&
+            screens::ImageBytes(base, 0x10809470, "{:08x}-{:04x}-{:04x}-{:04x}-{:08x}{:04x}", PAGE_READONLY) &&
+            screens::Code(base, kHandlerLookupRva, kHandlerLookupBytes) &&
+            screens::Code(base, kHandlerChoiceRva, kHandlerChoiceBytes) &&
+            screens::Code(base, kHandlerReadRva, kHandlerReadBytes) &&
+            screens::Code(base, kHandlerGuardRva, kHandlerGuardBytes) &&
+            screens::Code(base, kHandlerClientRva, kHandlerClientBytes) &&
+            screens::Code(base, kHandlerCtorRva, kHandlerCtorBytes) &&
+            screens::Code(base, kHandlerReadyRva, kHandlerReadyBytes) &&
+            screens::Code(base, kHandlerResetRva, kHandlerResetBytes) &&
+            screens::Code(base, kHandlerSetRva, kHandlerSetBytes) &&
+            screens::Code(base, kHandlerPeerRva, kHandlerPeerBytes) &&
+            screens::Code(base, kTransportKindRva, kTransportKindBytes) &&
+            screens::Code(base, kPeerKindRva, kPeerKindBytes) &&
+            screens::Code(base, kPeerUuidRva, kPeerUuidBytes) &&
+            screens::Code(base, kPeerFormatRva, kPeerFormatBytes) &&
+            screens::Code(base, kPeerFormatUuidRva, kPeerFormatUuidBytes) &&
+            screens::Code(base, kPrimaryIndexRva, kPrimaryIndexBytes) &&
+            screens::Code(base, kNetworkOwnerRva, kNetworkOwnerBytes) &&
+            screens::Code(base, kNetworkStoreRva, kNetworkStoreBytes) &&
+            screens::Code(base, kOwnerNetworkRva, kOwnerNetworkBytes) &&
+            screens::Code(base, kOwnerHandlerRva, kOwnerHandlerBytes) &&
+            screens::Code(base, kOwnerRegisterRva, kOwnerRegisterBytes) &&
+            screens::Code(base, kNetworkOffsetRva, kNetworkOffsetBytes) &&
+            screens::Code(base, kNetworkSaveRva, kNetworkSaveBytes) &&
+            screens::Code(base, kNetworkTablesRva, kNetworkTablesBytes) &&
+            screens::Code(base, kWrapperStoreRva, kWrapperStoreBytes) &&
+            screens::Code(base, kWrapperGuardRva, kWrapperGuardBytes) &&
+            screens::Code(base, kWrapperAliveRva, kWrapperAliveBytes) &&
+            screens::Code(base, kConnectorGuardRva, kConnectorGuardBytes) &&
+            screens::Code(base, kConnectorCtorRva, kConnectorCtorBytes) &&
+            screens::Code(base, kDescriptorGetterRva, kDescriptorGetterBytes) &&
+            screens::Code(base, kProbeSelectRva, kProbeSelectBytes) &&
+            screens::Code(base, kProbeResolverRva, kProbeResolverBytes) &&
+            screens::Code(base, kProbeResultRva, kProbeResultBytes) &&
+            screens::Code(base, kProbeDestinationRva, kProbeDestinationBytes) &&
+            screens::Code(base, kDescriptorCopyRva, kDescriptorCopyBytes) &&
+            screens::Code(base, kSignallingReadRva, kSignallingReadBytes) &&
+            screens::Slot(base, kTransportTableRva, 0x20, 0x299CA50) &&
+            screens::Slot(base, kTransportTableRva, 0x38, 0x299F210) &&
+            screens::Slot(base, kTransportTableRva, 0x40, 0x299F460) &&
+            screens::Slot(base, kSignalTableRva, 8, 0xE65E10) &&
+            screens::Code(base, kDescriptorKindRva, kDescriptorKindBytes) &&
+            screens::Code(base, kSignalCreateRva, kSignalCreateBytes) &&
+            screens::Code(base, kSignalOpenRva, kSignalOpenBytes) &&
+            screens::Code(base, kSignalTypeRva, kSignalTypeBytes) &&
+            screens::Code(base, kSignalInitRva, kSignalInitBytes) &&
+            screens::Code(base, kSignalEndpointRva, kSignalEndpointBytes) &&
+            screens::Code(base, kSignalInstallRva, kSignalInstallBytes) &&
+            screens::Code(base, kSessionManagerRva, kSessionManagerBytes) &&
+            screens::Code(base, kSessionLookupRva, kSessionLookupBytes) &&
+            screens::Code(base, kSessionKeyRva, kSessionKeyBytes) &&
+            screens::Code(base, kSessionSizeRva, kSessionSizeBytes) &&
+            screens::Code(base, kSessionCtorRva, kSessionCtorBytes) &&
+            screens::Code(base, kSessionTypeRva, kSessionTypeBytes) &&
+            screens::Code(base, kSessionOwnerRva, kSessionOwnerBytes) &&
+            screens::Code(base, kSessionStateRva, kSessionStateBytes) &&
+            screens::Code(base, kDescriptorStoreRva, kDescriptorStoreBytes) &&
+            screens::Code(base, kHandlerLabelRva, kHandlerLabelBytes) &&
+            screens::Code(base, kLocalOwnerRva, kLocalOwnerBytes) &&
+            screens::Code(base, kLocalCallRva, kLocalCallBytes) &&
+            screens::Code(base, kLocalStartNameRva, kLocalStartNameBytes) &&
+            screens::Code(base, kLocalStartRva, kLocalStartBytes) &&
+            screens::Code(base, kLocalStoreRva, kLocalStoreBytes) &&
+            screens::Code(base, kRecordWriteRva, kRecordWriteBytes) &&
+            screens::Code(base, kRecordPresentRva, kRecordPresentBytes) &&
+            screens::Code(base, kConnectOwnerRva, kConnectOwnerBytes) &&
+            screens::Code(base, kConnectCallRva, kConnectCallBytes) &&
+            screens::Code(base, kConnectFlagRva, kConnectFlagBytes) &&
+            screens::Code(base, kLocalBranchRva, kLocalBranchBytes) &&
+            screens::Code(base, kConnectCopyRva, kConnectCopyBytes) &&
+            screens::Code(base, kConnectStoreRva, kConnectStoreBytes) &&
+            screens::ImageBytes(base, 0x10871C7A, "onStartLocalServer", PAGE_READONLY) &&
+            screens::ImageBytes(base, 0x10871C8D, "StartingLocalServer", PAGE_READONLY) &&
+            screens::ImageBytes(base, 0x10871CA1, "onConnectingLocalServer", PAGE_READONLY) &&
+            screens::Code(base, kSuccessRva, kSuccessBytes) &&
+            screens::Code(base, kConnectingRva, kConnectingBytes) &&
+            screens::Code(base, kExpectedRva, kExpectedBytes) &&
+            screens::Code(base, kConnectedRva, kConnectedBytes) &&
+            screens::Code(base, kCancelRva, kCancelBytes) &&
+            screens::Code(base, kCanceledRva, kCanceledBytes) &&
+            screens::Code(base, kDisconnectRva, kDisconnectBytes) &&
+            screens::Code(base, kResetRva, kResetBytes) &&
+            screens::Code(base, kCancelNameRva, kCancelNameBytes) &&
+            screens::Code(base, kDisconnectNameRva, kDisconnectNameBytes) &&
+            screens::ImageBytes(base, 0x1084CD6D, "onConnectingResultSuccess", PAGE_READONLY) &&
+            screens::ImageBytes(base, 0x10926ACE, "onConnectingResultCanceled", PAGE_READONLY) &&
+            screens::ImageBytes(base, 0x1091F845, "onDisconnected", PAGE_READONLY);
+    }
+
+    struct Connection
+    {
+        uint16_t attempt = 0;
+        uint8_t local = 0;
+    };
+
+    inline bool Connected(uintptr_t client, uintptr_t game, Connection& record)
+    {
+        // Normal success changes Connecting (2) to 3. Cancellation and
+        // disconnect clear it. A nonzero adjacent bypass flag is ambiguous.
+        uintptr_t owner = 0;
+        uint32_t state = 0;
+        uint8_t bypass = 1, present = 0;
+        return client && client <= UINTPTR_MAX - kPresentOffset - 1 && game &&
+            screens::client.load() == client && screens::Type(client, screens::kClientVtableRva) &&
+            screens::Type(client + 0x98, kLocalTableRva) &&
+            screens::Read(client + screens::kClientGameOffset, owner) && owner == game &&
+            screens::Type(game, screens::kGameVtableRva) &&
+            screens::Read(client + kStateOffset, state) && state == 3 &&
+            screens::Read(client + kStateOffset + 4, bypass) && !bypass &&
+            screens::Read(client + kPresentOffset, present) && present == 1 &&
+            screens::Read(client + kStateOffset + 8, record.attempt) &&
+            screens::Read(client + kLocalOffset, record.local) && record.local <= 1;
+    }
+
+    // One callback only. Never return an endpoint, keep an identifier across
+    // updates, or use a join argument to grant permission to read events.
+    enum class Evidence
+    {
+        MissingHandler, MissingPeer, MissingConnector, HostUnverified, MissingSignal, SignalMismatch,
+        PeerMismatch, SessionUnverified, SessionMatched
+    };
+
+    struct Handler
+    {
+        uintptr_t instance = 0, owner = 0, handler = 0, alive = 0;
+        uint64_t first = 0, second = 0;
+        uint8_t kind = 0;
+        uintptr_t network = 0, registration = 0;
+        uintptr_t wrapper = 0, wrapperGuard = 0, connector = 0, connectorGuard = 0;
+        Host signalling = Host::Unknown;
+        uintptr_t transport = 0, signal = 0, manager = 0, node = 0, session = 0, sessionGuard = 0;
+        uint32_t sessionState = 0;
+        ~Handler() { SecureZeroMemory(this, sizeof(*this)); }
+
+        bool Same(const Handler& other) const
+        {
+            return signalling == other.signalling && transport == other.transport && signal == other.signal &&
+                manager == other.manager && node == other.node && session == other.session &&
+                sessionGuard == other.sessionGuard && sessionState == other.sessionState &&
+                instance == other.instance && owner == other.owner && handler == other.handler &&
+                alive == other.alive && first == other.first &&
+                second == other.second && kind == other.kind && network == other.network &&
+                registration == other.registration && wrapper == other.wrapper && wrapperGuard == other.wrapperGuard &&
+                connector == other.connector && connectorGuard == other.connectorGuard;
+        }
+    };
+
+    template<typename T>
+    inline bool Field(uintptr_t object, size_t offset, T& value)
+    {
+        return object && object <= UINTPTR_MAX - offset && screens::Read(object + offset, value);
+    }
+
+    inline bool Live(uintptr_t object, size_t offset, uintptr_t& guard)
+    {
+        uintptr_t control = 0;
+        uint8_t alive = 0;
+        return Field(object, offset, guard) && Field(object, offset + 8, control) && control &&
+            control <= UINTPTR_MAX - 16 && guard == control + 16 && screens::Read(guard, alive) && alive == 1;
+    }
+
+    inline Host ReadSignallingHost(uintptr_t object, size_t offset)
+    {
+        // Only the exact HTTPS form observed on a featured-server join.
+        screens::Name endpoint{};
+        constexpr size_t shortest = sizeof("https://nethernet.playhive.com:19132") - 1;
+        constexpr size_t longest = sizeof("https://eu.nethernet.playhive.com:19132") - 1;
+        if (!Field(object, offset, endpoint) || (endpoint.size != shortest && endpoint.size != longest) ||
+            endpoint.capacity < endpoint.size || endpoint.capacity > 4096) return Host::Unknown;
+        uintptr_t address = 0;
+        std::memcpy(&address, endpoint.storage, sizeof(address));
+        char text[longest + 1]{};
+        const Host result = screens::Read(address, text, endpoint.size + 1) && !text[endpoint.size] ?
+            SignallingHost({text, endpoint.size}) : Host::Unknown;
+        SecureZeroMemory(text, sizeof(text));
+        return result;
+    }
+
+    inline Evidence InspectSession(Handler& active)
+    {
+        uint16_t kind = 0;
+        if (!Field(active.connector, 0x238, kind) || (kind != 1 && kind != 2 && kind != 8))
+            return Evidence::HostUnverified;
+        active.signalling = ReadSignallingHost(active.connector, 0x238 + 0x40);
+        if (active.signalling == Host::Unknown) return Evidence::HostUnverified;
+
+        // The shared HTTP client must still belong to this transport. It
+        // supplies both the URL used by SendSignal and the ID used to open.
+        uintptr_t control = 0;
+        int32_t references = 0;
+        if (!Field(active.connector, 0xE8, active.transport) || !screens::Type(active.transport, kTransportTableRva) ||
+            !Field(active.transport, 0x2D8, active.signal) || !Field(active.transport, 0x2E0, control) ||
+            control > UINTPTR_MAX - 16 || active.signal != control + 16 ||
+            !Field(control, 8, references) || references <= 0 ||
+            !screens::Type(active.signal, kSignalTableRva)) return Evidence::MissingSignal;
+        if (ReadSignallingHost(active.signal, 0x170) != active.signalling) return Evidence::SignalMismatch;
+        uint8_t tag = 0;
+        uint64_t id = 0;
+        if (active.kind != 1 || !Field(active.signal, 0x168, tag) || tag != active.kind ||
+            !Field(active.signal, 0x158, id) || id != active.first) return Evidence::PeerMismatch;
+
+        // Sample only a singleton tree with a singleton session vector.
+        // Never walk arbitrary peers, acquire game locks or keep a reference.
+        uintptr_t head = 0, parent = 0, first = 0, end = 0, back = 0;
+        size_t count = 0;
+        uint8_t sentinel = 0;
+        if (!Field(active.transport, 0x40, active.manager) ||
+            !Field(active.manager, 0x88, count) || count != 1 ||
+            !Field(active.manager, 0x80, head) || !Field(head, 0x19, sentinel) || sentinel != 1 ||
+            !Field(head, 8, active.node) || !Field(active.node, 0x19, sentinel) || sentinel ||
+            !Field(active.node, 8, parent) || parent != head ||
+            !Field(active.node, 0x30, tag) || tag != active.kind ||
+            !Field(active.node, 0x20, id) || id != active.first ||
+            !Field(active.node, 0x38, first) || first > UINTPTR_MAX - 8 ||
+            !Field(active.node, 0x40, end) || end != first + 8 || !Field(first, 0, active.session) ||
+            !screens::Type(active.session, kSessionTableRva) || !Live(active.session, 8, active.sessionGuard) ||
+            !Field(active.session, 0x78, back) || back != active.manager ||
+            !Field(active.session, 0x70, active.sessionState) ||
+            (active.sessionState != 2 && active.sessionState != 3 && active.sessionState != 5))
+            return Evidence::SessionUnverified;
+        return Evidence::SessionMatched;
+    }
+
+    inline Evidence Sample(uintptr_t client, Handler& active, bool inspectSignalling)
+    {
+        uintptr_t alternate = 0, back = 0;
+        uint8_t alternateOwner = 0, index = 0, ready = 0;
+        // Only the single client handler path. The alternate owner uses a
+        // different subobject. Ambiguous ownership cannot pass this sample.
+        if (!Field(client, 0x1E0, active.instance) || !Field(active.instance, 0xE0, active.owner) ||
+            !Field(active.owner, 8, alternateOwner) || alternateOwner ||
+            !Field(active.owner, 0x60, index) || index || !Field(active.owner, 0x48, alternate) || alternate || !Field(active.owner, 0x50, active.handler) ||
+            !screens::Type(active.handler, kHandlerTableRva) || !Live(active.handler, 8, active.alive) ||
+            !Field(active.handler, 0x60, back) || back != client ||
+            !Field(active.handler, 0x430, ready) || ready != 1) return Evidence::MissingHandler;
+        uint32_t transport = 0;
+        if (!Field(active.handler, 0x3C8, transport) || transport != 3 ||
+            !Field(active.handler, 0x330, active.kind) || (active.kind != 1 && active.kind != 2) ||
+            !Field(active.handler, 0x320, active.first) ||
+            (active.kind == 2 && !Field(active.handler, 0x328, active.second)) ||
+            !(active.first || active.second)) return Evidence::MissingPeer;
+
+        // Registration is an independent link from the current network to
+        // this handler. Neither a ready handler nor the connector descriptor
+        // proves the accepted peer owns the resolved signalling destination.
+        uintptr_t network = 0, registered = 0;
+        uint32_t state = 0;
+        if (!Field(active.instance, 0x108, active.network) || !Field(active.owner, 0, network) ||
+            network != active.network || !screens::Type(network, kNetworkTableRva) ||
+            network > UINTPTR_MAX - 0x20 || !screens::Type(network + 0x20, kNetworkSubTableRva) ||
+            !Field(network, 0x200, active.registration) || !Field(active.registration, 0, registered) ||
+            registered != active.handler || !Field(network, 0x120, active.wrapper) ||
+            !screens::Type(active.wrapper, kWrapperTableRva) || !Live(active.wrapper, 0x68, active.wrapperGuard) ||
+            !Field(active.wrapper, 0x90, active.connector) || !screens::Type(active.connector, kConnectorTableRva) ||
+            !Live(active.connector, 0x68, active.connectorGuard) ||
+            !Field(active.connector, 0x250, state) || state != 2) return Evidence::MissingConnector;
+        return inspectSignalling ? InspectSession(active) : Evidence::HostUnverified;
+    }
+
+    enum class QueueState { Unknown, Clear, Active, Advancing };
+    enum class RequestState { Unknown, Service, Provider, Level, Sender };
+    struct Readiness
+    {
+        QueueState queue = QueueState::Unknown;
+        RequestState request = RequestState::Unknown;
+
+        bool PrerequisitesMatch(Evidence evidence) const
+        {
+            return evidence == Evidence::SessionMatched && queue == QueueState::Clear && request == RequestState::Sender;
+        }
+    };
+
+    // Stack-only samples. Nothing here acquires a reference, invokes a
+    // getter, reads a destination string or retains a game object.
+    struct QueueSample
+    {
+        uintptr_t owner = 0, ownerGuard = 0, guard = 0;
+        uint32_t state = 0;
+
+        bool Read(uintptr_t game)
+        {
+            return Field(game, kQueueOwnerOffset, owner) && owner <= UINTPTR_MAX - kQueueOffset &&
+                screens::Type(owner, kQueueOwnerTableRva) && Live(owner, 8, ownerGuard) &&
+                screens::Type(owner + kQueueOffset, kQueueTableRva) && Live(owner + kQueueOffset, 8, guard) &&
+                Field(owner + kQueueOffset, 0x18, state) && state <= 2;
+        }
+
+        bool Same(const QueueSample& other) const
+        {
+            return owner == other.owner && ownerGuard == other.ownerGuard && guard == other.guard && state == other.state;
+        }
+    };
+
+    struct RequestOwner
+    {
+        uintptr_t clientGuard = 0, instanceGuard = 0, service = 0, provider = 0;
+        uintptr_t level = 0, levelGuard = 0, senderGuard = 0, sender = 0;
+
+        RequestState Read(uintptr_t client, const Handler& active)
+        {
+            uintptr_t back = 0, source = 0, guard = 0;
+            uint8_t ready = 0;
+            if (!Live(client, 8, clientGuard) || !Live(active.instance, 8, instanceGuard) ||
+                !Field(active.instance, 0xD8, service) || !screens::Type(service, kServiceTableRva) ||
+                !Field(active.handler, 0xB0, source) || source != service)
+                return RequestState::Unknown;
+            if (!Field(active.instance, 0xD0, provider) || !screens::Type(provider, kProviderTableRva) ||
+                !Field(service, 8, source) || source != provider || !Field(provider, 8, back) || back != active.instance ||
+                !Field(back, 0xE0, source) || source != active.owner) return RequestState::Service;
+            if (!Field(active.owner, 0x28, ready) || ready != 1 || !Live(active.owner, 0x30, guard) ||
+                !Field(active.owner, 0x40, level) || !screens::Type(level, kLevelTableRva) ||
+                !Live(level, 8, levelGuard) || guard != levelGuard ||
+                !Live(active.handler, 0xB8, guard) || guard != levelGuard ||
+                !Field(active.handler, 0xC8, source) || source != level ||
+                !Field(level, 0x238, ready) || ready != 1) return RequestState::Provider;
+            // Do not dereference the sender or call a shared network method.
+            if (!Live(level, 0x28, senderGuard) || !Field(level, 0x38, sender) || !sender) return RequestState::Level;
+            return RequestState::Sender;
+        }
+
+        bool Same(const RequestOwner& other) const
+        {
+            return clientGuard == other.clientGuard && instanceGuard == other.instanceGuard &&
+                service == other.service && provider == other.provider && level == other.level &&
+                levelGuard == other.levelGuard && senderGuard == other.senderGuard && sender == other.sender;
+        }
+    };
+
+    inline Evidence Inspect(uintptr_t client, uintptr_t game, bool inspectSignalling = false,
+        Readiness* result = nullptr)
+    {
+        if (result) *result = {};
+        Connection before, after;
+        Handler first, second;
+        if (!Connected(client, game, before) || before.local) return Evidence::MissingHandler;
+        const auto status = Sample(client, first, inspectSignalling);
+        Readiness observed;
+        if (result && status == Evidence::SessionMatched && screens::AllowsShortcuts())
+        {
+            QueueSample opening, closing;
+            if (opening.Read(game))
+            {
+                if (!opening.state)
+                {
+                    RequestOwner start, end;
+                    const auto request = start.Read(client, first);
+                    if (end.Read(client, first) == request && start.Same(end)) observed.request = request;
+                }
+                if (closing.Read(game) && opening.Same(closing))
+                    observed.queue = opening.state == 0 ? QueueState::Clear :
+                        opening.state == 1 ? QueueState::Active : QueueState::Advancing;
+            }
+        }
+        if (!screens::AllowsShortcuts() || status != Sample(client, second, inspectSignalling) || !first.Same(second) ||
+            !Connected(client, game, after) || after.local || before.attempt != after.attempt)
+            return Evidence::MissingHandler;
+        if (result && observed.queue != QueueState::Unknown) *result = observed;
+        return status;
+    }
+}

@@ -36,7 +36,9 @@
 #include "FullBright.h"
 #include "ScreenInput.h"
 #include "SneakBinding.h"
-#include "AutoReq.h"
+#include "AutoReqProfile.h"
+#include "AutoReqRuntime.h"
+#include "PackInventory.h"
 #include "DiagnosticWriter.h"
 #include "ToolkitIni.h"
 #include "FpsCounter.h"
@@ -552,7 +554,8 @@ namespace
                     GetClientRect(wanted_, &client) && PtInRect(&client, point);
                 // Windows selects caption and sizing cursors in the nonclient area.
                 const bool clickable = inside && hand_ &&
-                    input.Hit(point.x, point.y, client.right, client.bottom) >= 0;
+                    (input.Hit(point.x, point.y, client.right, client.bottom) >= 0 ||
+                     input.TabAt(point.x, point.y, client.right, client.bottom) >= 0);
                 const auto cursor = clickable ? hand_ : arrow_;
                 if (!GetCursor() || (inside && GetCursor() != cursor)) SetCursor(cursor);
             }
@@ -623,7 +626,7 @@ namespace
 
         QueuedMenuKey(int value) : key(value)
         {
-            if (key == VK_RETURN || key == VK_APPS) input = menupresent::presentedMenu.Read();
+            if (key == VK_RETURN || key == VK_APPS || key == VK_TAB) input = menupresent::presentedMenu.Read();
         }
     };
     std::deque<QueuedMenuKey> g_menuKeysPending;
@@ -941,6 +944,14 @@ namespace
     volatile LONG g_zoomReleasePassPending = 0;
     uintptr_t g_gameModuleBase = 0;
     bool g_supportedBuild = false;
+    bool g_autoReqExactBuild = false;
+    void WriteAutoReqTrace(std::string_view line) noexcept;
+    constexpr autoreq::Trace kAutoReqTrace{WriteAutoReqTrace};
+    autoreq::Runtime g_autoReq(nullptr, kAutoReqTrace);
+    std::wstring g_autoReqLogPath;
+    std::atomic<bool> g_autoReqLogging{false};
+    std::atomic<unsigned> g_autoReqLines{0};
+    std::atomic<unsigned int> g_settingsRevision{0};
     bool g_versionMismatchBypassed = false;
     volatile LONG g_zoomReadiness = 0; // 0 starting, 1 searching, 2 ready, 3 refused
     std::wstring g_statusLogPath;
@@ -1197,6 +1208,31 @@ namespace
     // Input callbacks never wait for disk or a diagnostic lock. The worker
     // formats copied events and forwards snapshots to the file writer.
     diagnostics::Writer g_diagnosticWriter;
+
+    void WriteAutoReqTrace(std::string_view line) noexcept
+    {
+        if (!g_autoReqLogging.load()) return;
+        // Bound the entire module session, including repeated menu activations.
+        constexpr unsigned limit = 512;
+        if (g_autoReqLines.load() >= limit || line.empty() || line.size() >= 192) return;
+        const unsigned sequence = g_autoReqLines.fetch_add(1);
+        if (sequence >= limit) return;
+        char record[224];
+        const int length = std::snprintf(record, sizeof(record), "record=%u %.*s", sequence + 1,
+            static_cast<int>(line.size()), line.data());
+        if (length > 0 && static_cast<size_t>(length) < sizeof(record))
+            g_diagnosticWriter.Submit(g_autoReqLogPath.c_str(), record, static_cast<size_t>(length));
+    }
+
+    void SetAutoReqLogging(autoreq::Settings settings)
+    {
+        if (g_autoReqLogging.exchange(settings.detailedLogging) || !settings.detailedLogging) return;
+        if (!g_autoReqExactBuild) kAutoReqTrace.Note("stage=startup decision=unsupported-build");
+        else if (settings.invalidDelay) kAutoReqTrace.Note("stage=startup decision=invalid-delay adapter=unavailable");
+        else if (settings.enabled) kAutoReqTrace.Note("stage=startup decision=toggle-off-then-on adapter=unavailable");
+        else kAutoReqTrace.Note("stage=startup decision=disabled adapter=unavailable");
+    }
+
     bool g_verboseDiagnostics = false; // Set before starting workers and callbacks.
     std::set<std::string> g_reportedZoomErrors;
     SRWLOCK g_zoomLogLock = SRWLOCK_INIT;
@@ -1490,11 +1526,15 @@ namespace
             return value.size() >= capacity - 1 ? std::wstring{} : TrimWhitespace(value);
         };
         autoreq::Settings settings;
+        const auto logging = read(L"DetailedLogging", L"false");
+        settings.detailedLogging = logging.size() == 4 && _wcsicmp(logging.c_str(), L"true") == 0;
+        settings.invalidDelay = true;
         const auto delay = read(L"RequeueDelaySeconds", std::to_wstring(settings.delaySeconds));
         if (delay.empty() || delay.size() > 2 || delay.find_first_not_of(L"0123456789") != std::wstring::npos)
-            return {};
+            return settings;
         const auto seconds = std::wcstoul(delay.c_str(), nullptr, 10);
-        if (seconds > autoreq::kMaxDelaySeconds) return {};
+        if (seconds > autoreq::kMaxDelaySeconds) return settings;
+        settings.invalidDelay = false;
         settings.delaySeconds = seconds;
         const auto enabled = read(L"Enabled", L"false");
         settings.enabled = enabled.size() == 4 && _wcsicmp(enabled.c_str(), L"true") == 0;
@@ -1672,6 +1712,7 @@ namespace
         if (separator == std::wstring::npos) return;
         const auto folder = path.substr(0, separator + 1) + L"logs\\";
         const auto suffix = L"-status-" + std::to_wstring(GetCurrentProcessId()) + L".log";
+        g_autoReqLogPath = folder + L"auto-req" + suffix;
         g_statusLogPath = folder + L"zoom" + suffix;
         g_nametagLogPath = folder + L"nametag" + suffix;
         g_alwaysDayLogPath = folder + L"always-day" + suffix;
@@ -1856,6 +1897,7 @@ namespace
 
     bool InitializeFovBuild()
     {
+        g_autoReqExactBuild = false;
         std::wstring package;
         if (!ReadCurrentPackageFullName(package)) return false;
         const HMODULE module = GetModuleHandleW(kExpectedGameModuleName);
@@ -1922,6 +1964,7 @@ namespace
             return false;
         }
         g_supportedBuild = true;
+        g_autoReqExactBuild = EvaluateBuildStartup(identity, false) == BuildStartupMode::Supported;
         return true;
     }
 
@@ -2796,12 +2839,119 @@ namespace
         InterlockedDecrement(&g_nativeMouseCallbacks);
     }
 
+    bool AutoReqClientEligible(uintptr_t client, uintptr_t game, bool& local)
+    {
+        autoreq::profile::Connection before, after;
+        local = false;
+        if (!autoreq::profile::Connected(client, game, before) || !screens::AllowsShortcuts() ||
+            !autoreq::profile::Connected(client, game, after) ||
+            before.attempt != after.attempt || before.local != after.local) return false;
+        local = after.local != 0;
+        return !local;
+    }
+
+    void CheckAutoReqUpdate(void* game, uintptr_t caller)
+    {
+        if (g_menuOpen.load()) return;
+        const auto host = menupresent::window.load();
+        bool local = false;
+        using autoreq::profile::Evidence;
+        using autoreq::profile::QueueState;
+        using autoreq::profile::RequestState;
+        autoreq::profile::Readiness readiness;
+        bool inspected = false;
+        Evidence evidence = Evidence::MissingHandler;
+        const auto owner = [&](uintptr_t client)
+        {
+            const auto instance = reinterpret_cast<uintptr_t>(game);
+            const bool valid = g_autoReqExactBuild && g_workerState == WorkerActive &&
+                g_menuInputReady.load() && !g_menuOpen.load() && host && host == menupresent::window.load() &&
+                GetWindowThreadProcessId(host, nullptr) == GetCurrentThreadId() && MenuFocused(host) &&
+                caller == g_gameModuleBase + fpsprofile::kUpdateCallerRva +
+                    fpsprofile::kUpdateCallOffset + fpsprofile::kUpdateCallLength &&
+                nametag::Matches(g_gameModuleBase + fpsprofile::kMinecraftGameUpdateRva,
+                    g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size()) &&
+                nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
+                    fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
+                autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance, local);
+            if (!valid) return false;
+            evidence = autoreq::profile::Inspect(client, instance, g_autoReqLogging.load(), &readiness);
+            // A stable idle value does not establish a match or permit a request.
+            inspected = true;
+            return readiness.PrerequisitesMatch(evidence);
+        };
+        const auto status = g_autoReq.Update(g_settingsRevision.load(), screens::client.load(), owner, GetTickCount64);
+        if (status == autoreq::RuntimeStatus::Refused || status == autoreq::RuntimeStatus::NoBinding)
+        {
+            // Only a fixed readiness reason. Never log the connection or any event data.
+            const char* text = local ? "auto-rq-offline-local-server\r\n" :
+                "auto-rq-offline-prerequisite-failed\r\n";
+            if (inspected)
+            {
+                switch (evidence)
+                {
+                case Evidence::MissingHandler: text = "auto-rq-offline-handler-unverified\r\n"; break;
+                case Evidence::MissingPeer: text = "auto-rq-offline-peer-unverified\r\n"; break;
+                case Evidence::MissingConnector: text = "auto-rq-offline-connector-unverified\r\n"; break;
+                case Evidence::MissingSignal:
+                case Evidence::SignalMismatch:
+                case Evidence::PeerMismatch:
+                case Evidence::SessionUnverified:
+                case Evidence::HostUnverified: text = "auto-rq-offline-host-unverified\r\n"; break;
+                case Evidence::SessionMatched: text = "auto-rq-offline-binding-unavailable\r\n"; break;
+                }
+            }
+            if (local) kAutoReqTrace.Note("stage=identity decision=local-server");
+            else if (!inspected)
+                kAutoReqTrace.Note("stage=identity decision=prerequisite-failed");
+            else switch (evidence)
+            {
+            case Evidence::MissingHandler: kAutoReqTrace.Note("stage=identity decision=handler-unverified"); break;
+            case Evidence::MissingPeer: kAutoReqTrace.Note("stage=identity decision=peer-unverified"); break;
+            case Evidence::MissingConnector: kAutoReqTrace.Note("stage=identity decision=connector-unverified"); break;
+            case Evidence::HostUnverified: kAutoReqTrace.Note("stage=identity decision=host-unverified"); break;
+            case Evidence::MissingSignal: kAutoReqTrace.Note("stage=identity decision=signal-unverified"); break;
+            case Evidence::SignalMismatch: kAutoReqTrace.Note("stage=identity decision=signal-mismatch"); break;
+            case Evidence::PeerMismatch: kAutoReqTrace.Note("stage=identity decision=peer-mismatch"); break;
+            case Evidence::SessionUnverified: kAutoReqTrace.Note("stage=identity decision=session-unverified"); break;
+            case Evidence::SessionMatched:
+                kAutoReqTrace.Note("stage=identity host=official session=matched decision=binding-unavailable");
+                if (readiness.queue == QueueState::Unknown)
+                    kAutoReqTrace.Note("stage=queue decision=state-unverified");
+                else if (readiness.queue == QueueState::Active)
+                    kAutoReqTrace.Note("stage=queue decision=matchmaking-active");
+                else if (readiness.queue == QueueState::Advancing)
+                    kAutoReqTrace.Note("stage=queue decision=match-found");
+                else
+                {
+                    kAutoReqTrace.Note("stage=queue state=idle decision=eligibility-unverified");
+                    kAutoReqTrace.Note("stage=receiver decision=origin-unverified");
+                    switch (readiness.request)
+                    {
+                    case RequestState::Unknown: kAutoReqTrace.Note("stage=request decision=owner-unverified"); break;
+                    case RequestState::Service: kAutoReqTrace.Note("stage=request decision=provider-unverified"); break;
+                    case RequestState::Provider: kAutoReqTrace.Note("stage=request decision=level-unverified"); break;
+                    case RequestState::Level: kAutoReqTrace.Note("stage=request decision=sender-unverified"); break;
+                    case RequestState::Sender: kAutoReqTrace.Note("stage=request owner=matched decision=lifetime-unverified"); break;
+                    }
+                }
+                break;
+            }
+            if (g_verboseDiagnostics && !g_statusLogPath.empty())
+                g_diagnosticWriter.Submit(g_statusLogPath.c_str(), text, std::strlen(text));
+        }
+    }
+
     void __fastcall CountMinecraftGameUpdate(void* game)
     {
         InterlockedIncrement(&g_fpsHookCallbacks);
         g_fpsCounter.NoteFrame();
         const MinecraftGameUpdateFunction original = g_originalMinecraftGameUpdate;
-        if (original != nullptr) original(game);
+        if (original != nullptr)
+        {
+            original(game);
+            if (g_autoReq.Requested()) CheckAutoReqUpdate(game, reinterpret_cast<uintptr_t>(_ReturnAddress()));
+        }
         InterlockedDecrement(&g_fpsHookCallbacks);
     }
 
@@ -3530,11 +3680,11 @@ namespace
             }
             if (message.wParam == trigger)
             {
-                if (down && !held)
+                if (down)
                 {
-                    // A repeat may be the first event after leaving an editor,
-                    // switching windows or changing the binding.
-                    if (message.lParam & (1u << 30)) return false;
+                    // A repeat can be the first message after switching windows.
+                    // Conversely, a missed key-up must not swallow a fresh down.
+                    if (message.lParam & (1u << 30)) return held && Consume(message);
                     held = true;
                     latched = !latched;
                     physicalHold = physicalDown;
@@ -3546,7 +3696,7 @@ namespace
                         return true;
                     }
                 }
-                else if (!down && !std::exchange(held, false)) return false;
+                else if (!std::exchange(held, false)) return false;
             }
             else if (message.wParam != native || !latched) return false;
 
@@ -4087,6 +4237,7 @@ namespace
 
     void MarkWorkerClosing()
     {
+        g_autoReq.Stop(true);
         if (g_workerActive) ResetEvent(g_workerActive);
         InterlockedExchange(&g_workerState, WorkerClosing);
         ResetSneak();
@@ -4511,10 +4662,19 @@ namespace
 
     std::mutex g_liveSettingsMutex;
     std::optional<LiveSettings> g_pendingSettings;
-    std::atomic<unsigned int> g_settingsRevision{0};
+
+    std::atomic<bool> g_scanPacks{false};
+    std::optional<std::vector<std::wstring>> g_pendingPacks;
+    std::vector<std::wstring> g_packFolders;
 
     void PollLiveSettings(const std::wstring& path)
     {
+        if (g_scanPacks.exchange(false))
+        {
+            auto folders = packs::Discover();
+            std::lock_guard lock(g_liveSettingsMutex);
+            g_pendingPacks = std::move(folders);
+        }
         // Native bindings can change independently of the toolkit INI.
         PollSneakBinding([] { return sneak::LoadBinding(); });
         static WIN32_FILE_ATTRIBUTE_DATA previous{};
@@ -4531,14 +4691,35 @@ namespace
                 first.nFileSizeHigh == second.nFileSizeHigh && first.nFileSizeLow == second.nFileSizeLow;
         };
         WIN32_FILE_ATTRIBUTE_DATA current{};
-        if (!readStamp(current)) return;
         const auto revision = g_settingsRevision.load();
-        if (initialized && revision == previousRevision && sameStamp(current, previous)) return;
+        const auto check = g_autoReq.Requested();
+        if (!readStamp(current))
+        {
+            g_autoReqLogging.store(false);
+            initialized = false;
+            if (check) g_autoReq.Refresh(check, {}, 0);
+            return;
+        }
+        const bool unchanged = initialized && revision == previousRevision && sameStamp(current, previous);
+        if (unchanged && !check) return;
         ZoomConfig config;
         LiveSettings settings{std::nullopt, fpscounter::LoadSettings(path), LoadMenuBlur(path), revision, LoadMainColor(path)};
         if (ReadZoomConfig(path, config)) settings.zoom = config;
         WIN32_FILE_ATTRIBUTE_DATA latest{};
-        if (!readStamp(latest) || !sameStamp(current, latest) || revision != g_settingsRevision.load()) return;
+        const bool stable = readStamp(latest) && sameStamp(current, latest) && revision == g_settingsRevision.load();
+        // Revoke the detailed sink before refreshing a pending diagnostic.
+        // A stale or unreadable configuration never extends an opt-in.
+        if (!stable || !settings.zoom || !settings.zoom->autoReq.detailedLogging)
+        {
+            g_autoReqLogging.store(false);
+            if (!stable) initialized = false;
+        }
+        else SetAutoReqLogging(settings.zoom->autoReq);
+        if (check)
+            g_autoReq.Refresh(check, stable && revision == check && settings.zoom &&
+                (g_verboseDiagnostics || settings.zoom->autoReq.detailedLogging) ?
+                settings.zoom->autoReq : autoreq::Settings{}, GetTickCount64());
+        if (!stable || unchanged) return;
         std::lock_guard lock(g_liveSettingsMutex);
         g_pendingSettings = settings;
         previous = current;
@@ -4615,6 +4796,18 @@ namespace
         {
             std::unique_lock lock(g_liveSettingsMutex, std::try_to_lock);
             if (!lock.owns_lock()) return;
+            if (g_pendingPacks)
+            {
+                g_packFolders = std::move(*g_pendingPacks);
+                g_pendingPacks.reset();
+                if (g_menuNavigation.page == Page::Packs)
+                {
+                    g_menuNavigation.packRows = int(g_packFolders.size());
+                    SetMenuScroll(0);
+                    g_menuOverlay.Invalidate();
+                    g_menuDirty = true;
+                }
+            }
             settings = std::exchange(g_pendingSettings, std::nullopt);
         }
         if (g_workerState == WorkerClosing || !settings || settings->revision != g_settingsRevision.load()) return;
@@ -4685,6 +4878,7 @@ namespace
         std::function<bool(const std::wstring&)> validate;
         if (row == AutoReqEnabled || row == RequeueDelay)
         {
+            g_autoReq.Stop();
             validate = [&](const std::wstring& candidate)
             {
                 std::wstring decoded;
@@ -4725,8 +4919,22 @@ namespace
         case MenuFpsSize: g_menuFpsSize = static_cast<int>(next); break;
         }
         g_menuEditing = false;
-        ++g_settingsRevision;
+        g_autoReq.Stop();
+        const auto revision = ++g_settingsRevision;
         ApplyLiveZoomConfig(nextConfig);
+        // A saved preference (including a live reload) never arms a check.
+        if (row == AutoReqEnabled || row == RequeueDelay) SetAutoReqLogging(nextConfig.autoReq);
+        if (row == AutoReqEnabled && !nextConfig.autoReq.enabled)
+            kAutoReqTrace.Note("stage=settings decision=disabled");
+        if (row == AutoReqEnabled && nextConfig.autoReq.enabled &&
+            (g_verboseDiagnostics || nextConfig.autoReq.detailedLogging) &&
+            g_workerState == WorkerActive && g_autoReqExactBuild && g_minecraftGameUpdateReplacementVerified)
+        {
+            g_autoReq.Enable(revision, nextConfig.autoReq);
+            g_fpsCounter.RequestSettingsPoll();
+        }
+        else if (row == AutoReqEnabled && nextConfig.autoReq.enabled)
+            kAutoReqTrace.Note("stage=identity decision=update-unavailable");
         LogZoomStatus("client-menu-setting-saved");
         g_menuFeedback.clear();
         return true;
@@ -4804,6 +5012,7 @@ namespace
                 g_menuFeedback = L"Could not save bedrock-toolkit.ini";
             else
             {
+                g_autoReq.Stop();
                 ++g_settingsRevision;
                 g_mainColor = rgb;
                 g_menuEditing = key != VK_RETURN;
@@ -4836,6 +5045,7 @@ namespace
                 g_menuFeedback = valid ? L"Could not save the shortcut." : L"Check the settings and shortcut conflicts.";
                 return;
             }
+            g_autoReq.Stop();
             ++g_settingsRevision;
             ApplyLiveZoomConfig(nextConfig);
             g_menuEditing = false;
@@ -4916,6 +5126,7 @@ namespace
             if (g_menuFpsReady) SaveMenuNumber(control, !g_menuFpsEnabled);
             break;
         case MenuSneak: case SneakEnabled: g_sneakEnabled = !g_sneakEnabled; ResetSneak(); break;
+        case MenuPacks: g_menuNavigation.Show(Page::Packs); break;
         case MenuAutoReq: SaveMenuNumber(AutoReqEnabled, !g_zoomConfig.autoReq.enabled); break;
         case AutoReqEnabled: case MenuEaseOut: case MenuShowCurrentFov:
         case MenuInEnabled: case MenuOutEnabled: case MenuNametagHud: case MenuSmoothing:
@@ -5328,12 +5539,19 @@ namespace
         const auto& settings = g_displayedPage && g_displayedPage->view.navigation.page != Page::Home
             ? g_displayedPage : g_outgoingPage;
         if (g_displayedPage && settings && g_menuNavigation.page != Page::Home &&
+            g_menuNavigation.page != Page::Favorites && settings->view.navigation.page != Page::Favorites &&
             g_menuNavigation.page != settings->view.navigation.page)
         {
             g_pendingNavigation = g_menuNavigation;
             if (g_displayedPage->view.navigation.page == Page::Home)
                 g_menuNavigation = g_displayedPage->view.navigation;
             else g_menuNavigation.Show(Page::Home);
+        }
+        if (g_menuNavigation.page == Page::Packs)
+        {
+            g_menuNavigation.packRows = int(g_packFolders.size());
+            g_scanPacks.store(true);
+            g_fpsCounter.RequestSettingsPoll();
         }
         const auto& returning = ChangingMenuPage() ? g_outgoingPage : g_displayedPage;
         const float direction = g_menuNavigation.page == Page::Home ? -1.f : 1.f;
@@ -5395,6 +5613,7 @@ namespace
         {
             const bool open = IsMenuShortcut(key) && !g_menuOpen.load() && MenuHostReady();
             if (!open) { DismissMenu(true); return; }
+            g_autoReq.Stop();
             if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                 GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000)
                 return;
@@ -5430,14 +5649,38 @@ namespace
             g_menuOpen.store(true);
             LogZoomStatus("client-menu-opened");
         }
-        else if (g_menuOpen.load() && (key == VK_RETURN || key == VK_APPS || key == VK_UP ||
+        else if (g_menuOpen.load() && (key == VK_RETURN || key == VK_APPS || key == VK_TAB || key == VK_UP ||
             key == VK_DOWN || key == VK_LEFT || key == VK_RIGHT))
         {
             // Keyboard actions can follow a completed edit before its disabled
             // mouse targets have been repainted.
             if (g_menuDrag || (input.geometry && (input.geometry->session != g_menuSession ||
                 !input.MatchesClient(g_menuSize.cx, g_menuSize.cy)))) return;
+            if (key == VK_TAB)
+            {
+                const auto current = g_pendingNavigation ? g_pendingNavigation->page : g_menuNavigation.page;
+                g_menuNavigation.Show(kTabs[(ActiveTab(current) + 1) % std::size(kTabs)]);
+                g_menuHasSelection = g_menuKeyboardSelection = false;
+                g_menuFeedback.clear();
+                AnimatePageChange(input);
+                g_menuDirty = true;
+                return;
+            }
+            // Tab and dismissal remain available on pages without controls.
+            if (g_menuNavigation.Items().empty()) return;
             g_menuKeyboardSelection = true;
+            // Inventory entries are read-only. Scroll the viewport while
+            // keeping Enter on the fixed return-to-Home avatar.
+            if (g_menuNavigation.page == Page::Packs && (key == VK_UP || key == VK_DOWN))
+            {
+                const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+                const float step = key == VK_DOWN ? float(WHEEL_DELTA) : -float(WHEEL_DELTA);
+                SetMenuScroll(std::clamp(layout.scroll + step, 0.f, float(layout.maxScroll)));
+                g_menuHasSelection = true;
+                g_menuFeedback.clear();
+                g_menuDirty = true;
+                return;
+            }
             if (!g_menuHasSelection)
             {
                 if (key == VK_RETURN || key == VK_APPS) return;
@@ -5511,6 +5754,7 @@ namespace
     {
         View view;
         view.navigation = g_menuNavigation;
+        if (g_menuDrag) view.dragging = g_menuDrag->control;
         std::copy_n(g_homeMotion.scale, std::size(view.scale), view.scale);
         auto status = [&](Control control, LONG readiness, bool enabled)
         {
@@ -5518,6 +5762,13 @@ namespace
             if (readiness != 2) view.values[control] = L"(unavailable)";
         };
         const auto binding = g_sneakBinding.load();
+        view.values[MenuAutoReq] = L"Offline only";
+        view.values[MenuPacks] = L"Browse packs only";
+        if (view.navigation.page == Page::Packs)
+        {
+            view.packs = g_packFolders;
+            if (view.packs.empty()) view.packs = {L"Live switching unavailable", L"Looking for pack folders..."};
+        }
         view.enabled[MenuAutoReq] = g_zoomConfig.autoReq.enabled;
         view.enabled[SneakEnabled] = view.enabled[MenuSneak] = g_sneakEnabled;
         if (!SneakBindingAvailable(binding.key, g_zoomConfig))
@@ -5724,6 +5975,24 @@ namespace
         }
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
         if (!input.Fits(width, height)) return;
+        if (!g_menuDrag && event.kind == MenuMouseEvent::Left)
+        {
+            // The navigation bar stays on the glass layer during page slides.
+            const int tab = input.TabAt(event.x, event.y, width, height);
+            if (tab >= 0)
+            {
+                const auto page = kTabs[tab];
+                if (page != g_menuNavigation.page || g_pendingNavigation)
+                {
+                    g_menuNavigation.Show(page);
+                    g_menuHasSelection = g_menuKeyboardSelection = false;
+                    g_menuFeedback.clear();
+                    AnimatePageChange(input);
+                    g_menuDirty = true;
+                }
+                return;
+            }
+        }
         if (input.geometry->page != g_menuNavigation.page || ChangingMenuPage() || g_pendingNavigation)
         {
             // The player can pick another destination before the first slide
@@ -5736,7 +6005,12 @@ namespace
             const auto control = target.Selected();
             if (target.page == Page::Home)
             {
-                if ((event.kind == MenuMouseEvent::Left) != (control == Avatar) || !target.OpenSettings()) return;
+                // Both buttons open Pack Switcher. Other Home tiles toggle
+                // on a left press, so only their context action may follow.
+                const bool navigate = event.kind == MenuMouseEvent::Left
+                    ? control == Avatar || control == MenuPacks
+                    : event.kind == MenuMouseEvent::Right && control != Avatar;
+                if (!navigate || !target.OpenSettings()) return;
             }
             else if (event.kind == MenuMouseEvent::Left && control == Avatar) target.Show(Page::Home);
             else return;
@@ -6221,6 +6495,7 @@ namespace
         // Diagnostics are optional; failed startup drops logs without falling
         // back to synchronous writes on the keyboard-hook owner.
         g_diagnosticWriter.Start();
+        SetAutoReqLogging(g_zoomConfig.autoReq);
         const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
             LogZoomStatus, PollLiveSettings) && InstallMinecraftGameUpdateHook();
         g_fpsCounter.Publish(GetGameWindow(), false, fpsFrameSourceReady);

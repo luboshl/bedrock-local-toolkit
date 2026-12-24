@@ -21,11 +21,28 @@ The [static inspector](README.md#build-diagnostics) matched the installed x64 im
 
 Read-only inspection of the matching installed executable traced the specific branch used by the global loader. At 0x11C0012 the loader selects mode 1. In that branch, differences in list length or compared entry fields lead to the ownership transfer at 0x1A079A5. It clears the source, replaces the slot at +0x138 and invokes the displaced object's virtual cleanup at 0x1A07AA9 if present. The caller only checks the rebuild flag at 0x11C0032 afterwards. The listener vote at 0x1A08AEC can still bypass both rebuild calls at 0x1A08B1A and 0x1A08B23. A repository refresh before this transfer provides no proof of atlas readiness or retention through a failed listener vote. Forcing graphics resume or delaying it by a frame count cannot establish those guarantees either.
 
-The browser looks only for nonempty manifests in ordinary subdirectories of the shared resource and development pack folders. Its automated test introduces two folders, removes one manifest and scans again. The other remains listed and the scan never creates a selection file. This exercises loss during discovery only. No live activation, listener veto or late texture failure has been induced by this browser. Earlier client experiments below remain the evidence for actual recovery.
+The browser looks only for nonempty manifests in ordinary subdirectories of the shared resource and development pack folders. Its automated test includes a valid resource manifest, an incomplete one, a missing one and a development folder. Only the directory category and folder name are displayed. Removing a manifest and scanning again leaves the other entries intact and creates no selection file. The browser has no operation to activate, mutate or reload a pack.
+
+## Preloaded candidate with a late texture error
+
+On 1.26.7101.0, a tester used main-menu Global Resources to enable two disposable development packs with unique IDs. The initially empty candidate sat above a base supplying red patterned stone and a red selected hotbar slot. The original installation had no custom global selection. The assigned launcher loaded the tested module. Only the tester changed the fixtures and ran local commands. The following steps took place in one Creative world without leaving for the main menu between checks.
+
+| Step | Effective stack and rendered resources |
+| --- | --- |
+| Enter the world | Both the saved order and `/packstack client` showed the candidate above the base. Both markers were red. |
+| Add a non-PNG file named `textures/blocks/stone.png` and a valid blue `textures/ui/selected_hotbar_slot.png` to the candidate, then run `/reload all` | Both fixture names remained in order in `/packstack client`. Stone showed the black and magenta missing-texture checkerboard and the slot turned blue. The listed base did not protect either image. |
+| Remove only those two candidate files | Stone still showed the checkerboard and the slot stayed blue. |
+| Run `/reload all` again | The same two names appeared in the same order and both red markers returned. |
+
+In 960-pixel-wide captures, a 146 × 101 stone sample at (208, 219) contained 10,678 red pixels initially, zero after the failure, zero after removal alone and 10,679 after recovery. The 36 × 32 slot at (492, 535) contained 904 red, 904 blue, 904 blue and 904 red pixels respectively. The selected channel had to exceed 25 and twice each other channel. A repeatable missing-texture pattern distinguished the failed asset from ordinary fallback.
+
+The tester also opened Pack Switcher by keyboard with ten rows including the warning and seven extra folders with incomplete manifests. Four Down presses revealed the last folder and Enter returned Home. All temporary folders and the fixture-only selection were removed after Save & Quit and normal exit.
+
+This alternative recovered two resources by explicitly undoing file changes and **interrupting play with a second world reload**. It did not preserve the old images through the failure, prove recovery for all resources, or provide a regular player with a safe live switch. Switching remains unavailable.
 
 ## Local experiments
 
-The fixtures were temporary, unpacked development resource packs with distinct UUIDs and version 1.0.0. They replaced common block, item and hotbar images, including `textures/blocks/stone.png` and `textures/ui/selected_hotbar_slot.png`, with 16 × 16 PNGs. Each used two white diagonals per eight pixels over a solid color. A used red, B blue, C yellow and D magenta. D declared an unavailable dependency. The test installation started with no custom global selection. Only test packs were moved or edited. The world was a local Creative world with commands available, stone in view and the hotbar visible.
+The earlier fixtures were temporary, unpacked development resource packs with distinct UUIDs and version 1.0.0. They replaced common block, item and hotbar images, including `textures/blocks/stone.png` and `textures/ui/selected_hotbar_slot.png`, with 16 × 16 PNGs. Each used two white diagonals per eight pixels over a solid color. A used red, B blue, C yellow and D magenta. D declared an unavailable dependency. The test installation started with no custom global selection. Only test packs were moved or edited. The world was a local Creative world with commands available, stone in view and the hotbar visible.
 
 Three observations were kept separate throughout the tests.
 
@@ -57,4 +74,4 @@ The Servers tab stayed on its loading indicator on two visits. No server session
 
 The observed UI restriction, world reload and resource fallback are client behavior. The toolkit has a separate constraint under its [security requirements](../SPECIFICATION.md#security-and-implementation-requirements). It cannot force acceptance by modifying persistent game state or bypassing the normal checks. Neither the [Nickel implementation](https://github.com/Mitsuaaki/nickel-client/blob/288073812fad30738cdaac75914f145aed120d17/native/game_pack_switcher.hpp) nor the [Flarial implementation](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/Misc/PackChanger/PackChanger.hpp) was run.
 
-A useful next investigation is to trace whether the repository's asynchronous preparation can build a separate candidate stack, including its atlas, without publishing it. Look for an owner-thread completion signal covering all consumers and a cancellation path that keeps the old resources usable. Verify failed dependencies, loss of a source after discovery and late texture errors before attempting repeated switches in a local world and on a server. A menu toast, successful discovery or saved ID cannot substitute for those checks.
+A useful next investigation is to trace whether the repository's asynchronous preparation can build a separate candidate stack, including its atlas, without publishing it. Look for an owner-thread completion signal covering all consumers and a cancellation path that keeps the old resources usable. Require failure isolation for dependencies, loss of a source after discovery and late texture errors before attempting repeated switches in a local world and on a server. A menu toast, successful discovery or saved ID cannot substitute for those checks.

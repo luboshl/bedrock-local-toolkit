@@ -2652,14 +2652,22 @@ namespace
         std::filesystem::create_directories(packsRoot / "Base");
         std::filesystem::create_directories(packsRoot / "Incomplete");
         std::filesystem::create_directories(shared / L"development_resource_packs/Trial");
-        std::ofstream(packsRoot / "Base/manifest.json") << "{}";
+        std::filesystem::create_directories(packsRoot / "Missing");
+        std::ofstream(packsRoot / "Incomplete/manifest.json") << "{}";
+        std::ofstream(packsRoot / "Base/manifest.json") << R"({
+            "format_version":2,
+            "header":{"name":"Base","description":"Example","version":[1,0,0],"min_engine_version":[1,20,0],
+                "uuid":"472a174c-d441-42b9-bc4b-ad367a0a23db"},
+            "modules":[{"type":"resources","version":[1,0,0],"uuid":"77cc6043-008f-4702-b068-c12027a5abc6"}]
+        })";
         std::ofstream(shared / "development_resource_packs/Trial/manifest.json") << "{}";
         const auto rows = packs::Discover(root.wstring());
-        Check(rows.size() == 3 && rows[1] == L"Development / Trial" && rows[2] == L"Installed / Base",
-            "pack discovery lists both unpacked roots and ignores missing manifests");
+        Check(rows.size() == 4 && rows[1] == L"Development folder / Trial" &&
+            rows[2] == L"Resource folder / Base" && rows[3] == L"Resource folder / Incomplete",
+            "valid and incomplete manifests label only their folders and missing manifests stay hidden");
         std::filesystem::remove(shared / "development_resource_packs/Trial/manifest.json");
         const auto retry = packs::Discover(root.wstring());
-        Check(retry.size() == 2 && retry.back() == rows.back() && !std::filesystem::exists(shared / "global_resource_packs.json"),
+        Check(retry.size() == 3 && retry[1] == rows[2] && retry.back() == rows.back() && !std::filesystem::exists(shared / "global_resource_packs.json"),
             "loss of a candidate cannot mutate the saved selection or hide another directory");
         std::filesystem::remove_all(root);
         Navigation packPage;
@@ -2670,6 +2678,30 @@ namespace
         Check(packsTop.maxScroll == 4 * WHEEL_DELTA && packsEnd.scroll == packsTop.maxScroll &&
             std::abs(packsEnd.scrollThumb.GetBottom() - packsTop.viewport.GetBottom()) < .01f,
             "pack inventory can scroll all the way through ten rows");
+        ClearMenuFrame();
+        g_menuSize = {1280, 720};
+        g_menuOpen.store(true);
+        g_menuNavigation = {};
+        g_menuHasSelection = false;
+        g_packFolders.resize(10);
+        SetMenuScroll(0);
+        auto press = [](int key) { ApplyMenuKey(key, false, FixtureInput(0, 1)); };
+        for (int key : {VK_RIGHT, VK_RIGHT, VK_DOWN, VK_DOWN, VK_DOWN, VK_RETURN}) press(key);
+        Check(g_menuNavigation.page == Page::Packs && g_menuNavigation.packRows == 10 && !g_menuScroll,
+            "keyboard opens the ten-row pack inventory at the top");
+        for (int i = 1; i <= 5; ++i)
+        {
+            press(VK_DOWN);
+            Check(g_menuScroll == (std::min)(i, 4) * WHEEL_DELTA, "Down reveals each row and stops at the last");
+        }
+        for (int i = 0; i < 5; ++i) press(VK_UP);
+        Check(!g_menuScroll, "Up reaches the first pack row and stops");
+        for (int i = 0; i < 4; ++i) press(VK_DOWN);
+        press(VK_RETURN);
+        Check(g_menuNavigation.page == Page::Home && !g_menuScroll, "Enter returns Home from the last pack row");
+        g_scanPacks.store(false);
+        g_packFolders.clear();
+        CloseMenu();
         for (auto tab : {1, 2, 0})
         {
             ClearMenuFrame();

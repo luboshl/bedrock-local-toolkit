@@ -403,8 +403,9 @@ namespace
         }
         if (scene == L"packs")
         {
-            view.packs = {L"Live switching unavailable", L"Example resources", L"Terrain", L"Water", L"Sky",
-                L"Items", L"Glass", L"Stone", L"Development / Lanterns"};
+            view.packs = {L"Live switching unavailable", L"Development folder / Glass", L"Development folder / Lanterns",
+                L"Resource folder / Base", L"Resource folder / Incomplete", L"Resource folder / Items",
+                L"Resource folder / Sky", L"Resource folder / Stone", L"Resource folder / Terrain", L"Resource folder / Water"};
             view.navigation.packRows = int(view.packs.size());
         }
 #endif

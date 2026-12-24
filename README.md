@@ -45,11 +45,11 @@ The menu fades and scales into view with a larger version of the Settings avatar
 Settings fade in from the right over a fixed panel. Home returns from the left. Switches animate as you change them.
 Use **HOME** for all modules, **FAVORITES** for the empty favorites page and **SETTINGS** for global settings. Left-click a module or its square to toggle it. Right-click Zoom, Nametag, FPS, Toggle Sneak or Auto RQ to open the corresponding settings. The centered avatar also opens general settings and the small avatar returns Home. Scroll over the grid or list to see more rows. The hotbar keeps its slot.
 
-The menu uses installed Proxima Soft Bold. If unavailable, it uses Arial Rounded MT Bold or Segoe UI Bold throughout. No font is bundled or downloaded.
+The menu uses installed Proxima Soft Bold. If unavailable, it uses Arial Rounded MT Bold. If neither is installed, it uses Segoe UI Bold throughout. Without any of these faces the menu renderer cannot start. No font is bundled or downloaded.
 
 **Auto RQ** saves an offline preference and delay. Set `[AutoReq] DetailedLogging=true` in `bedrock-toolkit.ini` to enable its [dedicated decision log](diagnostics/AutoReq.md#detailed-logging) without global diagnostics. In gameplay, switch Auto RQ off and on, then close the menu to check the current Hive signalling target and peer once. The toolkit cannot yet monitor matches or send commands.
 
-**Pack Switcher** opens a read-only list of shared unpacked resource pack folders. It checks for a nonempty manifest, without certifying that Minecraft can load the pack. For changes, use Global Resources in Minecraft's main-menu settings. See the [switching and recovery investigation](diagnostics/PackSwitcher.md).
+**Pack Switcher** opens a read-only list of shared unpacked resource pack folders. It checks for a nonempty manifest, without certifying that Minecraft can load the pack. Use Up and Down to scroll by one row and Enter on the avatar to return Home. For changes, use Global Resources in Minecraft's main-menu settings. See the [switching and recovery investigation](diagnostics/PackSwitcher.md).
 
 Click a switch to toggle it, or click a track or drag its white thumb to change a number.
 The box on the right shows the saved value. Click it to type an exact number or change a key.

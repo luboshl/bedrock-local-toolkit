@@ -337,6 +337,24 @@ namespace clientmenu
         }
     };
 
+    struct MenuFace
+    {
+        const wchar_t* name;
+        int style;
+    };
+
+    // Some fonts register their bold face as a separate regular family.
+    template<typename Available>
+    MenuFace SelectMenuFace(Available available)
+    {
+        for (MenuFace face : {MenuFace{L"Proxima Soft", Gdiplus::FontStyleBold},
+            {L"Proxima Soft Bold", Gdiplus::FontStyleBold}, {L"Proxima Soft Bold", Gdiplus::FontStyleRegular},
+            {L"Arial Rounded MT Bold", Gdiplus::FontStyleBold}, {L"Arial Rounded MT Bold", Gdiplus::FontStyleRegular},
+            {L"Segoe UI", Gdiplus::FontStyleBold}})
+            if (available(face.name, face.style)) return face;
+        return {};
+    }
+
     class Painter
     {
     public:
@@ -353,15 +371,13 @@ namespace clientmenu
                 family_ = std::make_unique<Gdiplus::FontFamily>(L"Mojangles", privateFonts_.get());
             }
             (void)titlePath;
-            for (const auto name : {L"Proxima Soft", L"Proxima Soft Bold", L"Arial Rounded MT Bold", L"Segoe UI"})
+            const auto face = SelectMenuFace([&](const wchar_t* name, int style)
             {
                 menuFont_ = std::make_unique<Gdiplus::FontFamily>(name);
-                if (!menuFont_->IsAvailable()) continue;
-                menuStyle_ = menuFont_->IsStyleAvailable(Gdiplus::FontStyleBold) ?
-                    Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular;
-                if (menuStyle_ == Gdiplus::FontStyleBold || wcsstr(name, L"Bold")) break;
-            }
-            if (!menuFont_->IsAvailable()) return false;
+                return menuFont_->IsAvailable() && menuFont_->IsStyleAvailable(style);
+            });
+            if (!face.name) return false;
+            menuStyle_ = face.style;
             return ready_ = family_->IsAvailable() && avatar_->GetLastStatus() == Gdiplus::Ok;
         }
 

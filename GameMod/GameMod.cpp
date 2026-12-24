@@ -5640,6 +5640,18 @@ namespace
                 return;
             }
             g_menuKeyboardSelection = true;
+            // Inventory entries are read-only. Scroll the viewport while
+            // keeping Enter on the fixed return-to-Home avatar.
+            if (g_menuNavigation.page == Page::Packs && (key == VK_UP || key == VK_DOWN))
+            {
+                const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+                const float step = key == VK_DOWN ? float(WHEEL_DELTA) : -float(WHEEL_DELTA);
+                SetMenuScroll(std::clamp(layout.scroll + step, 0.f, float(layout.maxScroll)));
+                g_menuHasSelection = true;
+                g_menuFeedback.clear();
+                g_menuDirty = true;
+                return;
+            }
             if (!g_menuHasSelection)
             {
                 if (key == VK_RETURN || key == VK_APPS) return;

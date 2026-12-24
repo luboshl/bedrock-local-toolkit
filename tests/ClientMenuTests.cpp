@@ -640,6 +640,20 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
 {
     Painter painter;
     Check(painter.Start(avatarPath, fontPath, titlePath), "load avatar and game font");
+    const auto select = [](bool proxima, bool rounded, bool segoe)
+    {
+        return SelectMenuFace([&](const wchar_t* name, int style)
+        {
+            if (wcscmp(name, L"Proxima Soft") == 0) return proxima && style == Gdiplus::FontStyleBold;
+            if (wcscmp(name, L"Arial Rounded MT Bold") == 0) return rounded && style == Gdiplus::FontStyleRegular;
+            return segoe && wcscmp(name, L"Segoe UI") == 0 && style == Gdiplus::FontStyleBold;
+        });
+    };
+    const auto first = select(true, true, true), second = select(false, true, false), last = select(false, false, true);
+    Check(first.name && !wcscmp(first.name, L"Proxima Soft") && first.style == Gdiplus::FontStyleBold &&
+        second.name && !wcscmp(second.name, L"Arial Rounded MT Bold") && second.style == Gdiplus::FontStyleRegular &&
+        last.name && !wcscmp(last.name, L"Segoe UI") && last.style == Gdiplus::FontStyleBold &&
+        !select(false, false, false).name, "menu selects installed bold faces in preference order");
     TestMenuOverlay(painter);
     {
         View home, settings;

@@ -45,7 +45,7 @@ namespace packs
                 if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &manifest) &&
                     !(manifest.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
                     (manifest.nFileSizeHigh || manifest.nFileSizeLow))
-                    rows.emplace_back(std::wstring(category[0] == L'd' ? L"Development / " : L"Installed / ") + entry.cFileName);
+                    rows.emplace_back(std::wstring(category[0] == L'd' ? L"Development folder / " : L"Resource folder / ") + entry.cFileName);
             } while (FindNextFileW(search, &entry));
             FindClose(search);
             if (remaining <= 0) break;

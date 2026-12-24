@@ -182,7 +182,8 @@ namespace clientmenu
     inline const std::vector<Control>& Controls(Page page)
     {
         static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, MenuPacks};
-        static const std::vector<Control> header{Avatar};
+        static const std::vector<Control> favorites{};
+        static const std::vector<Control> packs{Avatar};
         static const std::vector<Control> autoReq{Avatar, AutoReqEnabled, RequeueDelay};
         static const std::vector<Control> sneak{Avatar, SneakKey, SneakEnabled};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov,
@@ -194,7 +195,8 @@ namespace clientmenu
         switch (page)
         {
         case Page::Home: return home;
-        case Page::Favorites: case Page::Packs: return header;
+        case Page::Favorites: return favorites;
+        case Page::Packs: return packs;
         case Page::Zoom: return zoom;
         case Page::Nametag: return nametag;
         case Page::Fps: return fps;
@@ -281,11 +283,12 @@ namespace clientmenu
         void Show(Page next)
         {
             page = next;
-            index = next == Page::General || Items().size() == 1 ? 0 : 1;
+            index = next == Page::General || Items().size() <= 1 ? 0 : 1;
         }
 
         bool OpenSettings()
         {
+            if (Items().empty()) return false;
             switch (Selected())
             {
             case MenuZoom: Show(Page::Zoom); return true;
@@ -301,6 +304,7 @@ namespace clientmenu
 
         void Move(int horizontal, int vertical)
         {
+            if (Items().empty()) return;
             const int last = static_cast<int>(Items().size()) - 1;
             if (page == Page::Home && vertical)
             {

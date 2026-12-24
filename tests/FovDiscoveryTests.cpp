@@ -2702,6 +2702,29 @@ namespace
         g_scanPacks.store(false);
         g_packFolders.clear();
         CloseMenu();
+
+        ClearMenuFrame();
+        g_menuSize = {1280, 720};
+        g_menuOpen.store(true);
+        g_menuNavigation.Show(Page::Home);
+        press(VK_TAB);
+        Check(g_menuNavigation.page == Page::Favorites, "Tab opens empty Favorites");
+        for (int arrow : {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT})
+        {
+            g_menuKeysPending = {arrow, VK_RETURN};
+            DrainMenuKeys(false);
+            Check(g_menuOpen.load() && g_menuNavigation.page == Page::Favorites &&
+                !g_menuHasSelection && !g_menuKeyboardSelection && !g_menuEditing,
+                "arrows and Enter cannot activate a hidden avatar on Favorites");
+        }
+        press(VK_APPS);
+        press(VK_TAB);
+        Check(g_menuNavigation.page == Page::General, "Tab still leaves Favorites for Settings");
+        press(VK_TAB);
+        press(VK_TAB);
+        press(VK_ESCAPE);
+        Check(!g_menuOpen.load(), "Escape still dismisses the menu from Favorites");
+        CloseMenu();
         for (auto tab : {1, 2, 0})
         {
             ClearMenuFrame();

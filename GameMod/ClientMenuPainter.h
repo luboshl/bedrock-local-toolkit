@@ -142,12 +142,13 @@ namespace clientmenu
             const float left = panel.X + inset + shift;
             const float inner = w - inset * 2;
             const float avatarX = home ? panel.X + (w - diameter) / 2 : panel.X + inset;
-            items.push_back({Avatar, RectF(avatarX + shift, panel.Y + (home ? 32 : 34) * u, diameter, diameter), 0});
+            const auto& controls = nav.Items();
+            if (!controls.empty())
+                items.push_back({Avatar, RectF(avatarX + shift, panel.Y + (home ? 32 : 34) * u, diameter, diameter), 0});
             fontSize = (home ? 47 : 40) * u;
             const float top = panel.Y + (home ? 278 : 158) * u;
             if (!home)
                 title = RectF(left + diameter + gap, panel.Y + 24 * u, inner - 2 * (diameter + gap), 112 * u);
-            const auto& controls = nav.Items();
             columns = home ? Navigation::kHomeColumns : 1;
             int count = 0;
             visualRows.resize(controls.size());
@@ -156,7 +157,6 @@ namespace clientmenu
                 if (RowSwitch(controls[i]) == controls[i]) ++count;
                 visualRows[i] = (count - 1) / columns;
             }
-            if (nav.page == Page::Favorites) items.clear();
             const int rows = nav.page == Page::Packs ? nav.packRows : (count + columns - 1) / columns;
             viewport = RectF(left, top, inner, panel.GetBottom() - inset - top);
             slots = home ? visible : (std::min)(kVisibleSettingsRows, 2 + visible);
@@ -437,7 +437,7 @@ namespace clientmenu
             Rounded(clip, panel, radius);
             graphics.SetClip(&clip);
             DrawPage(graphics, layout, view);
-            if (view.navigation.page != Page::Favorites) DrawAvatar(graphics, layout.Find(Avatar)->rect);
+            if (const auto* avatar = layout.Find(Avatar)) DrawAvatar(graphics, avatar->rect);
             graphics.Flush(FlushIntentionSync);
             return graphics.GetLastStatus() == Ok;
         }
@@ -615,7 +615,6 @@ namespace clientmenu
                 if (item.control == Avatar)
                 {
                     const auto page = view.navigation.page;
-                    if (page == Page::Favorites) break;
                     if (page != Page::Home)
                     {
                         const auto heading = page == Page::Zoom ? MenuZoom : page == Page::Fps ? MenuFps :

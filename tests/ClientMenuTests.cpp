@@ -55,6 +55,9 @@ void TestMotion()
     SwitchMotion motion;
     motion.Sample(tabView, 0);
     tabView.navigation.Show(Page::Favorites);
+    tabView.navigation.Move(1, 0);
+    Check(tabView.navigation.Items().empty() && !tabView.navigation.OpenSettings(),
+        "Favorites has no keyboard targets");
     Check(motion.Sample(tabView, 10) && motion.Sample(tabView, 87.5) && tabView.tabPosition == .5f &&
         Layout(1280,720,tabView.navigation).items.empty(), "Favorites moves the outline and has no hidden Home targets");
     tabView.navigation.Show(Page::General);

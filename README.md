@@ -43,7 +43,7 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 Press the menu key (default **6**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
 The menu fades and scales into view with a larger version of the Settings avatar. The Windows hand pointer marks clickable controls.
 Settings fade in from the right over a fixed panel. Home returns from the left. Switches animate as you change them.
-Use **HOME** for all modules, **FAVORITES** for the empty favorites page and **SETTINGS** for global settings. Left-click a module or its square to toggle it. Right-click Zoom, Nametag, FPS, Toggle Sneak or Auto RQ to open the corresponding settings. The centered avatar also opens general settings and the small avatar returns Home. Scroll over the grid or list to see more rows. The hotbar keeps its slot.
+Use **HOME** for all modules, **FAVORITES** for the empty favorites page and **SETTINGS** for global settings. Favorites has no selectable controls. Click another tab to leave it. Tab advances to Settings unless you assigned it as the menu shortcut. Left-click a module or its square to toggle it. Right-click Zoom, Nametag, FPS, Toggle Sneak or Auto RQ to open the corresponding settings. The centered avatar also opens general settings and the small avatar returns Home. Scroll over the grid or list to see more rows. The hotbar keeps its slot.
 
 The menu uses installed Proxima Soft Bold. If unavailable, it uses Arial Rounded MT Bold. If neither is installed, it uses Segoe UI Bold throughout. Without any of these faces the menu renderer cannot start. No font is bundled or downloaded.
 

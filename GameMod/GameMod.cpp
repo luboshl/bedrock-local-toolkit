@@ -5644,6 +5644,8 @@ namespace
                 g_menuDirty = true;
                 return;
             }
+            // Tab and dismissal remain available on pages without controls.
+            if (g_menuNavigation.Items().empty()) return;
             g_menuKeyboardSelection = true;
             // Inventory entries are read-only. Scroll the viewport while
             // keeping Enter on the fixed return-to-Home avatar.

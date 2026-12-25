@@ -4733,7 +4733,7 @@ namespace
         if (phase == Phase::Resuming) return;
         if (phase == Phase::Idle && !g_scanPacks.exchange(false)) return;
         const auto root = packs::Roaming();
-        bool invalidTextures = false;
+        const wchar_t* saveError = L"Selection changed or could not be saved";
         if (phase == Phase::Save)
         {
             try
@@ -4747,7 +4747,8 @@ namespace
                     return;
                 }
             }
-            catch (const packs::TextureError&) { invalidTextures = true; }
+            catch (const packs::TextureError&) { saveError = L"Cannot load pack textures   /   Check PNG files and size"; }
+            catch (const packs::ScanError&) { saveError = L"Pack scan failed or changed   /   Try again"; }
             catch (...) {}
         }
         packs::Selection result;
@@ -4758,8 +4759,7 @@ namespace
             result = packs::Scan(root);
             if (phase == Phase::Finished) result.status = L"Graphics resumed   /   Check textures";
             if (phase == Phase::Refused) result.status = L"Cannot switch here   /   Check game status";
-            if (phase == Phase::Save) result.status = invalidTextures ? L"Cannot load pack textures   /   Check PNG files and size" :
-                L"Selection changed or could not be saved";
+            if (phase == Phase::Save && result.ready) result.status = saveError;
             if (phase == Phase::Failed || phase == Phase::TimedOut)
             {
                 result.ready = false;

@@ -131,7 +131,7 @@ namespace packs
                     L"On  #" + std::to_wstring(1 + at - order.begin());
                 result.push_back(label + L"   /   " + pack.name);
             }
-            if (entries.empty()) result.emplace_back(L"No unpacked resource packs found");
+            if (ready && entries.empty()) result.emplace_back(L"No unpacked resource packs found");
             return result;
         }
     };
@@ -248,17 +248,29 @@ namespace packs
         result.status = L"Pack folders unavailable";
         if (roaming.empty() || !Directory(roaming + L"\\Minecraft Bedrock") ||
             !Directory(roaming + L"\\Minecraft Bedrock\\Users")) return result;
-        std::vector<Text> paths;
-        const auto rows = Discover(roaming, &paths);
-        for (const auto& path : paths)
+        const auto inventory = Discover(roaming);
+        if (!inventory.complete)
+        {
+            result.status = inventory.rows.back();
+            return result;
+        }
+        for (const auto& path : inventory.manifests)
         {
             Entry item;
             item.path = path;
             const auto folder = path.substr(0, path.find_last_of(L'\\'));
             item.name = folder.substr(folder.find_last_of(L'\\') + 1);
+            // Unreadable candidates can hide a duplicate UUID. Only classify a
+            // malformed or unsupported manifest after reading all of its bytes.
+            try { item.source = ReadFileBytes(path).value(); }
+            catch (...)
+            {
+                result.entries.clear();
+                result.status = L"Cannot read pack manifest   /   Reopen to retry";
+                return result;
+            }
             try
             {
-                item.source = ReadFileBytes(path).value();
                 const auto doc = json::JsonObject::Parse(Decode(item.source));
                 const auto header = doc.GetNamedObject(L"header");
                 item.id = Identity(Text(header.GetNamedString(L"uuid")));
@@ -279,11 +291,6 @@ namespace packs
         std::sort(result.entries.begin(), result.entries.end(), [](const Entry& a, const Entry& b) {
             return a.name != b.name ? a.name < b.name : a.path < b.path;
         });
-        if (rows.back() == L"Scan limit reached" || rows.back() == L"Shared pack folders unavailable")
-        {
-            result.status = rows.back();
-            return result;
-        }
         result.file = ProfileFile(roaming + L"\\Minecraft Bedrock\\Users");
         if (result.file.empty()) { result.status = L"Need one local Minecraft profile"; return result; }
         try
@@ -506,14 +513,28 @@ namespace packs
         }
     };
 
-    inline SavedSelection Save(const Text& roaming, const Selection& request, bool (*cancelled)() = nullptr)
+    struct ScanError {};
+
+    inline void CheckScan(const Selection& request, const Selection& current)
     {
-        Apartment apartment;
-        if (!request.ready || request.order == request.saved) throw std::runtime_error("No selection change");
-        const auto current = ScanInApartment(roaming);
-        if (!current.ready || current.file != request.file || current.profile != request.profile ||
+        if (!current.ready || current.entries.size() != request.entries.size()) throw ScanError{};
+        if (current.file != request.file || current.profile != request.profile ||
             current.original != request.original || !(current.source == request.source))
             throw std::runtime_error("Stale selection");
+        for (size_t i = 0; i < current.entries.size(); ++i)
+        {
+            const auto& a = current.entries[i];
+            const auto& b = request.entries[i];
+            if (a.path != b.path || a.source != b.source || a.supported != b.supported) throw ScanError{};
+        }
+    }
+
+    template<class ScanPacks>
+    inline SavedSelection SaveChecked(const Selection& request, ScanPacks scan, bool (*cancelled)() = nullptr)
+    {
+        if (!request.ready || request.order == request.saved) throw std::runtime_error("No selection change");
+        const auto current = scan();
+        CheckScan(request, current);
         TextureCheck textures;
         textures.cancelled = cancelled;
         for (const auto& pack : current.entries)
@@ -523,17 +544,8 @@ namespace packs
             try { textures.Visit(pack.path.substr(0, pack.path.find_last_of(L'\\')) + L"\\textures"); }
             catch (...) { throw TextureError{}; }
         }
-        const auto fresh = ScanInApartment(roaming);
-        if (!fresh.ready || fresh.file != request.file || fresh.profile != request.profile ||
-            fresh.original != request.original || !(fresh.source == request.source) ||
-            fresh.entries.size() != request.entries.size()) throw std::runtime_error("Stale selection");
-        for (size_t i = 0; i < fresh.entries.size(); ++i)
-        {
-            const auto& a = fresh.entries[i];
-            const auto& b = request.entries[i];
-            if (a.path != b.path || a.source != b.source || a.supported != b.supported)
-                throw std::runtime_error("Stale manifest");
-        }
+        const auto fresh = scan();
+        CheckScan(request, fresh);
         auto previous = fresh.original ? json::JsonArray::Parse(Decode(*fresh.original)) : json::JsonArray();
         json::JsonArray next;
         for (const auto& id : request.order)
@@ -554,5 +566,11 @@ namespace packs
         auto bytes = winrt::to_string(next.Stringify());
         if (cancelled && cancelled()) throw std::runtime_error("Cancelled");
         return ReplaceSelection(request, std::move(bytes));
+    }
+
+    inline SavedSelection Save(const Text& roaming, const Selection& request, bool (*cancelled)() = nullptr)
+    {
+        Apartment apartment;
+        return SaveChecked(request, [&] { return ScanInApartment(roaming); }, cancelled);
     }
 }

@@ -2827,6 +2827,80 @@ namespace
         std::filesystem::remove(backup);
     }
 
+    void TestPackScanCompleteness(const std::filesystem::path& root, const std::filesystem::path& packsRoot,
+        const std::filesystem::path& selectionFile)
+    {
+        const auto backup = selectionFile.wstring() + L".blt.bak";
+        const auto manifest = packsRoot / "Base/manifest.json";
+        const auto duplicate = packsRoot / "Missing/manifest.json";
+        { std::ofstream(selectionFile) << "[]"; }
+        { std::ofstream(std::filesystem::path(backup)) << "[ ]"; }
+        const auto unchanged = [&] {
+            return packs::ReadFileBytes(selectionFile.wstring()) == "[]" && packs::ReadFileBytes(backup) == "[ ]";
+        };
+        const auto lock = [](const std::filesystem::path& path) {
+            const auto h = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            Check(h != INVALID_HANDLE_VALUE, "cannot lock test manifest");
+            return winrt::handle(h);
+        };
+        auto staged = packs::Scan(root.wstring());
+        Check(staged.Toggle(0), "stage the candidate before its manifest becomes busy");
+        {
+            packs::Apartment apartment;
+            auto held = lock(manifest);
+            int scans = 0;
+            bool refused = false;
+            try
+            {
+                packs::SaveChecked(staged, [&] {
+                    ++scans;
+                    auto result = packs::ScanInApartment(root.wstring());
+                    held.close(); // A second scan would now succeed.
+                    return result;
+                });
+            }
+            catch (const packs::ScanError&) { refused = true; }
+            Check(refused && scans == 1 && unchanged(), "a transient manifest failure stops before PNG validation");
+        }
+        bool invalid = false;
+        try { packs::Save(root.wstring(), staged); } catch (const packs::TextureError&) { invalid = true; }
+        Check(invalid && unchanged(), "retry validates the recovered pack and rejects its corrupt PNG");
+        std::filesystem::remove(packsRoot / "Base/textures/blocks/stone.png");
+        for (int changed : {1, 2})
+        {
+            packs::Apartment apartment;
+            int scans = 0;
+            bool refused = false;
+            try
+            {
+                packs::SaveChecked(staged, [&] {
+                    auto result = packs::ScanInApartment(root.wstring());
+                    if (++scans == changed) result.entries.at(0).source += " ";
+                    return result;
+                });
+            }
+            catch (const packs::ScanError&) { refused = true; }
+            Check(refused && scans == changed && unchanged(), "both scans must match the staged manifest bytes");
+        }
+        std::filesystem::copy_file(manifest, duplicate);
+        {
+            auto held = lock(duplicate);
+            auto blocked = packs::Scan(root.wstring());
+            Check(!blocked.ready && !blocked.Toggle(0) && !blocked.CanApply() && blocked.Rows().size() == 1 &&
+                blocked.Rows().front() == L"Cannot read pack manifest   /   Reopen to retry",
+                "an unreadable duplicate cannot leave a partial inventory editable");
+            bool refused = false;
+            try { packs::Save(root.wstring(), staged); } catch (const packs::ScanError&) { refused = true; }
+            Check(refused && unchanged(), "a persistent manifest failure blocks saving an earlier request");
+        }
+        auto recovered = packs::Scan(root.wstring());
+        Check(recovered.ready && recovered.entries.size() == 3 && !recovered.Toggle(0) &&
+            !recovered.Toggle(1) && unchanged(), "the recovered duplicate disables both matching packs");
+        std::filesystem::remove(duplicate);
+        std::filesystem::remove(selectionFile);
+        std::filesystem::remove(backup);
+    }
+
     void TestMenuTabsAndPacks()
     {
         TemporaryToolkitConfig temp;
@@ -2835,8 +2909,8 @@ namespace
         const auto packsRoot = shared / L"resource_packs";
         std::filesystem::create_directories(packsRoot);
         const auto empty = packs::Discover(root.wstring());
-        Check(empty.size() == 2 && empty.front() == L"Shared pack folders" &&
-            empty.back() == L"No unpacked resource packs found", "empty inventory keeps the heading");
+        Check(empty.complete && empty.rows.size() == 2 && empty.rows.front() == L"Shared pack folders" &&
+            empty.rows.back() == L"No unpacked resource packs found", "a missing optional pack folder is allowed");
         std::filesystem::create_directories(packsRoot / "Base");
         std::filesystem::create_directories(packsRoot / "Incomplete");
         std::filesystem::create_directories(shared / L"development_resource_packs/Trial");
@@ -2849,12 +2923,17 @@ namespace
             "modules":[{"type":"resources","version":[1,0,0],"uuid":"77cc6043-008f-4702-b068-c12027a5abc6"}]
         })";
         std::ofstream(shared / "development_resource_packs/Trial/manifest.json") << "{}";
-        const auto rows = packs::Discover(root.wstring());
+        const auto interrupted = packs::Discover(root.wstring(), [](HANDLE, LPWIN32_FIND_DATAW) -> BOOL {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        });
+        Check(!interrupted.complete, "unexpected enumeration failure cannot finish a scan");
+        const auto rows = packs::Discover(root.wstring()).rows;
         Check(rows.size() == 4 && rows[1] == L"Development folder / Trial" &&
             rows[2] == L"Resource folder / Base" && rows[3] == L"Resource folder / Incomplete",
             "valid and incomplete manifests label only their folders and missing manifests stay hidden");
         std::filesystem::remove(shared / "development_resource_packs/Trial/manifest.json");
-        const auto retry = packs::Discover(root.wstring());
+        const auto retry = packs::Discover(root.wstring()).rows;
         Check(retry.size() == 3 && retry[1] == rows[2] && retry.back() == rows.back() && !std::filesystem::exists(shared / "global_resource_packs.json"),
             "loss of a candidate cannot mutate the saved selection or hide another directory");
         const auto profileDir = root / "Minecraft Bedrock" / "Users" / "Test" / "games" / "com.mojang" / "minecraftpe";
@@ -2878,7 +2957,7 @@ namespace
         bool rejected = false;
         try { packs::Save(root.wstring(), selection); } catch (const packs::TextureError&) { rejected = true; }
         Check(rejected && !std::filesystem::exists(selectionFile), "corrupt texture rejected before writing");
-        std::filesystem::remove(stone);
+        TestPackScanCompleteness(root, packsRoot, selectionFile);
         std::fputs("Pack Switcher: checking save and recovery\n", stderr);
         auto selected = packs::Save(root.wstring(), selection);
         const auto& selectedBytes = selected.bytes;
@@ -2931,12 +3010,12 @@ namespace
         std::error_code linkError;
         std::filesystem::create_directory_symlink(packsRoot / "Base", packsRoot / "Link", linkError);
         if (!linkError)
-            Check(packs::Discover(root.wstring()) == retry, "a linked pack directory is excluded");
+            Check(packs::Discover(root.wstring()).rows == retry, "a linked pack directory is excluded");
         else
             std::cout << "Skipped pack directory link test: " << linkError.value() << '\n';
         std::filesystem::create_symlink(packsRoot / "Base/manifest.json", packsRoot / "Missing/manifest.json", linkError);
         if (!linkError)
-            Check(packs::Discover(root.wstring()) == retry, "a linked manifest is excluded");
+            Check(packs::Discover(root.wstring()).rows == retry, "a linked manifest is excluded");
         else
             std::cout << "Skipped manifest link test: " << linkError.value() << '\n';
         // Keep the fixture within the Win32 path budget even under long worktree paths.
@@ -2944,13 +3023,13 @@ namespace
         const std::wstring longName((std::min<size_t>)(96, MAX_PATH > overhead ? MAX_PATH - overhead : 1), L'Z');
         std::filesystem::create_directories(packsRoot / longName);
         std::ofstream(packsRoot / longName / "manifest.json") << "invalid";
-        const auto withLongName = packs::Discover(root.wstring());
+        const auto withLongName = packs::Discover(root.wstring()).rows;
         Check(withLongName.size() == 4 && withLongName.back() == L"Resource folder / " + longName,
             "a long folder label with malformed content is still only a discovery result");
         for (int i = 0; i < 260; ++i)
             std::ofstream(packsRoot / std::to_wstring(i)) << "junk";
         const auto limited = packs::Discover(root.wstring());
-        Check(limited.front() == empty.front() && limited.back() == L"Scan limit reached",
+        Check(!limited.complete && limited.rows.front() == empty.rows.front() && limited.rows.back() == L"Scan limit reached",
             "non-pack entries also consume the shared scan budget");
         std::filesystem::remove_all(root);
         std::fputs("Pack Switcher: checking menu input\n", stderr);

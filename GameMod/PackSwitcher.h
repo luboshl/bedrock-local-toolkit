@@ -9,9 +9,9 @@ namespace packs
     struct Request
     {
         std::atomic<Phase> phase{Phase::Idle};
-        uintptr_t client{}, game{}, manager{};
+        uintptr_t client{}, game{}, manager{}, atlasLoader{};
         ULONGLONG started{};
-        bool began = false, rebuilding = false;
+        bool began = false;
     };
 
     // The two temporary instance tables contain only Minecraft functions.
@@ -211,19 +211,21 @@ namespace packs
                 reason = "packs-resume-profile-mismatch";
                 return Phase::TimedOut;
             };
-            if (!op.rebuilding)
+            if (!op.atlasLoader)
             {
-                if (!steps.Verified()) return mismatch();
+                if (!steps.loader || !steps.Verified()) return mismatch();
+                op.atlasLoader = steps.loader;
                 steps.Build();
-                op.rebuilding = true;
                 return Phase::Resuming;
             }
+            // A replacement loader can report unrelated jobs as complete.
+            const auto stillOwned = [&] { return steps.loader == op.atlasLoader && steps.Verified(); };
             for (unsigned job : {6u, 7u})
             {
-                if (!steps.Verified()) return mismatch();
+                if (!stillOwned()) return mismatch();
                 if (!steps.Complete(job)) return Phase::Resuming;
             }
-            if (!steps.Verified()) return mismatch();
+            if (!stillOwned()) return mismatch();
             if (!steps.Refresh())
             {
                 disabled = true;
@@ -272,7 +274,8 @@ namespace packs
                     disabled = true;
                     return Phase::Failed;
                 }
-                op.began = op.rebuilding = false;
+                op.began = false;
+                op.atlasLoader = 0;
                 op.started = GetTickCount64();
                 reason = "packs-resume-queued";
                 return Phase::Resuming;

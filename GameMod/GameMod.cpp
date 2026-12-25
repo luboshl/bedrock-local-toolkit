@@ -4712,7 +4712,15 @@ namespace
     int g_packFocus = -1;
     uint64_t g_packRevision = 0;
 
-    // This poller owns all manifest reads, JSON and selection file changes.
+    // Called after the update hook and settings poller drain. A late update can
+    // refuse a saved request after the poller has already stopped.
+    bool RestoreUndispatchedPacks(packs::Phase phase, const packs::Selection& before, const std::string& written)
+    {
+        return (phase == packs::Phase::Written || phase == packs::Phase::Refused) &&
+            !written.empty() && packs::Restore(before, written);
+    }
+
+    // This poller owns all manifest reads, JSON and selection changes during operation.
     void PollPacks()
     {
         using packs::Phase;
@@ -7253,10 +7261,7 @@ namespace
         // The game owns queued resume tasks. No toolkit callback is queued.
         // If shutdown won between saving and dispatch, undo only our own file.
         while (!g_fpsCounter.FinishShutdown()) waitForRestoration();
-        if (g_packRequest.phase.load() == packs::Phase::Written && !g_writtenPacks.empty())
-        {
-            try { packs::Restore(g_requestedPacks, g_writtenPacks); } catch (...) {}
-        }
+        RestoreUndispatchedPacks(g_packRequest.phase.load(), g_requestedPacks, g_writtenPacks);
         g_diagnosticWriter.BeginShutdown();
         while (!g_diagnosticWriter.FinishShutdown())
         {

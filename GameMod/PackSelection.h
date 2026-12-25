@@ -218,9 +218,10 @@ namespace packs
                 const auto row = value.GetObject();
                 const auto id = Identity(Text(row.GetNamedString(L"pack_id")));
                 if (!seen.insert(id).second) throw std::runtime_error("Duplicate selection");
+                const auto version = Version(row);
                 ids.push_back(id);
                 for (auto& item : result.entries)
-                    if (item.id == id && item.version != Version(row)) item.supported = false;
+                    if (item.id == id && item.version != version) item.supported = false;
             }
             for (auto& item : result.entries)
                 if (std::count_if(result.entries.begin(), result.entries.end(),

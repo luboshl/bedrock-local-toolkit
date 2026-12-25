@@ -2649,6 +2649,7 @@ namespace
         struct Steps
         {
             int mismatch;
+            uintptr_t loader = 1;
             mutable int calls = 0;
             bool Verified() const { return calls != mismatch; }
             void Build() const { Check(calls++ == 0, "build only after verification"); }
@@ -2671,6 +2672,70 @@ namespace
                 result == (mismatch < 4 ? packs::Phase::TimedOut : packs::Phase::Finished),
                 "a changed profile stops deferred pack work before the affected call");
         }
+        struct Jobs
+        {
+            uintptr_t loader = 1;
+            bool pending = true;
+            mutable int builds = 0, polls = 0, refreshes = 0;
+            bool Verified() const { return true; }
+            void Build() const { ++builds; }
+            bool Complete(unsigned job) const { ++polls; return job == 6 || !pending; }
+            bool Refresh() const { ++refreshes; return true; }
+        };
+        for (const int replaceAfter : {0, 1, 2})
+        {
+            packs::Runtime runtime;
+            packs::Request request;
+            Jobs jobs;
+            const char* reason{};
+            Check(runtime.FinishResume(request, jobs, reason) == packs::Phase::Resuming &&
+                request.atlasLoader == jobs.loader && jobs.builds == 1, "remember the atlas submission loader");
+            if (replaceAfter)
+                Check(runtime.FinishResume(request, jobs, reason) == packs::Phase::Resuming &&
+                    jobs.polls == 2 && !jobs.refreshes, "a pending job defers refresh without resubmitting");
+            jobs.pending = false;
+            const int priorPolls = jobs.polls;
+            if (replaceAfter < 2) ++jobs.loader;
+            const auto result = runtime.FinishResume(request, jobs, reason);
+            if (replaceAfter < 2)
+                Check(result == packs::Phase::TimedOut && runtime.disabled && jobs.builds == 1 &&
+                    jobs.polls == priorPolls && !jobs.refreshes, "never poll a replacement loader's jobs");
+            else
+                Check(result == packs::Phase::Finished && jobs.builds == 1 && jobs.polls == 4 &&
+                    jobs.refreshes == 1, "only the submitting loader completes a deferred refresh");
+        }
+    }
+
+    void TestPackShutdown(const std::filesystem::path& path)
+    {
+        using packs::Phase;
+        packs::Selection before;
+        before.file = path.wstring();
+        const std::string written = "[]";
+        for (const auto phase : {Phase::Written, Phase::Refused})
+        {
+            for (bool existing : {false, true})
+            {
+                if (existing) before.original = "[ ]";
+                else before.original.reset();
+                { std::ofstream(path) << written; }
+                Check(RestoreUndispatchedPacks(phase, before, written) &&
+                    packs::ReadFileBytes(before.file) == before.original,
+                    "shutdown undoes the owned write even after a late refusal");
+                { std::ofstream(path) << "[  ]"; }
+                Check(!RestoreUndispatchedPacks(phase, before, written) &&
+                    packs::ReadFileBytes(before.file) == "[  ]", "shutdown preserves an external edit");
+            }
+        }
+        { std::ofstream(path) << written; }
+        for (const auto phase : {Phase::Idle, Phase::Requested, Phase::Save, Phase::Resuming,
+            Phase::Finished, Phase::Failed, Phase::TimedOut})
+            Check(!RestoreUndispatchedPacks(phase, before, written) && packs::ReadFileBytes(before.file) == written,
+                "shutdown leaves unowned or potentially dispatched selections intact");
+        { std::ofstream empty(path); }
+        Check(!RestoreUndispatchedPacks(Phase::Refused, before, {}) && std::filesystem::file_size(path) == 0,
+            "a refusal without a recorded write has no recovery authority");
+        std::filesystem::remove(path);
     }
 
     void TestSelectionOwnership(const std::filesystem::path& path)
@@ -2759,6 +2824,7 @@ namespace
         std::filesystem::create_directories(profileDir);
         const auto selectionFile = profileDir / "global_resource_packs.json";
         TestSelectionOwnership(selectionFile);
+        TestPackShutdown(selectionFile);
         std::fputs("Pack Switcher: scanning manifests\n", stderr);
         auto selection = packs::Scan(root.wstring());
         Check(selection.ready && selection.entries.size() == 2 && !selection.original &&
@@ -2786,14 +2852,30 @@ namespace
             packs::Restore(active, cleared), "selection backup and checked restoration");
         { std::ofstream(selectionFile) << "[]"; }
         Check(!packs::Restore(selection, selectedBytes), "restoration respects a subsequent external edit");
-        for (const auto& invalid : {selectedBytes.substr(0, selectedBytes.size() - 1) + "," + selectedBytes.substr(1),
-            selectedBytes.substr(0, selectedBytes.size() - 1) + ",{}]"})
+        const auto prefix = selectedBytes.substr(0, selectedBytes.size() - 1) + ",";
+        const std::string unlisted = R"({"pack_id":"773b3bb4-45ed-4126-93fa-972c24507b18","extra":"keep")";
+        for (const auto& invalid : {prefix + selectedBytes.substr(1), prefix + "{}]", prefix + unlisted + "}]",
+            prefix + unlisted + R"(,"version":[1,-1,0]}])"})
         {
             { std::ofstream(selectionFile) << invalid; }
             const auto broken = packs::Scan(root.wstring());
             Check(!broken.ready && !broken.CanApply() && broken.saved.empty() && broken.order.empty() &&
                 broken.Rows().front() == L"Cannot read saved pack selection",
                 "a duplicate or malformed second entry preserves the error without partial selection state");
+        }
+        const auto validUnlisted = unlisted + R"(,"version":[1,2,3]})";
+        { std::ofstream(selectionFile) << prefix << validUnlisted << "]"; }
+        auto mixed = packs::Scan(root.wstring());
+        Check(mixed.ready && mixed.saved.size() == 2 && mixed.Toggle(0),
+            "valid unlisted selections permit editing a discovered pack");
+        const auto retained = packs::Save(root.wstring(), mixed);
+        {
+            packs::Apartment apartment;
+            const auto rows = packs::json::JsonArray::Parse(packs::Decode(retained));
+            const auto row = rows.GetObjectAt(0);
+            Check(rows.Size() == 1 && packs::Text(row.GetNamedString(L"pack_id")) == mixed.saved[1] &&
+                row.GetNamedString(L"extra") == L"keep" && packs::Version(row) == L"[1,2,3]",
+                "saving preserves a valid unlisted pack's version and metadata");
         }
         std::filesystem::remove(selectionFile);
         std::filesystem::copy_file(packsRoot / "Base/manifest.json", packsRoot / "Missing/manifest.json");

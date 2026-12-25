@@ -180,6 +180,60 @@ namespace packs
             return restored;
         }
 
+        struct ResumeSteps
+        {
+            uintptr_t base, game, client, manager, loader;
+
+            bool Verified() const
+            {
+                uintptr_t pending{};
+                return profile::Matches(base) && Pointer(game) == base + 0x10346FC0 &&
+                    Pointer(game + 0x38) == base + 0x10347810 && Pointer(game + 0x230) == manager &&
+                    Pointer(client) == base + 0x105DB3E0 && Pointer(client + 0x1D0) == game &&
+                    loader && Pointer(game + 0x6A8) == loader &&
+                    nametag::Read(loader + 0x40, &pending, sizeof(pending)) && !pending;
+            }
+            void Build() const { BuildAtlases(base, game); }
+            bool Complete(unsigned job) const
+            {
+                return reinterpret_cast<bool(*)(uintptr_t, unsigned)>(base + 0x1B77930)(loader, job);
+            }
+            bool Refresh() const { return RefreshClient(base, game, client); }
+        };
+
+        // Resume can span many updates. Earlier verification cannot authorize a
+        // later stage, even when both completion queries run in the same update.
+        template<class Steps>
+        Phase FinishResume(Request& op, const Steps& steps, const char*& reason)
+        {
+            const auto mismatch = [&] {
+                disabled = true;
+                reason = "packs-resume-profile-mismatch";
+                return Phase::TimedOut;
+            };
+            if (!op.rebuilding)
+            {
+                if (!steps.Verified()) return mismatch();
+                steps.Build();
+                op.rebuilding = true;
+                return Phase::Resuming;
+            }
+            for (unsigned job : {6u, 7u})
+            {
+                if (!steps.Verified()) return mismatch();
+                if (!steps.Complete(job)) return Phase::Resuming;
+            }
+            if (!steps.Verified()) return mismatch();
+            if (!steps.Refresh())
+            {
+                disabled = true;
+                reason = "packs-registry-unavailable";
+                return Phase::Failed;
+            }
+            reason = "packs-resume-finished";
+            return Phase::Finished;
+        }
+
         Phase Advance(Request& op, uintptr_t base, uintptr_t game, const char*& reason)
         {
             const auto phase = op.phase.load();
@@ -198,31 +252,8 @@ namespace packs
                     if (state == 2) op.began = true;
                     if (op.began && state == 3)
                     {
-                        const auto loader = Pointer(game + 0x6A8);
-                        if (!loader || Pointer(loader + 0x40) || Pointer(game + 0x230) != op.manager ||
-                            Pointer(game + 0x38) != base + 0x10347810 ||
-                            Pointer(op.client) != base + 0x105DB3E0 || Pointer(op.client + 0x1D0) != game)
-                        {
-                            disabled = true;
-                            reason = "packs-renderer-changed";
-                            return Phase::TimedOut;
-                        }
-                        if (!op.rebuilding)
-                        {
-                            BuildAtlases(base, game);
-                            op.rebuilding = true;
-                            return phase;
-                        }
-                        const auto complete = reinterpret_cast<bool(*)(uintptr_t, unsigned)>(base + 0x1B77930);
-                        if (!complete(loader, 6) || !complete(loader, 7)) return phase;
-                        if (!RefreshClient(base, game, op.client))
-                        {
-                            disabled = true;
-                            reason = "packs-registry-unavailable";
-                            return Phase::Failed;
-                        }
-                        reason = "packs-resume-finished";
-                        return Phase::Finished;
+                        return FinishResume(op, ResumeSteps{base, game, op.client, op.manager,
+                            Pointer(game + 0x6A8)}, reason);
                     }
                     return phase;
                 }

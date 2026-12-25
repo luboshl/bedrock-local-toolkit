@@ -21,6 +21,7 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | `Home-Scroll` | With three or more frames inspect the top, both clipped edges and the bottom. The fixture extends Home beyond five rows to exercise clipping. The avatar stays fixed. |
 | `Auto-Req` | Three frames show the switch and requeue delay at 0, 15 and 30 seconds. This uses the real registry and edits offline settings only. |
 | `Navigation`, `Module-Toggle`, `Binding`, `Packs` | Use three frames for the traveling outline, synchronized title and square tint, and key feedback. Packs scrolls through ten synthetic rows from Apply through enabled, unavailable and inactive packs to the last row. |
+| `Packs-Invalid` | The saved selection error occupies the first row without an Apply accent or focus outline. |
 | `Sneak` | Use three frames to see the switch off, halfway and on with an orange Main Color and a long key name. |
 | `Hover`, `Press` | Zoom tile scale on the Home page |
 | `Open-Press` | Hover over Zoom during opening, then press at 48 ms and release while the panel is still scaling. Use ten frames for the full motion. |

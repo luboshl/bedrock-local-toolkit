@@ -253,6 +253,7 @@ namespace clientmenu
         float DisplayProgress(Control key) const { return sliderPosition[key].value_or(progress[key]); }
         std::optional<float> tabPosition;
         std::vector<std::wstring> packs;
+        std::vector<bool> packActions;
         uint64_t packRevision = 0;
         int packFocus = -1;
         bool canApply = false;

@@ -2644,6 +2644,87 @@ namespace
         lastDraw.store(oldLastDraw);
     }
 
+    void TestDeferredPackChecks()
+    {
+        struct Steps
+        {
+            int mismatch;
+            mutable int calls = 0;
+            bool Verified() const { return calls != mismatch; }
+            void Build() const { Check(calls++ == 0, "build only after verification"); }
+            bool Complete(unsigned job) const
+            {
+                Check(job == unsigned(5 + calls++), "check each atlas job in order");
+                return true;
+            }
+            bool Refresh() const { Check(calls++ == 3, "refresh only after both jobs"); return true; }
+        };
+        for (int mismatch = 0; mismatch <= 4; ++mismatch)
+        {
+            packs::Runtime runtime;
+            packs::Request request;
+            const char* reason{};
+            Steps steps{mismatch};
+            auto result = runtime.FinishResume(request, steps, reason);
+            if (result == packs::Phase::Resuming) result = runtime.FinishResume(request, steps, reason);
+            Check(steps.calls == mismatch && runtime.disabled == (mismatch < 4) &&
+                result == (mismatch < 4 ? packs::Phase::TimedOut : packs::Phase::Finished),
+                "a changed profile stops deferred pack work before the affected call");
+        }
+    }
+
+    void TestSelectionOwnership(const std::filesystem::path& path)
+    {
+        const auto name = path.wstring();
+        const auto backup = name + L".blt.bak";
+        const auto other = name + L".other";
+        const std::string old = "[ ]", edited = "[]";
+        const auto refused = [&](const std::optional<std::string>& expected) {
+            try { return !packs::ReplaceSelection(name, expected, "[  ]", backup); }
+            catch (const std::runtime_error&) { return true; }
+        };
+        { std::ofstream(path) << old; }
+        Check(refused(std::nullopt) && refused(edited) && packs::ReadFileBytes(name) == old,
+            "a competing creation or edit wins before the exclusive open");
+        { std::ofstream(std::filesystem::path(other)) << "external"; }
+        {
+            packs::SelectionFile locked(name, old);
+            const auto writer = CreateFileW(name.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE |
+                FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (writer != INVALID_HANDLE_VALUE) CloseHandle(writer);
+            Check(writer == INVALID_HANDLE_VALUE && !DeleteFileW(name.c_str()) &&
+                !MoveFileExW(other.c_str(), name.c_str(), MOVEFILE_REPLACE_EXISTING),
+                "comparison and write exclude competing writes, deletes and replacements");
+            Check(locked.Change(edited), "truncate and flush the verified selection");
+        }
+        Check(packs::ReadFileBytes(name) == edited && packs::ReadFileBytes(other) == "external",
+            "failed competing replacement preserves both files");
+        {
+            packs::SelectionFile held(backup, std::nullopt);
+            Check(refused(edited) && packs::ReadFileBytes(name) == edited, "busy backup aborts the save");
+        }
+        std::filesystem::remove(backup);
+        std::filesystem::create_hard_link(path, backup);
+        Check(refused(edited) && packs::ReadFileBytes(name) == edited, "never write through a hard link");
+        std::filesystem::remove(backup);
+        packs::Selection before;
+        before.file = name;
+        before.original = old;
+        Check(!packs::Restore(before, old) && packs::ReadFileBytes(name) == edited,
+            "rollback cannot overwrite a subsequent edit");
+        before.original.reset();
+        Check(!packs::Restore(before, old) && packs::ReadFileBytes(name) == edited,
+            "rollback cannot delete a subsequent edit");
+        {
+            packs::SelectionFile locked(name, edited);
+            Check(!MoveFileExW(other.c_str(), name.c_str(), MOVEFILE_REPLACE_EXISTING) && locked.Remove(),
+                "delete the verified file without a pathname race");
+        }
+        Check(!std::filesystem::exists(path) && packs::ReadFileBytes(other) == "external",
+            "checked deletion preserves the competing file");
+        std::filesystem::remove(other);
+    }
+
     void TestMenuTabsAndPacks()
     {
         TemporaryToolkitConfig temp;
@@ -2677,6 +2758,7 @@ namespace
         const auto profileDir = root / "Minecraft Bedrock/Users/Test/games/com.mojang/minecraftpe";
         std::filesystem::create_directories(profileDir);
         const auto selectionFile = profileDir / "global_resource_packs.json";
+        TestSelectionOwnership(selectionFile);
         std::fputs("Pack Switcher: scanning manifests\n", stderr);
         auto selection = packs::Scan(root.wstring());
         Check(selection.ready && selection.entries.size() == 2 && !selection.original &&
@@ -2704,6 +2786,15 @@ namespace
             packs::Restore(active, cleared), "selection backup and checked restoration");
         { std::ofstream(selectionFile) << "[]"; }
         Check(!packs::Restore(selection, selectedBytes), "restoration respects a subsequent external edit");
+        for (const auto& invalid : {selectedBytes.substr(0, selectedBytes.size() - 1) + "," + selectedBytes.substr(1),
+            selectedBytes.substr(0, selectedBytes.size() - 1) + ",{}]"})
+        {
+            { std::ofstream(selectionFile) << invalid; }
+            const auto broken = packs::Scan(root.wstring());
+            Check(!broken.ready && !broken.CanApply() && broken.saved.empty() && broken.order.empty() &&
+                broken.Rows().front() == L"Cannot read saved pack selection",
+                "a duplicate or malformed second entry preserves the error without partial selection state");
+        }
         std::filesystem::remove(selectionFile);
         std::filesystem::copy_file(packsRoot / "Base/manifest.json", packsRoot / "Missing/manifest.json");
         auto duplicate = packs::Scan(root.wstring());
@@ -2802,8 +2893,65 @@ namespace
         Check(g_packSelection.order.back() == L"second", "Left raises priority");
         g_packApplying.store(true);
         click(FixtureInput(0, 1), 2);
+        const int px = int(layout.viewport.X + 20), py = int(layout.viewport.Y + 10);
+        Check(FixtureInput(0, 1).PackAt(px, py, 1280, 720) < 0, "applying is read-only for the cursor");
         g_packApplying.store(false);
         Check(g_packSelection.order.size() == 2, "an applying selection cannot be edited");
+        g_packSelection.entries.resize(9);
+        g_packFolders = g_packSelection.Rows();
+        g_menuNavigation.packRows = int(g_packFolders.size());
+        g_packFocus = 0;
+        g_menuHasSelection = true;
+        const bool exact = std::exchange(g_autoReqExactBuild, false);
+        const bool verified = std::exchange(g_minecraftGameUpdateReplacementVerified, true);
+        Check(MenuView().packs.front() == L"Switching unavailable on this build" &&
+            FixtureInput(0, 1).PackAt(px, py, 1280, 720) < 0, "the unsupported build warning is inactive");
+        g_autoReqExactBuild = true;
+        const auto focused = FixtureInput(0, 1);
+        Check(focused.PackAt(px, py, 1280, 720) == 0 &&
+            focused.PackAt(px, int(py + layout.rowPitch), 1280, 720) == 1 &&
+            focused.PackAt(px, int(py + 3 * layout.rowPitch), 1280, 720) < 0 &&
+            focused.PackAt(px, int(layout.viewport.Y + (layout.rowHeight + layout.rowPitch) / 2), 1280, 720) < 0 &&
+            focused.PackAt(px, int(layout.viewport.Y - 1), 1280, 720) < 0 &&
+            focused.PackAt(px, py, 1281, 720) < 0, "only actionable visible pack rows request a hand");
+        auto moving = FixtureInput(0, .35f);
+        moving.presentedOffset = .5f;
+        const int shifted = int(640 + (px + PageTravel(.5f) * layout.panel.Width - 640) * MenuScale(.35f));
+        const int scaled = int(360 + (py - 360) * MenuScale(.35f));
+        Check(moving.PackAt(shifted, scaled, 1280, 720) == 0 &&
+            moving.PackAt(shifted - 32, scaled, 1280, 720) < 0, "pack cursor uses presented scale and offset");
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, px, py, -2 * WHEEL_DELTA, focused});
+        Check(g_packFocus == -1 && g_menuScrollTarget > WHEEL_DELTA, "wheel clears the departing Apply focus");
+        ApplyMenuKey(VK_RETURN, false, focused);
+        Check(!g_packApplying && g_menuNavigation.page == Page::Packs, "queued Enter cannot apply after a wheel scroll");
+        SetMenuScroll(2 * WHEEL_DELTA);
+        g_packFocus = 0;
+        press(VK_RETURN);
+        Check(!g_packApplying, "offscreen Apply cannot be activated even with retained focus");
+        SetMenuScroll(0);
+        g_packFocus = 1;
+        const auto previousFocus = FixtureInput(0, 1);
+        press(VK_UP);
+        ApplyMenuKey(VK_RETURN, false, previousFocus);
+        Check(!g_packApplying && g_packFocus == 0, "Apply waits for a frame showing the new focus");
+        press(VK_RETURN);
+        Check(g_packApplying && g_packRequest.phase == packs::Phase::Requested &&
+            g_requestedPacks.order == g_packSelection.order, "Enter requests a visible focused Apply");
+        g_packRequest.phase = packs::Phase::Idle;
+        g_packApplying = false;
+        g_requestedPacks = {};
+        g_packFolders = g_packSelection.Rows();
+        click(FixtureInput(0, 1), 0);
+        Check(g_packApplying && g_packRequest.phase == packs::Phase::Requested &&
+            g_requestedPacks.order == g_packSelection.order, "a visible Apply click requests the staged selection");
+        g_packRequest.phase = packs::Phase::Idle;
+        g_packApplying = false;
+        g_requestedPacks = {};
+        g_autoReqExactBuild = exact;
+        g_minecraftGameUpdateReplacementVerified = verified;
+        g_packSelection.ready = false;
+        Check(!MenuView().canApply && FixtureInput(0, 1).PackAt(px, py, 1280, 720) < 0,
+            "unreadable saved selection has no Apply accent or cursor");
         g_packSelection = {};
         g_packFocus = -1;
         g_packFolders.clear();
@@ -6687,6 +6835,7 @@ int wmain(int argc, wchar_t** argv)
         g_menuPainter.Stop();
         TestMenuCommitFocusLoss();
         std::fputs("Running menu tab and pack tests\n", stderr);
+        TestDeferredPackChecks();
         TestMenuTabsAndPacks();
         std::fputs("Running menu navigation and overlay tests\n", stderr);
         TestHomeScroll();

@@ -556,6 +556,7 @@ namespace
                 // Windows selects caption and sizing cursors in the nonclient area.
                 const bool clickable = inside && hand_ &&
                     (input.Hit(point.x, point.y, client.right, client.bottom) >= 0 ||
+                     input.PackAt(point.x, point.y, client.right, client.bottom) >= 0 ||
                      input.TabAt(point.x, point.y, client.right, client.bottom) >= 0);
                 const auto cursor = clickable ? hand_ : arrow_;
                 if (!GetCursor() || (inside && GetCursor() != cursor)) SetCursor(cursor);
@@ -5704,12 +5705,7 @@ namespace
             if (move || selection.order == selection.saved) return;
             std::lock_guard lock(g_liveSettingsMutex);
             if (g_pendingPacks || g_scanPacks.load()) return;
-            if (!g_autoReqExactBuild || !g_minecraftGameUpdateReplacementVerified)
-            {
-                g_packFolders.front() = L"Switching unavailable on this build";
-                g_menuDirty = true;
-                return;
-            }
+            if (!g_autoReqExactBuild || !g_minecraftGameUpdateReplacementVerified) return;
             g_requestedPacks = selection;
             g_packRequest.client = screens::client.load();
             g_packRequest.phase.store(packs::Phase::Requested);
@@ -5819,7 +5815,7 @@ namespace
                 }
                 if (g_packFocus >= 0)
                 {
-                    if (key != VK_APPS && input.geometry && input.geometry->page == Page::Packs)
+                    if (key != VK_APPS && input.FocusedPack(g_packFocus))
                         ActivatePackRow(g_packFocus, key == VK_LEFT ? -1 : key == VK_RIGHT ? 1 : 0, input.geometry->packRevision);
                     return;
                 }
@@ -5923,7 +5919,15 @@ namespace
             view.packs = g_packFolders;
             view.packRevision = g_packRevision;
             view.packFocus = g_packFocus;
-            view.canApply = !g_packApplying.load() && g_packSelection.order != g_packSelection.saved;
+            if (g_packSelection.ready && !g_packApplying.load())
+            {
+                const bool changed = g_packSelection.CanApply();
+                view.canApply = changed && g_autoReqExactBuild && g_minecraftGameUpdateReplacementVerified;
+                if (changed && !view.canApply && !view.packs.empty())
+                    view.packs.front() = L"Switching unavailable on this build";
+                view.packActions.push_back(view.canApply);
+                for (const auto& entry : g_packSelection.entries) view.packActions.push_back(entry.supported);
+            }
             if (view.packs.empty()) view.packs = {L"Looking for pack folders..."};
         }
         view.enabled[MenuAutoReq] = g_zoomConfig.autoReq.enabled;
@@ -6201,17 +6205,22 @@ namespace
                 if (reversal) g_menuScrollVelocity = 0;
                 // Do not activate a stale selection after scrolling it out of view.
                 if (frame.page == Page::Home) g_menuHasSelection = false;
+                if (frame.page == Page::Packs && g_packFocus >= 0 &&
+                    (g_packFocus * WHEEL_DELTA < target || (g_packFocus + 1 - layout.slots) * WHEEL_DELTA > target))
+                {
+                    g_packFocus = -1;
+                    g_menuHasSelection = false;
+                    g_menuDirty = true;
+                }
                 g_menuScrollTarget = target;
             }
         }
         else
         {
-            if (frame.page == Page::Packs && layout.viewport.Contains(x, y) && std::abs(input.Offset()) < 1.f)
+            const int packRow = input.PackAt(event.x, event.y, width, height);
+            if (packRow >= 0)
             {
-                const float position = y - layout.viewport.Y + layout.scroll * layout.rowPitch / WHEEL_DELTA;
-                const int row = int(position / layout.rowPitch);
-                if (position - row * layout.rowPitch < layout.rowHeight)
-                    ActivatePackRow(row, event.kind == MenuMouseEvent::Right ? -1 : 0, frame.packRevision);
+                ActivatePackRow(packRow, event.kind == MenuMouseEvent::Right ? -1 : 0, frame.packRevision);
                 return;
             }
             const int hit = input.Hit(event.x, event.y, width, height);

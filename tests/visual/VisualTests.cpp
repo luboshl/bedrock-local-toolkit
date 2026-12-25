@@ -371,7 +371,7 @@ namespace
 #endif
             const auto tile =
 #ifdef VISUAL_TABS
-                scene == L"packs" ? MenuPacks :
+                scene == L"packs" || scene == L"packs-invalid" ? MenuPacks :
 #endif
 #ifdef VISUAL_SNEAK
                 scene == L"sneak" ? MenuSneak :
@@ -408,6 +408,11 @@ namespace
                 L"Off   /   Sky", L"Off   /   Stone", L"Off   /   Terrain", L"Off   /   Water"};
             view.packFocus = int(t * 8) + 1;
             view.canApply = true;
+            view.navigation.packRows = int(view.packs.size());
+        }
+        if (scene == L"packs-invalid")
+        {
+            view.packs = {L"Cannot read saved pack selection", L"Off   /   Glass", L"Unavailable   /   Incomplete"};
             view.navigation.packRows = int(view.packs.size());
         }
 #endif
@@ -797,7 +802,7 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_AUTO_REQ
         scenes.emplace_back(L"auto-req");
 #ifdef VISUAL_TABS
-        for (auto scene : {L"navigation", L"packs", L"module-toggle", L"binding"}) scenes.emplace_back(scene);
+        for (auto scene : {L"navigation", L"packs", L"packs-invalid", L"module-toggle", L"binding"}) scenes.emplace_back(scene);
 #endif
 #endif
 #endif

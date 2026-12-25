@@ -50,9 +50,11 @@ namespace packs
             return true;
         }
 
+        bool CanApply() const { return ready && order != saved; }
+
         std::vector<Text> Rows() const
         {
-            std::vector<Text> result{order != saved ? L"Apply changes   /   Saves global selection" : status};
+            std::vector<Text> result{CanApply() ? L"Apply changes   /   Saves global selection" : status};
             for (const auto& pack : entries)
             {
                 const auto at = std::find(order.begin(), order.end(), pack.id);
@@ -79,6 +81,20 @@ namespace packs
         }
     };
 
+    inline std::string ReadHandleBytes(HANDLE h, DWORD limit, bool singleLink = false)
+    {
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(h, &info) || info.nFileSizeHigh || info.nFileSizeLow > limit ||
+            (singleLink && info.nNumberOfLinks != 1) ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+            throw std::runtime_error("Invalid file");
+        std::string bytes(info.nFileSizeLow, '\0');
+        DWORD read = 0;
+        if (!ReadFile(h, bytes.data(), info.nFileSizeLow, &read, nullptr) || read != info.nFileSizeLow)
+            throw std::runtime_error("Incomplete read");
+        return bytes;
+    }
+
     inline std::optional<std::string> ReadFileBytes(const Text& path, DWORD limit = 256 * 1024)
     {
         const auto h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -89,15 +105,7 @@ namespace packs
             throw std::runtime_error("Cannot open file");
         }
         winrt::handle file(h);
-        BY_HANDLE_FILE_INFORMATION info{};
-        if (!GetFileInformationByHandle(h, &info) || info.nFileSizeHigh || info.nFileSizeLow > limit ||
-            (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
-            throw std::runtime_error("Invalid file");
-        std::string bytes(info.nFileSizeLow, '\0');
-        DWORD read = 0;
-        if (!ReadFile(h, bytes.data(), info.nFileSizeLow, &read, nullptr) || read != info.nFileSizeLow)
-            throw std::runtime_error("Incomplete read");
-        return bytes;
+        return ReadHandleBytes(h, limit);
     }
 
     inline Text ProfileFile(const Text& users)
@@ -204,19 +212,21 @@ namespace packs
             result.original = ReadFileBytes(result.file);
             const auto saved = result.original ? json::JsonArray::Parse(Decode(*result.original)) : json::JsonArray();
             std::set<Text> seen;
+            std::vector<Text> ids;
             for (const auto& value : saved)
             {
                 const auto row = value.GetObject();
                 const auto id = Identity(Text(row.GetNamedString(L"pack_id")));
                 if (!seen.insert(id).second) throw std::runtime_error("Duplicate selection");
-                result.saved.push_back(id);
+                ids.push_back(id);
                 for (auto& item : result.entries)
                     if (item.id == id && item.version != Version(row)) item.supported = false;
             }
             for (auto& item : result.entries)
                 if (std::count_if(result.entries.begin(), result.entries.end(),
                     [&](auto& other) { return item.id == other.id; }) != 1) item.supported = false;
-            result.order = result.saved;
+            result.order = ids;
+            result.saved = std::move(ids);
             result.ready = true;
             result.status = L"Select packs, then Apply   /   Right-click raises priority";
         }
@@ -230,29 +240,59 @@ namespace packs
         return ScanInApartment(roaming);
     }
 
+    // Keep write and delete sharing denied from the final comparison through
+    // the mutation. A second path lookup could target a concurrent replacement.
+    struct SelectionFile
+    {
+        winrt::handle file;
+        std::optional<std::string> previous;
+        static constexpr DWORD limit = 256 * 1024;
+
+        SelectionFile(const Text& path, const std::optional<std::string>& expected) : previous(expected)
+        {
+            const auto h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
+                expected ? OPEN_EXISTING : CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot lock selection");
+            file.attach(h);
+            if (expected && ReadHandleBytes(h, limit, true) != *expected)
+                throw std::runtime_error("Stale selection");
+        }
+
+        bool Remove() const
+        {
+            FILE_DISPOSITION_INFO disposition{TRUE};
+            return SetFileInformationByHandle(file.get(), FileDispositionInfo, &disposition, sizeof(disposition)) != FALSE;
+        }
+
+        bool Write(const std::string& bytes) const
+        {
+            DWORD written{};
+            return bytes.size() <= limit && SetFilePointerEx(file.get(), {}, nullptr, FILE_BEGIN) &&
+                WriteFile(file.get(), bytes.data(), DWORD(bytes.size()), &written, nullptr) &&
+                written == bytes.size() && SetEndOfFile(file.get()) && FlushFileBuffers(file.get());
+        }
+
+        bool Change(const std::string& bytes) const
+        {
+            if (Write(bytes)) return true;
+            if (previous) Write(*previous);
+            else Remove();
+            return false;
+        }
+    };
+
     inline bool ReplaceSelection(const Text& path, const std::optional<std::string>& expected,
         const std::string& bytes, const Text& backup)
     {
-        const Text temp = path + L".blt.tmp";
-        winrt::handle file(CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL, nullptr));
-        if (file.get() == INVALID_HANDLE_VALUE) { file.detach(); return false; }
-        DWORD written{};
-        const bool ok = WriteFile(file.get(), bytes.data(), DWORD(bytes.size()), &written, nullptr) &&
-            written == bytes.size() && FlushFileBuffers(file.get());
-        file.close();
-        try
+        if (bytes.size() > SelectionFile::limit) return false;
+        SelectionFile target(path, expected);
+        std::optional<SelectionFile> copy;
+        if (expected && !backup.empty())
         {
-            if (ok && ReadFileBytes(path) == expected)
-            {
-                if (!expected && MoveFileW(temp.c_str(), path.c_str())) return true;
-                if (expected && ReplaceFileW(path.c_str(), temp.c_str(), backup.empty() ? nullptr : backup.c_str(),
-                    0, nullptr, nullptr)) return true;
-            }
+            copy.emplace(backup, ReadFileBytes(backup));
+            if (!copy->Change(*expected)) return false;
         }
-        catch (...) {}
-        DeleteFileW(temp.c_str());
-        return false;
+        return target.Change(bytes);
     }
 
     struct TextureError {};
@@ -373,14 +413,17 @@ namespace packs
         auto bytes = winrt::to_string(next.Stringify());
         const auto backup = fresh.file + L".blt.bak";
         if (cancelled && cancelled()) throw std::runtime_error("Cancelled");
-        if (fresh.original) ReadFileBytes(backup); // Reject linked or unreadable backup targets.
         if (!ReplaceSelection(fresh.file, fresh.original, bytes, backup)) throw std::runtime_error("Selection write failed");
         return bytes;
     }
 
     inline bool Restore(const Selection& before, const std::string& written)
     {
-        if (before.original) return ReplaceSelection(before.file, written, *before.original, {});
-        return ReadFileBytes(before.file) == written && DeleteFileW(before.file.c_str());
+        try
+        {
+            SelectionFile target(before.file, written);
+            return before.original ? target.Change(*before.original) : target.Remove();
+        }
+        catch (...) { return false; }
     }
 }

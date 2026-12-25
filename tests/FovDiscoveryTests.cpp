@@ -2677,9 +2677,15 @@ namespace
         const auto profileDir = root / "Minecraft Bedrock/Users/Test/games/com.mojang/minecraftpe";
         std::filesystem::create_directories(profileDir);
         const auto selectionFile = profileDir / "global_resource_packs.json";
+        std::fputs("Pack Switcher: scanning manifests\n", stderr);
         auto selection = packs::Scan(root.wstring());
         Check(selection.ready && selection.entries.size() == 2 && !selection.original &&
             selection.Toggle(0) && !selection.Toggle(1), "only a valid unpacked resource pack can be staged");
+        std::fputs("Pack Switcher: reopening on a fresh worker\n", stderr);
+        const auto reopened = std::async(std::launch::async, [&] { return packs::Scan(root.wstring()); }).get();
+        Check(reopened.ready && reopened.entries.size() == 2 && reopened.entries[0].supported &&
+            reopened.entries[0].id == selection.entries[0].id, "a fresh worker can parse the same manifest");
+        std::fputs("Pack Switcher: checking texture rejection\n", stderr);
         const auto textureDir = packsRoot / "Base/textures/blocks";
         std::filesystem::create_directories(textureDir);
         const auto stone = textureDir / "stone.png";
@@ -2688,6 +2694,7 @@ namespace
         try { packs::Save(root.wstring(), selection); } catch (const packs::TextureError&) { rejected = true; }
         Check(rejected && !std::filesystem::exists(selectionFile), "corrupt texture rejected before writing");
         std::filesystem::remove(stone);
+        std::fputs("Pack Switcher: checking save and recovery\n", stderr);
         const auto selectedBytes = packs::Save(root.wstring(), selection);
         auto active = packs::Scan(root.wstring());
         Check(active.saved == selection.order && active.Toggle(0) && active.order.empty(),
@@ -2733,6 +2740,7 @@ namespace
         Check(limited.front() == empty.front() && limited.back() == L"Scan limit reached",
             "non-pack entries also consume the shared scan budget");
         std::filesystem::remove_all(root);
+        std::fputs("Pack Switcher: checking menu input\n", stderr);
         Navigation packPage;
         packPage.Show(Page::Packs);
         packPage.packRows = 10;
@@ -6633,6 +6641,7 @@ int wmain(int argc, wchar_t** argv)
     {
         g_gameModuleBase = 0x10000000; // Synthetic profile; no game addresses are accessed.
         g_supportedBuild = true;
+        std::fputs("Running settings, input and worker tests\n", stderr);
         TestToolkitConfig();
         TestMenuIniEdit();
         TestMenuHookRecovery();
@@ -6663,6 +6672,7 @@ int wmain(int argc, wchar_t** argv)
         Check(GameInputReady(false), "a later V2 reading completes startup");
         g_keysV0 = g_keysV2 = {};
         g_mouseReadingV0 = g_mouseReadingV2 = {};
+        std::fputs("Running menu presentation tests\n", stderr);
         TestMenuBlur();
         TestPresentationClock();
         TestCommittedMenuBlur();
@@ -6676,7 +6686,9 @@ int wmain(int argc, wchar_t** argv)
         TestIdleMenuOverlay();
         g_menuPainter.Stop();
         TestMenuCommitFocusLoss();
+        std::fputs("Running menu tab and pack tests\n", stderr);
         TestMenuTabsAndPacks();
+        std::fputs("Running menu navigation and overlay tests\n", stderr);
         TestHomeScroll();
         TestSuspendedMenuScroll();
         TestPresentedMenuOpening();
@@ -6693,6 +6705,7 @@ int wmain(int argc, wchar_t** argv)
         TestFpsHookSafety();
         TestMouseReadingLifetime();
         TestScreenInput();
+        std::fputs("Running Zoom transition and wheel tests\n", stderr);
         TestZoomTransitionInterpolation();
         TestZoomMouseSensitivityInterpolation();
         TestAutoReqLogging();
@@ -6779,6 +6792,7 @@ int wmain(int argc, wchar_t** argv)
                     "cursor motion is never captured by wheel filter");
             }
         }
+        std::fputs("Running FOV discovery and restore tests\n", stderr);
         {
             std::array<unsigned char, 64> data{};
             const uintptr_t expected = 0x1122334455667788;

@@ -65,11 +65,18 @@ namespace packs
         }
     };
 
-    // The settings poller has its own thread. Keep WinRT objects on that thread.
+    // The settings poller is the only WinRT caller in this module. Release
+    // cached JSON factories while the apartment that loaded them still exists.
     struct Apartment
     {
-        HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
-        ~Apartment() { if (SUCCEEDED(hr)) RoUninitialize(); }
+        Apartment() { winrt::check_hresult(RoInitialize(RO_INIT_MULTITHREADED)); }
+        Apartment(const Apartment&) = delete;
+        Apartment& operator=(const Apartment&) = delete;
+        ~Apartment()
+        {
+            winrt::clear_factory_cache();
+            RoUninitialize();
+        }
     };
 
     inline std::optional<std::string> ReadFileBytes(const Text& path, DWORD limit = 256 * 1024)
@@ -148,9 +155,8 @@ namespace packs
         return text;
     }
 
-    inline Selection Scan(const Text& roaming)
+    inline Selection ScanInApartment(const Text& roaming)
     {
-        Apartment apartment;
         Selection result;
         result.status = L"Pack folders unavailable";
         if (roaming.empty() || !Directory(roaming + L"\\Minecraft Bedrock") ||
@@ -216,6 +222,12 @@ namespace packs
         }
         catch (...) { result.status = L"Cannot read saved pack selection"; }
         return result;
+    }
+
+    inline Selection Scan(const Text& roaming)
+    {
+        Apartment apartment;
+        return ScanInApartment(roaming);
     }
 
     inline bool ReplaceSelection(const Text& path, const std::optional<std::string>& expected,
@@ -319,7 +331,7 @@ namespace packs
     {
         Apartment apartment;
         if (!request.ready || request.order == request.saved) throw std::runtime_error("No selection change");
-        const auto current = Scan(roaming);
+        const auto current = ScanInApartment(roaming);
         if (!current.ready || current.file != request.file || current.original != request.original)
             throw std::runtime_error("Stale selection");
         TextureCheck textures;
@@ -331,7 +343,7 @@ namespace packs
             try { textures.Visit(pack.path.substr(0, pack.path.find_last_of(L'\\')) + L"\\textures"); }
             catch (...) { throw TextureError{}; }
         }
-        const auto fresh = Scan(roaming);
+        const auto fresh = ScanInApartment(roaming);
         if (!fresh.ready || fresh.file != request.file || fresh.original != request.original ||
             fresh.entries.size() != request.entries.size()) throw std::runtime_error("Stale selection");
         for (size_t i = 0; i < fresh.entries.size(); ++i)

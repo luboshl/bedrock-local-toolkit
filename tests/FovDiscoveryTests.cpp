@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iostream>
 #include <stdexcept>
 #include <thread>
 
@@ -2649,6 +2650,10 @@ namespace
         const std::filesystem::path root = temp.Path() + L"-test";
         const auto shared = root / L"Minecraft Bedrock/Users/Shared/games/com.mojang";
         const auto packsRoot = shared / L"resource_packs";
+        std::filesystem::create_directories(packsRoot);
+        const auto empty = packs::Discover(root.wstring());
+        Check(empty.size() == 2 && empty.front() == L"Shared pack folders" &&
+            empty.back() == L"No unpacked resource packs found", "empty inventory keeps the heading");
         std::filesystem::create_directories(packsRoot / "Base");
         std::filesystem::create_directories(packsRoot / "Incomplete");
         std::filesystem::create_directories(shared / L"development_resource_packs/Trial");
@@ -2669,6 +2674,64 @@ namespace
         const auto retry = packs::Discover(root.wstring());
         Check(retry.size() == 3 && retry[1] == rows[2] && retry.back() == rows.back() && !std::filesystem::exists(shared / "global_resource_packs.json"),
             "loss of a candidate cannot mutate the saved selection or hide another directory");
+        const auto profileDir = root / "Minecraft Bedrock/Users/Test/games/com.mojang/minecraftpe";
+        std::filesystem::create_directories(profileDir);
+        const auto selectionFile = profileDir / "global_resource_packs.json";
+        auto selection = packs::Scan(root.wstring());
+        Check(selection.ready && selection.entries.size() == 2 && !selection.original &&
+            selection.Toggle(0) && !selection.Toggle(1), "only a valid unpacked resource pack can be staged");
+        const auto textureDir = packsRoot / "Base/textures/blocks";
+        std::filesystem::create_directories(textureDir);
+        const auto stone = textureDir / "stone.png";
+        std::ofstream(stone, std::ios::binary) << "Not a PNG";
+        bool rejected = false;
+        try { packs::Save(root.wstring(), selection); } catch (const packs::TextureError&) { rejected = true; }
+        Check(rejected && !std::filesystem::exists(selectionFile), "corrupt texture rejected before writing");
+        std::filesystem::remove(stone);
+        const auto selectedBytes = packs::Save(root.wstring(), selection);
+        auto active = packs::Scan(root.wstring());
+        Check(active.saved == selection.order && active.Toggle(0) && active.order.empty(),
+            "a newly selected pack can be turned off");
+        const auto cleared = packs::Save(root.wstring(), active);
+        Check(cleared == "[]" && packs::ReadFileBytes(active.file + L".blt.bak") == selectedBytes &&
+            packs::Restore(active, cleared), "selection backup and checked restoration");
+        { std::ofstream(selectionFile) << "[]"; }
+        Check(!packs::Restore(selection, selectedBytes), "restoration respects a subsequent external edit");
+        std::filesystem::remove(selectionFile);
+        std::filesystem::copy_file(packsRoot / "Base/manifest.json", packsRoot / "Missing/manifest.json");
+        auto duplicate = packs::Scan(root.wstring());
+        Check(!duplicate.Toggle(0) && !duplicate.Toggle(2), "duplicate pack identity excluded");
+        bool stale = false;
+        try { packs::Save(root.wstring(), selection); } catch (...) { stale = true; }
+        Check(stale && !std::filesystem::exists(selectionFile), "stale inventory rejected before writing");
+        std::filesystem::remove(packsRoot / "Missing/manifest.json");
+        std::filesystem::create_directories(root / "Minecraft Bedrock/Users/Second/games/com.mojang/minecraftpe");
+        Check(!packs::Scan(root.wstring()).ready, "ambiguous account cannot be edited");
+        // Symbolic links require Developer Mode or the create-link privilege.
+        std::error_code linkError;
+        std::filesystem::create_directory_symlink(packsRoot / "Base", packsRoot / "Link", linkError);
+        if (!linkError)
+            Check(packs::Discover(root.wstring()) == retry, "a linked pack directory is excluded");
+        else
+            std::cout << "Skipped pack directory link test: " << linkError.value() << '\n';
+        std::filesystem::create_symlink(packsRoot / "Base/manifest.json", packsRoot / "Missing/manifest.json", linkError);
+        if (!linkError)
+            Check(packs::Discover(root.wstring()) == retry, "a linked manifest is excluded");
+        else
+            std::cout << "Skipped manifest link test: " << linkError.value() << '\n';
+        // Keep the fixture within the Win32 path budget even under long worktree paths.
+        const auto overhead = (packsRoot / "Z/manifest.json").native().size();
+        const std::wstring longName((std::min<size_t>)(96, MAX_PATH > overhead ? MAX_PATH - overhead : 1), L'Z');
+        std::filesystem::create_directories(packsRoot / longName);
+        std::ofstream(packsRoot / longName / "manifest.json") << "invalid";
+        const auto withLongName = packs::Discover(root.wstring());
+        Check(withLongName.size() == 4 && withLongName.back() == L"Resource folder / " + longName,
+            "a long folder label with malformed content is still only a discovery result");
+        for (int i = 0; i < 260; ++i)
+            std::ofstream(packsRoot / std::to_wstring(i)) << "junk";
+        const auto limited = packs::Discover(root.wstring());
+        Check(limited.front() == empty.front() && limited.back() == L"Scan limit reached",
+            "non-pack entries also consume the shared scan budget");
         std::filesystem::remove_all(root);
         Navigation packPage;
         packPage.Show(Page::Packs);
@@ -2700,6 +2763,41 @@ namespace
         press(VK_RETURN);
         Check(g_menuNavigation.page == Page::Home && !g_menuScroll, "Enter returns Home from the last pack row");
         g_scanPacks.store(false);
+        g_packFolders.clear();
+        CloseMenu();
+
+        ClearMenuFrame();
+        g_menuSize = {1280, 720};
+        g_menuOpen.store(true);
+        g_menuNavigation.Show(Page::Packs);
+        g_packSelection = selection;
+        g_packSelection.entries[1].supported = true;
+        g_packSelection.entries[1].id = L"second";
+        g_packFolders = g_packSelection.Rows();
+        g_menuNavigation.packRows = int(g_packFolders.size());
+        g_packFocus = -1;
+        const auto initial = FixtureInput(0, 1);
+        const auto& layout = initial.geometry->layout;
+        const auto click = [&](const MenuInput& input, int row, bool right = false) {
+            UseMenuMouseEvent({right ? MenuMouseEvent::Right : MenuMouseEvent::Left,
+                int(layout.viewport.X + 20), int(layout.viewport.Y + row * layout.rowPitch + 10), 0, input});
+        };
+        click(initial, 2);
+        click(initial, 2);
+        Check(g_packSelection.order.size() == 2 && g_packSelection.order.front() == L"second",
+            "the first click stages an enable and the stale second click is discarded");
+        click(FixtureInput(0, 1), 1, true);
+        Check(g_packSelection.order.back() == L"second", "right click promotes an active pack");
+        press(VK_RIGHT);
+        Check(g_packSelection.order.front() == L"second", "Right lowers priority");
+        press(VK_LEFT);
+        Check(g_packSelection.order.back() == L"second", "Left raises priority");
+        g_packApplying.store(true);
+        click(FixtureInput(0, 1), 2);
+        g_packApplying.store(false);
+        Check(g_packSelection.order.size() == 2, "an applying selection cannot be edited");
+        g_packSelection = {};
+        g_packFocus = -1;
         g_packFolders.clear();
         CloseMenu();
 

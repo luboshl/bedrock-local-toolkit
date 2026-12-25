@@ -1,0 +1,374 @@
+#pragma once
+
+#include "PackInventory.h"
+#include <roapi.h>
+#include <wincodec.h>
+#pragma comment(lib, "windowscodecs.lib")
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <optional>
+#include <set>
+#pragma comment(lib, "windowsapp.lib")
+
+namespace packs
+{
+    namespace json = winrt::Windows::Data::Json;
+    using Text = std::wstring;
+
+    struct Entry
+    {
+        Text id, name, version, path;
+        std::string source;
+        bool supported = false;
+    };
+
+    struct Selection
+    {
+        Text file;
+        std::optional<std::string> original;
+        std::vector<Entry> entries;
+        std::vector<Text> saved, order;
+        Text status;
+        bool ready = false;
+
+        bool Toggle(size_t index)
+        {
+            if (!ready || index >= entries.size() || !entries[index].supported) return false;
+            const auto& id = entries[index].id;
+            const auto at = std::find(order.begin(), order.end(), id);
+            if (at == order.end()) order.insert(order.begin(), id);
+            else order.erase(at);
+            return true;
+        }
+
+        bool Move(size_t index, int delta)
+        {
+            if (!ready || index >= entries.size() || !entries[index].supported || (delta != -1 && delta != 1)) return false;
+            const auto at = std::find(order.begin(), order.end(), entries[index].id);
+            if (at == order.end() || (delta < 0 ? at == order.begin() : at + 1 == order.end())) return false;
+            std::iter_swap(at, at + delta);
+            return true;
+        }
+
+        std::vector<Text> Rows() const
+        {
+            std::vector<Text> result{order != saved ? L"Apply changes   /   Saves global selection" : status};
+            for (const auto& pack : entries)
+            {
+                const auto at = std::find(order.begin(), order.end(), pack.id);
+                Text label = !pack.supported ? L"Unavailable" : at == order.end() ? L"Off" :
+                    L"On  #" + std::to_wstring(1 + at - order.begin());
+                result.push_back(label + L"   /   " + pack.name);
+            }
+            if (entries.empty()) result.emplace_back(L"No unpacked resource packs found");
+            return result;
+        }
+    };
+
+    // The settings poller has its own thread. Keep WinRT objects on that thread.
+    struct Apartment
+    {
+        HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
+        ~Apartment() { if (SUCCEEDED(hr)) RoUninitialize(); }
+    };
+
+    inline std::optional<std::string> ReadFileBytes(const Text& path, DWORD limit = 256 * 1024)
+    {
+        const auto h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+        {
+            if (GetLastError() == ERROR_FILE_NOT_FOUND) return std::nullopt;
+            throw std::runtime_error("Cannot open file");
+        }
+        winrt::handle file(h);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(h, &info) || info.nFileSizeHigh || info.nFileSizeLow > limit ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+            throw std::runtime_error("Invalid file");
+        std::string bytes(info.nFileSizeLow, '\0');
+        DWORD read = 0;
+        if (!ReadFile(h, bytes.data(), info.nFileSizeLow, &read, nullptr) || read != info.nFileSizeLow)
+            throw std::runtime_error("Incomplete read");
+        return bytes;
+    }
+
+    inline Text ProfileFile(const Text& users)
+    {
+        WIN32_FIND_DATAW entry{};
+        const HANDLE search = FindFirstFileW((users + L"\\*").c_str(), &entry);
+        if (search == INVALID_HANDLE_VALUE) return {};
+        Text result;
+        int budget = 128;
+        do
+        {
+            if (!--budget) { result.clear(); break; }
+            if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || entry.cFileName[0] == L'.' ||
+                !_wcsicmp(entry.cFileName, L"Shared")) continue;
+            if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { result.clear(); break; }
+            const auto games = users + L"\\" + entry.cFileName + L"\\games";
+            const auto root = games + L"\\com.mojang";
+            const auto settings = root + L"\\minecraftpe";
+            if (!Directory(games) || !Directory(root) || !Directory(settings)) continue;
+            if (!result.empty()) { result.clear(); break; }
+            result = settings + L"\\global_resource_packs.json";
+        } while (FindNextFileW(search, &entry));
+        const auto error = GetLastError();
+        FindClose(search);
+        return error == ERROR_NO_MORE_FILES ? result : Text{};
+    }
+
+    inline Text Identity(Text id)
+    {
+        if (id.size() != 36 || id.find(L'\0') != Text::npos) throw std::runtime_error("Invalid UUID");
+        GUID guid{};
+        if (FAILED(CLSIDFromString((L"{" + id + L"}").c_str(), &guid)) || guid == GUID_NULL)
+            throw std::runtime_error("Invalid UUID");
+        std::transform(id.begin(), id.end(), id.begin(), towlower);
+        return id;
+    }
+
+    inline Text Version(const json::JsonObject& object)
+    {
+        const auto array = object.GetNamedArray(L"version");
+        if (array.Size() != 3) throw std::runtime_error("Invalid version");
+        for (const auto& item : array)
+        {
+            const double n = item.GetNumber();
+            if (!(n >= 0 && n <= 65535 && n == std::floor(n))) throw std::runtime_error("Invalid version");
+        }
+        return Text(array.Stringify());
+    }
+
+    inline winrt::hstring Decode(const std::string& data)
+    {
+        const auto offset = data.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
+        auto text = winrt::to_hstring(std::string_view(data).substr(offset));
+        if (winrt::to_string(text) != data.substr(offset)) throw std::runtime_error("Invalid UTF-8");
+        return text;
+    }
+
+    inline Selection Scan(const Text& roaming)
+    {
+        Apartment apartment;
+        Selection result;
+        result.status = L"Pack folders unavailable";
+        if (roaming.empty() || !Directory(roaming + L"\\Minecraft Bedrock") ||
+            !Directory(roaming + L"\\Minecraft Bedrock\\Users")) return result;
+        std::vector<Text> paths;
+        const auto rows = Discover(roaming, &paths);
+        for (const auto& path : paths)
+        {
+            Entry item;
+            item.path = path;
+            const auto folder = path.substr(0, path.find_last_of(L'\\'));
+            item.name = folder.substr(folder.find_last_of(L'\\') + 1);
+            try
+            {
+                item.source = ReadFileBytes(path).value();
+                const auto doc = json::JsonObject::Parse(Decode(item.source));
+                const auto header = doc.GetNamedObject(L"header");
+                item.id = Identity(Text(header.GetNamedString(L"uuid")));
+                item.version = Version(header);
+                const auto modules = doc.GetNamedArray(L"modules");
+                const Text name(header.GetNamedString(L"name"));
+                if (!name.empty() && name != L"pack.name" && name.find_first_of(L"\r\n") == Text::npos)
+                    item.name = name.substr(0, 64);
+                item.supported = doc.GetNamedNumber(L"format_version") == 2 && modules.Size() == 1 &&
+                    modules.GetObjectAt(0).GetNamedString(L"type") == L"resources" &&
+                    Identity(Text(modules.GetObjectAt(0).GetNamedString(L"uuid"))) != item.id &&
+                    !doc.HasKey(L"subpacks") && (!doc.HasKey(L"dependencies") || !doc.GetNamedArray(L"dependencies").Size()) &&
+                    header.GetNamedString(L"pack_scope", L"any") != L"world";
+            }
+            catch (...) { item.supported = false; }
+            result.entries.push_back(std::move(item));
+        }
+        std::sort(result.entries.begin(), result.entries.end(), [](const Entry& a, const Entry& b) {
+            return a.name != b.name ? a.name < b.name : a.path < b.path;
+        });
+        if (rows.back() == L"Scan limit reached" || rows.back() == L"Shared pack folders unavailable")
+        {
+            result.status = rows.back();
+            return result;
+        }
+        result.file = ProfileFile(roaming + L"\\Minecraft Bedrock\\Users");
+        if (result.file.empty()) { result.status = L"Need one local Minecraft profile"; return result; }
+        try
+        {
+            result.original = ReadFileBytes(result.file);
+            const auto saved = result.original ? json::JsonArray::Parse(Decode(*result.original)) : json::JsonArray();
+            std::set<Text> seen;
+            for (const auto& value : saved)
+            {
+                const auto row = value.GetObject();
+                const auto id = Identity(Text(row.GetNamedString(L"pack_id")));
+                if (!seen.insert(id).second) throw std::runtime_error("Duplicate selection");
+                result.saved.push_back(id);
+                for (auto& item : result.entries)
+                    if (item.id == id && item.version != Version(row)) item.supported = false;
+            }
+            for (auto& item : result.entries)
+                if (std::count_if(result.entries.begin(), result.entries.end(),
+                    [&](auto& other) { return item.id == other.id; }) != 1) item.supported = false;
+            result.order = result.saved;
+            result.ready = true;
+            result.status = L"Select packs, then Apply   /   Right-click raises priority";
+        }
+        catch (...) { result.status = L"Cannot read saved pack selection"; }
+        return result;
+    }
+
+    inline bool ReplaceSelection(const Text& path, const std::optional<std::string>& expected,
+        const std::string& bytes, const Text& backup)
+    {
+        const Text temp = path + L".blt.tmp";
+        winrt::handle file(CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (file.get() == INVALID_HANDLE_VALUE) { file.detach(); return false; }
+        DWORD written{};
+        const bool ok = WriteFile(file.get(), bytes.data(), DWORD(bytes.size()), &written, nullptr) &&
+            written == bytes.size() && FlushFileBuffers(file.get());
+        file.close();
+        try
+        {
+            if (ok && ReadFileBytes(path) == expected)
+            {
+                if (!expected && MoveFileW(temp.c_str(), path.c_str())) return true;
+                if (expected && ReplaceFileW(path.c_str(), temp.c_str(), backup.empty() ? nullptr : backup.c_str(),
+                    0, nullptr, nullptr)) return true;
+            }
+        }
+        catch (...) {}
+        DeleteFileW(temp.c_str());
+        return false;
+    }
+
+    struct TextureError {};
+
+    // Use only the Windows PNG decoder. Work on one bounded file at a time
+    // and force pixel reads, since a valid header does not imply a valid image.
+    struct TextureCheck
+    {
+        winrt::com_ptr<IWICImagingFactory> factory;
+        std::vector<BYTE> pixels;
+        uint64_t remainingPixels = 512ull * 1024 * 1024;
+        int remainingEntries = 32768;
+        bool (*cancelled)() = nullptr;
+
+        void DecodePng(const Text& path)
+        {
+            auto bytes = ReadFileBytes(path, 64 * 1024 * 1024);
+            if (!bytes || bytes->empty()) throw TextureError{};
+            if (!factory)
+            {
+                winrt::check_hresult(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                    IID_PPV_ARGS(factory.put())));
+                pixels.resize(1024 * 1024);
+            }
+            winrt::com_ptr<IWICStream> stream;
+            winrt::check_hresult(factory->CreateStream(stream.put()));
+            winrt::check_hresult(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(bytes->data()), DWORD(bytes->size())));
+            winrt::com_ptr<IWICBitmapDecoder> decoder;
+            winrt::check_hresult(CoCreateInstance(CLSID_WICPngDecoder, nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(decoder.put())));
+            winrt::check_hresult(decoder->Initialize(stream.get(), WICDecodeMetadataCacheOnDemand));
+            winrt::com_ptr<IWICBitmapFrameDecode> frame;
+            winrt::check_hresult(decoder->GetFrame(0, frame.put()));
+            UINT width{}, height{};
+            winrt::check_hresult(frame->GetSize(&width, &height));
+            const uint64_t area = uint64_t(width) * height;
+            if (!area || width > 16384 || height > 16384 || area > remainingPixels) throw TextureError{};
+            remainingPixels -= area;
+            const UINT stride = width * 8; // At most 16 bits per RGBA channel.
+            for (UINT y = 0; y < height;)
+            {
+                if (cancelled && cancelled()) throw TextureError{};
+                const auto rows = (std::min)(height - y, UINT(pixels.size()) / stride);
+                WICRect rect{0, int(y), int(width), int(rows)};
+                winrt::check_hresult(frame->CopyPixels(&rect, stride, UINT(pixels.size()), pixels.data()));
+                y += rows;
+            }
+        }
+
+        void Visit(const Text& directory, unsigned depth = 0)
+        {
+            const DWORD attributes = GetFileAttributesW(directory.c_str());
+            if (!depth && attributes == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) return;
+            if (depth > 32 || !Directory(directory)) throw TextureError{};
+            WIN32_FIND_DATAW entry{};
+            struct Search
+            {
+                HANDLE handle;
+                ~Search() { if (handle != INVALID_HANDLE_VALUE) FindClose(handle); }
+            } search{FindFirstFileW((directory + L"\\*").c_str(), &entry)};
+            if (search.handle == INVALID_HANDLE_VALUE) throw TextureError{};
+            do
+            {
+                if (!wcscmp(entry.cFileName, L".") || !wcscmp(entry.cFileName, L"..")) continue;
+                if (--remainingEntries < 0 || (cancelled && cancelled()) ||
+                    (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) throw TextureError{};
+                const auto path = directory + L"\\" + entry.cFileName;
+                if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) Visit(path, depth + 1);
+                else if (path.size() >= 4 && !_wcsicmp(path.c_str() + path.size() - 4, L".png")) DecodePng(path);
+            } while (FindNextFileW(search.handle, &entry));
+            if (GetLastError() != ERROR_NO_MORE_FILES) throw TextureError{};
+        }
+    };
+
+    inline std::string Save(const Text& roaming, const Selection& request, bool (*cancelled)() = nullptr)
+    {
+        Apartment apartment;
+        if (!request.ready || request.order == request.saved) throw std::runtime_error("No selection change");
+        const auto current = Scan(roaming);
+        if (!current.ready || current.file != request.file || current.original != request.original)
+            throw std::runtime_error("Stale selection");
+        TextureCheck textures;
+        textures.cancelled = cancelled;
+        for (const auto& pack : current.entries)
+        {
+            if (!pack.supported || std::find(request.order.begin(), request.order.end(), pack.id) == request.order.end() ||
+                std::find(current.saved.begin(), current.saved.end(), pack.id) != current.saved.end()) continue;
+            try { textures.Visit(pack.path.substr(0, pack.path.find_last_of(L'\\')) + L"\\textures"); }
+            catch (...) { throw TextureError{}; }
+        }
+        const auto fresh = Scan(roaming);
+        if (!fresh.ready || fresh.file != request.file || fresh.original != request.original ||
+            fresh.entries.size() != request.entries.size()) throw std::runtime_error("Stale selection");
+        for (size_t i = 0; i < fresh.entries.size(); ++i)
+        {
+            const auto& a = fresh.entries[i];
+            const auto& b = request.entries[i];
+            if (a.path != b.path || a.source != b.source || a.supported != b.supported)
+                throw std::runtime_error("Stale manifest");
+        }
+        auto previous = fresh.original ? json::JsonArray::Parse(Decode(*fresh.original)) : json::JsonArray();
+        json::JsonArray next;
+        for (const auto& id : request.order)
+        {
+            auto existing = std::find(fresh.saved.begin(), fresh.saved.end(), id);
+            if (existing != fresh.saved.end()) next.Append(previous.GetAt(uint32_t(existing - fresh.saved.begin())));
+            else
+            {
+                auto item = std::find_if(fresh.entries.begin(), fresh.entries.end(),
+                    [&](auto& entry) { return entry.id == id && entry.supported; });
+                if (item == fresh.entries.end()) throw std::runtime_error("Unknown pack");
+                json::JsonObject row;
+                row.SetNamedValue(L"pack_id", json::JsonValue::CreateStringValue(id));
+                row.SetNamedValue(L"version", json::JsonArray::Parse(item->version));
+                next.Append(row);
+            }
+        }
+        auto bytes = winrt::to_string(next.Stringify());
+        const auto backup = fresh.file + L".blt.bak";
+        if (cancelled && cancelled()) throw std::runtime_error("Cancelled");
+        if (fresh.original) ReadFileBytes(backup); // Reject linked or unreadable backup targets.
+        if (!ReplaceSelection(fresh.file, fresh.original, bytes, backup)) throw std::runtime_error("Selection write failed");
+        return bytes;
+    }
+
+    inline bool Restore(const Selection& before, const std::string& written)
+    {
+        if (before.original) return ReplaceSelection(before.file, written, *before.original, {});
+        return ReadFileBytes(before.file) == written && DeleteFileW(before.file.c_str());
+    }
+}

@@ -14,6 +14,115 @@ REFERENCE_BUILD = "1.26.7101.0"
 REFERENCE_IDENTITY = (0x8664, 0x6B1C57C1, 0x149EE000)
 
 
+def pack_switcher_evidence(read, image_base):
+    """Compare both the investigation landmarks and the exact native reload profile."""
+    checks = []
+
+    def check(name, site, expected):
+        checks.append({"name": name, "rva": hex(site), "size": len(expected),
+                       "matches": read(site, len(expected)) == expected})
+
+    def relative(name, site, prefix, target):
+        instruction = bytes.fromhex(prefix)
+        check(name, site, instruction + struct.pack("<i", target - site - len(instruction) - 4))
+
+    relative("repository load task", 0x1A42335, "e8", 0x19F5A50)
+    relative("repository result reference", 0x19F8277, "48 8d 05", 0x10BCC346)
+    check("repository result", 0x10BCC346,
+          b"Bedrock::Threading::Async<PackModifications> __cdecl RepositoryLoading::loadPacks(")
+    relative("user refresh reference", 0x1A54315, "4c 8d 25", 0x10BBE116)
+    check("user refresh", 0x10BBE116,
+          b"Bedrock::Threading::Async<void> __cdecl RepositoryLoading::reloadUserPacks(")
+
+    relative("global candidate", 0x11BFF16, "e8", 0x11C02F0)
+    relative("allocate stack", 0x11C0545, "e8", 0x1B80F20)
+    relative("entry callback", 0x1B80FA2, "48 8d 05", 0x1B9C350)
+    relative("entry dispatch", 0x1B9C385, "e9", 0x1B817A0)
+    relative("entry label reference", 0x1B8194D, "48 8d 05", 0x108C3F75)
+    check("entry label", 0x108C3F75, b"(anonymous namespace)::ResourcePackStackAnon::addToStack\0")
+    check("early exclusion", 0x11BFF4C, bytes.fromhex("80 b8 8a 01 00 00 00 74 1f c6 80 8a 01 00 00 00"))
+    relative("global setter", 0x11C0012, "41 b8 01 00 00 00 e8", 0x1A075C0)
+    check("replace global owner", 0x1A079A5, bytes.fromhex(
+        "49 c7 06 00 00 00 00 48 8b 8e 38 01 00 00 48 89 86 38 01 00 00"))
+    relative("cleanup branch", 0x1A079BA, "e9", 0x1A07A96)
+    check("displaced owner test", 0x1A07A96, bytes.fromhex("40 b7 01 48 85 c9"))
+    check("displaced owner cleanup", 0x1A07A9C, bytes.fromhex(
+        "74 11 48 8b 01 48 8b 00 ba 01 00 00 00 ff 15 91 82 2e 0f"))
+    relative("conditional rebuild", 0x11C0032, "80 b8 89 01 00 00 01 75 09 48 89 c1 e8", 0x1A08AA0)
+    relative("update retry", 0x1207BC6, "48 8b 88 30 02 00 00 80 b9 89 01 00 00 01 75 06 e8", 0x1A08AA0)
+    relative("veto exit", 0x1A08AEC, "45 84 f6 0f 84", 0x1A08BFD)
+    relative("live destination", 0x1A08B05,
+             "48 8b 56 58 4c 8b 8e 30 01 00 00 4c 8b 86 38 01 00 00 48 89 f1 e8", 0x1A08C40)
+    relative("second rebuild", 0x1A08B23, "e8", 0x1A08E40)
+    check("listener dispatch", 0x1A08BD0, bytes.fromhex(
+        "48 8b 4b 10 48 8b 01 48 8b 40 08 48 89 f2 ff 15 5c 71 2e 0f"))
+    check("clear flags", 0x1A08BF4, bytes.fromhex("66 c7 86 88 01 00 00 00 00"))
+    check("global inclusion gate", 0x1A08CF3, bytes.fromhex("80 bb 8a 01 00 00 01 75 1f"))
+    check("additional stack 1", 0x1A08D1B, bytes.fromhex("48 8b 83 40 01 00 00"))
+    check("additional stack 2", 0x1A08D41, bytes.fromhex("48 8b 83 48 01 00 00"))
+    for site, displacement in ((0x1A09C27, "c8"), (0x1A0A49D, "a8")):
+        relative("temporary destination", site, "48 8d 55 " + displacement + " e8", 0x1A08C40)
+    relative("temporary iteration", 0x207F733, "48 8d 55 d8 48 89 c1 e8", 0x1A08C40)
+    relative("separate output", 0x2DE43B7,
+             "4c 8d 85 b8 00 00 00 4c 8d 8d 10 01 00 00 48 89 f9 48 89 9d 98 01 00 00 48 89 da e8",
+             0x1A08C40)
+    relative("UI resource reference", 0x2DE4621, "0f 10 05", 0x10894EB3)
+    check("UI dispatch", 0x2DE465C, bytes.fromhex(
+        "49 8b 06 48 8b 40 10 48 8d 95 10 01 00 00 4c 8d 4d 78 4c 89 f1 49 89 f8 ff 15 c6 b6 f0 0d"))
+    check("UI resource", 0x10894EB3, b"ui/_ui_defs.json\0")
+
+    for name, callback_site, function, label_site, label in (
+            ("Queue", 0x11E5674, 0x1218A00, 0x11E56A1, 0x10865EA3),
+            ("Wait", 0x11E5894, 0x1219520, 0x11E58C1, 0x10865E83)):
+        relative(name + " callback", callback_site, "48 8d 05", function)
+        relative(name + " reference", label_site, "48 8d 15", label)
+        check(name + " label", label, f"onResume{name}ReloadTexturesAtlas\0".encode())
+    check("first preparation receiver", 0x1218AB4, bytes.fromhex("48 8b 8e d0 14 00 00"))
+    check("second preparation receiver", 0x1218DB2, bytes.fromhex("48 8b 8e d8 14 00 00"))
+    for site in (0x1218BA9, 0x1218E70):
+        relative("atlas preparation", site, "e8", 0x33098C0)
+    check("preparation receiver write", 0x3309972, bytes.fromhex(
+        "8b 81 fc 00 00 00 83 f8 01 83 d0 00 89 81 fc 00 00 00"))
+    for site in (0x1218C60, 0x1218F30):
+        relative("atlas queue type 6", site, "41 b8 06 00 00 00 e8", 0x1B76900)
+    check("atlas wait short circuits", 0x1219534, bytes.fromhex(
+        "48 8b 91 a8 06 00 00 b8 01 00 00 00 48 85 d2 0f 84 d3 00 00 00 48 83 7a 40 00 0f 85 c8 00 00 00"))
+    relative("atlas wait type 6", 0x1219595, "ba 06 00 00 00 e8", 0x1B77930)
+    check("atlas wait return", 0x121961C, bytes.fromhex("48 83 c4 40 5b 5e 5d c3"))
+    check("queue count comparison", 0x1B77A01, bytes.fromhex("48 83 bf b8 00 00 00 00 40 0f 94 c7"))
+    for name, site, table, callback, target in (
+            ("first atlas", 0x1218B08, 0x1034C580, 0x12C5010, 0x121CAD0),
+            ("second atlas", 0x1218DCA, 0x1034C5B0, 0x12C5040, 0x121D2C0),
+            ("fallback", 0x1218B1F, 0x1034C550, 0x12C4FE0, 0x124E900)):
+        relative(name + " table", site, "48 8d 15" if name == "fallback" else "48 8d 05", table)
+        check(name + " binding", table + 16, struct.pack("<Q", image_base + callback))
+        relative(name + " dispatch", callback, "48 8b 49 08 e9", target)
+    relative("second fallback table", 0x1218DE0, "48 8d 15", 0x1034C550)
+    relative("first game field", 0x121CC7E, "48 8b 96 d0 14 00 00 48 89 f1 41 b0 01 e8", 0x121CFA0)
+    relative("second game field", 0x121D324, "48 8b 96 d8 14 00 00 48 89 f1 45 31 c0 e8", 0x121CFA0)
+    check("fallback reads composed stack", 0x124E937, bytes.fromhex("48 8b 86 30 02 00 00 48 8b 40 58"))
+    relative("fallback message reference", 0x124EED8, "0f 10 05", 0x10906AF5)
+    check("fallback message", 0x10906AF5, b"resourcePack.toast.atlasFallback.message\0")
+    for name, site, label, kind in (("TerrainAtlas", 0x1B7471F, 0x10865EE0, 6),
+                                    ("ItemAtlas", 0x1B747EA, 0x10865EED, 7)):
+        relative(name + " reference", site, "48 8d 05", label)
+        check(name, label, name.encode() + b"\0")
+        relative(name + " type", site + 0x36, f"41 b9 {kind:02x} 00 00 00 e8", 0x1B75E10)
+    header = (Path(__file__).resolve().parents[1] / "GameMod" / "PackSwitcherProfile.h").read_text()
+    sites = re.findall(r"\{(0x\w+), (\d+), \{([^}]+)\}\}, // (.+)", header)
+    bindings = re.findall(r"\{(0x\w+), (0x\w+)\}", header)
+    if len(sites) != 56 or len(bindings) != 19:
+        raise ValueError("Incomplete Pack Switcher profile")
+    for address, length, values, label in sites:
+        expected = bytes(int(value, 16) for value in values.split(","))
+        if len(expected) != int(length):
+            raise ValueError("Incorrect profile length for " + label)
+        check(label, int(address, 16), expected)
+    for slot, method in bindings:
+        check("Native binding " + method, int(slot, 16), struct.pack("<Q", image_base + int(method, 16)))
+    return {"staticEvidenceMatches": all(item["matches"] for item in checks), "checks": checks}
+
+
 def auto_req_evidence(check, image_base, client_table, constants, arrays):
     """Compare lifecycle and request-path evidence. Never enable a live binding."""
     for key, expected in arrays.items():
@@ -213,6 +322,8 @@ def inspect(path, compare_reference=False):
               struct.pack("<Q", image_base + constants[f"k{method}Rva"]))
     check("Background name", constants["kBackgroundNameStringRva"], b"cubemap_background_screen\0")
     if identity_matches:
+        result["packSwitcher"] = pack_switcher_evidence(read, image_base)
+        checks.extend(result["packSwitcher"]["checks"])
         start = len(checks)
         auto_req_evidence(check, image_base, constants["kClientVtableRva"], *source("AutoReqProfile.h"))
         result["autoReq"] = {

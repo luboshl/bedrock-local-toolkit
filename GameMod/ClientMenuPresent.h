@@ -106,7 +106,7 @@ namespace clientmenu
     // geometry without keeping any raster pixels or graphics resources alive.
     struct MenuGeometry
     {
-        uint64_t session;
+        uint64_t session, packRevision;
         int width, height;
         Page page;
         Layout layout;
@@ -118,7 +118,7 @@ namespace clientmenu
 
         MenuGeometry(uint64_t generation, int clientWidth, int clientHeight, const View& view, Layout bounds,
             const HomeMotion& tiles, float pageOffset, bool enabled, const View* outgoing)
-            : session(generation), width(clientWidth), height(clientHeight), page(view.navigation.page),
+            : session(generation), packRevision(view.packRevision), width(clientWidth), height(clientHeight), page(view.navigation.page),
               layout(std::move(bounds)), home(tiles), offset(pageOffset), interactive(enabled)
         {
             for (int i = 0; i <= BlurStrength; ++i)

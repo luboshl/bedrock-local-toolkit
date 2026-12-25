@@ -8,8 +8,7 @@
 
 namespace packs
 {
-    // Only shared unpacked packs are in scope. Never enumerate player profiles,
-    // open worlds, parse untrusted archives or change Minecraft's selection.
+    // The discovery pass only enumerates shared unpacked packs.
     inline bool Directory(const std::wstring& path)
     {
         const auto attributes = GetFileAttributesW(path.c_str());
@@ -17,9 +16,9 @@ namespace packs
             !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
     }
 
-    inline std::vector<std::wstring> Discover(std::wstring root)
+    inline std::vector<std::wstring> Discover(std::wstring root, std::vector<std::wstring>* manifests = nullptr)
     {
-        std::vector<std::wstring> rows{L"Live switching unavailable"};
+        std::vector<std::wstring> rows{L"Shared pack folders"};
         for (auto component : {L"Minecraft Bedrock", L"Users", L"Shared", L"games", L"com.mojang"})
         {
             root += L"\\";
@@ -45,7 +44,10 @@ namespace packs
                 if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &manifest) &&
                     !(manifest.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
                     (manifest.nFileSizeHigh || manifest.nFileSizeLow))
+                {
+                    if (manifests) manifests->push_back(path);
                     rows.emplace_back(std::wstring(category[0] == L'd' ? L"Development folder / " : L"Resource folder / ") + entry.cFileName);
+                }
             } while (FindNextFileW(search, &entry));
             FindClose(search);
             if (remaining <= 0) break;
@@ -56,14 +58,13 @@ namespace packs
         return rows;
     }
 
-    inline std::vector<std::wstring> Discover()
+    inline std::wstring Roaming()
     {
         PWSTR roaming = nullptr;
         const auto hr = SHGetKnownFolderPath(FOLDERID_RoamingAppData,
             KF_FLAG_NO_PACKAGE_REDIRECTION, nullptr, &roaming);
         const std::wstring root = SUCCEEDED(hr) && roaming ? roaming : L"";
         CoTaskMemFree(roaming);
-        if (root.empty()) return {L"Live switching unavailable", L"Shared pack folders unavailable"};
-        return Discover(root);
+        return root;
     }
 }

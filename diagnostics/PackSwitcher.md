@@ -1,8 +1,30 @@
 # Pack switching on Bedrock 1.26.7101.0
 
-**No tested operation switched installed global packs during uninterrupted gameplay.** A world reload refreshed assets in a pack that was already active. When the client lost that pack, restoring its files and saved selection failed to bring it back, even after another world reload. Returning through the main menu and re-entering the world recovered it without restarting Minecraft.
+**Experimental in-world switching is available for this exact Windows build.** The [approved scope](../SPECIFICATION.md#pack-switcher) permits a persistent global selection and best-effort recovery. Earlier experiments below describe the limits of ordinary settings, world reloads and independent staging.
 
-The Client Menu therefore offers read-only discovery and marks live switching unavailable. These findings address [#182](https://github.com/luboshl/bedrock-local-toolkit/issues/182) on one retail Windows build. They leave open the possibility of a different native operation.
+## In-game path
+
+1. Open Pack Switcher in a world. The settings worker scans the shared unpacked packs, reads the only local profile and validates UUIDs, versions and resource modules. The numbers represent the proposed global order. Entries outside the supported folders can occupy positions too. A malformed manifest, duplicate ID, subpack or declared dependency cannot be toggled.
+2. Apply checks the active client, game, loader, global pack policy, graphics state and [native profile](../GameMod/PackSwitcherProfile.h) on the existing game update callback. For newly enabled packs, the worker decodes PNGs under textures through the Windows PNG decoder. Before and after decoding, a complete scan must match the staged inventory. The worker then checks the saved bytes under an exclusive file handle. Texture validation is limited to 32 levels, 32,768 entries and 536,870,912 pixels in total, with at most 64 MiB per file and 16,384 pixels per side. No commands or simulated input are part of switching.
+3. Recheck ownership and readiness. Call the global loader at `0x11BFED0` with notifications suppressed for this recomposition. A temporary listener table permits the local change. Run the six graphics suspension stages and let the game queue resume through `0x121C380`. Restore both temporary instance tables in cleanup handlers. The copies contain only game functions and remain allocated for concurrent readers after detach.
+4. Observe graphics state 2 then 3 on subsequent updates. Recheck the native profile and receivers before the atlas rebuild, each job completion query and the renderer refresh. Record the loader at submission and require that same loader through refresh. A mismatch stops further calls. Rebuild generated textures and queue the hot reload at `0x12A8F90`. Unlike the resume preparation below, this queues types 6 and 7 separately. Wait for both, then refresh the local renderer caches inside the game's item registry scope. A 60-second timeout stops further work. Queue completion does not validate every asset.
+5. A changed session before loading cancels the request. If the file was already written, attempt to restore the prior bytes only while the saved content still matches the toolkit write. Detach checks for both undispatched writes and late refusals after the update hook and settings worker have stopped. After dispatch Minecraft owns the jobs. A timeout or detach cannot cancel them and the new selection may persist. Recovery of the old GPU resources is not guaranteed.
+
+The cursor and clicks use the same presented pack rows. Unavailable entries, spacing and read-only messages are inactive. Keyboard actions require a visible focused row in the captured frame. Scrolling that row out of view clears its focus. A malformed or duplicate saved entry leaves the entire selection read-only and shows the error in place of Apply. Version validation includes packs outside the scan. Valid unlisted entries retain their metadata when other packs change.
+
+The worker holds the same exclusive handle from the final comparison through writing or deleting a selection, including on rollback. A missing file uses create-new semantics. Reparse points, multiple hard links and sharing conflicts block the change. Before updating an existing selection, the worker flushes its previous bytes to the adjacent `.blt.bak` file. Writes are in place and can be interrupted. On an I/O failure the worker attempts to restore the prior bytes. A process or power interruption can still leave a partial file. Check Global Resources and the backup before retrying.
+
+## Live checks in a disposable local world
+
+The assigned launcher loaded the worktree module on Windows x64 1.26.7101.0 at 3840 × 2224. Four temporary development packs used fresh UUIDs and distinct marker colors. The tester used the Client Menu for all switches. The local Creative command `/packstack client` was only an independent observation.
+
+- Blue → red → blue → yellow worked without leaving the world. Adding red above yellow and swapping priority both ways changed the effective order, terrain, selected slot and inventory icons. The held stone block and bow changed too. The held apple and stick kept their initial texture across switches even after a slot change. Both the client and the separate actor item renderer used the current item atlas handle. Clearing their maps did not resolve this visual mismatch.
+- Eight completed switches in one run took 2.69–3.06 seconds each from preflight to renderer refresh. This measures the test machine and small fixtures only. A second Enter during Apply did not launch a second reload. Removing the selected manifest before Apply left the prior file and terrain intact. Restoring it and applying again worked.
+- F10 with the menu open stayed in the menu. Closing the menu and pressing F10 while resume was queued unloaded the module and left the game running with the new global selection. The assigned launcher attached to the same process again and another switch worked.
+- A trial that rebuilt the entire client renderer crashed Minecraft on the second switch (fault RVA `0x5F89CA7`). The implementation now refreshes individual caches. Before adding PNG validation, invalid stone plus a valid HUD marker yielded a checkerboard and the new HUD. Selecting the former pack restored the terrain in that world.
+- With validation enabled, an invalid blue stone PNG triggered a menu error and left the red terrain and saved red selection intact. After restoring the PNG, red → blue → red worked in the same world. The client stack, terrain, hotbar and held bow agreed after both switches. The saved selection was red and its backup was blue.
+
+The menu reports renderer progress and saved order. It cannot certify every asset. Replacing files after validation, corrupt non-PNG content and asynchronous game failures can still result in partial updates. Sound, fonts, sky, animations, long sessions and multiplayer remain unverified. All switching tests ran in the local copy.
 
 ## What the client can refresh
 
@@ -19,9 +41,50 @@ The [static inspector](README.md#build-diagnostics) matched the installed x64 im
 
 ## Can a prepared replacement keep the current owner?
 
-Read-only inspection of the matching installed executable traced the specific branch used by the global loader. At 0x11C0012 the loader selects mode 1. In that branch, differences in list length or compared entry fields lead to the ownership transfer at 0x1A079A5. It clears the source, replaces the slot at +0x138 and invokes the displaced object's virtual cleanup at 0x1A07AA9 if present. The caller only checks the rebuild flag at 0x11C0032 afterwards. The listener vote at 0x1A08AEC can still bypass both rebuild calls at 0x1A08B1A and 0x1A08B23. A repository refresh before this transfer provides no proof of atlas readiness or retention through a failed listener vote. Forcing graphics resume or delaying it by a frame count cannot establish those guarantees either.
+**Minecraft can compose a separate list. No inspected path demonstrated an independent set of renderable resources.** To reproduce the static observations below, run the [build inspector](README.md#build-diagnostics), inspect `packSwitcher.checks` and follow the branches in x64 disassembly. All addresses are RVAs. These checks cover selected instructions, bindings and strings. They cannot resolve every indirect caller, prove thread ownership or authorize a game call.
 
-The browser looks only for nonempty manifests in ordinary subdirectories of the shared resource and development pack folders. Its automated test includes a valid resource manifest, an incomplete one, a missing one and a development folder. Only the directory category and folder name are displayed. Removing a manifest and scanning again leaves the other entries intact and creates no selection file. The browser has no operation to activate, mutate or reload a pack.
+### Global selection and listener veto
+
+1. The loader calls `0x11C02F0` at `0x11BFF16`. Follow `0x11C0545` to the new stack allocation, the callback reference at `0x1B80FA2` and the jump at `0x1B9C385` into the function referencing `ResourcePackStackAnon::addToStack`. Constructing entries gives no guarantee that every dependency resolved. The unavailable-dependency trial below illustrates why saved and effective lists must be checked separately.
+2. Before the setter, one branch can already clear the manager's inclusion flag at `0x11BFF55` and update its dirty flag. Mode 1 at `0x11C0012` can clear the source, replace slot `+0x138` at `0x1A079B3` and dispatch cleanup on the displaced owner at `0x1A07AA9`. The loader checks the dirty flag at `0x11C0032` afterwards. No safe cancellation point inside this loader was established. The switcher performs cancellation checks before entry.
+3. The listener vote at `0x1A08AEC` can jump to `0x1A08BFD`, past both rebuild calls and the flag clear at `0x1A08BF4`. Game update checks the dirty flag and can call the same rebuild at `0x1207BD6`. A veto gives no assurance that the request is cancelled. The normal rebuild uses the current destination at `+0x58`, then can dispatch listener slot `+8` at `0x1A08BDE`. The loop advances without testing a per-listener success result.
+
+### Independent composition and asynchronous work
+
+The refresh path references `Async<void>` for `reloadUserPacks` at `0x1A54315`. The call at `0x1A42335` leads to a routine referencing `Async<PackModifications>` at `0x19F8277`. Neither result identifies a complete texture set or a GPU completion signal.
+
+The composer at `0x1A08C40` accepts a destination. It tests the manager's inclusion flag at `0x1A08CF3` and reads manager slots `+0x140` and `+0x148`. Four other direct calls illustrate the limits of separate output.
+
+| Call | What the caller does | Missing evidence |
+| --- | --- | --- |
+| `0x1A09C2B`, `0x1A0A4A1` | Compose into local temporaries from current slots `+0x130` and `+0x138`. Combine per-entry results or collect matching entries. | No separate atlas owner or render completion. |
+| `0x207F73A` | Iterate temporary entries in steps of `0x120`, pass them to helpers and clean up the vector at `0x207F7FF`. | No retained candidate with a rollback lifetime. |
+| `0x2DE43D2` | Use a separate allocation and two local inputs. The caller constructs a shared object via `0x19FDE90`, prepares `ui/_ui_defs.json` at `0x2DE4621` and dispatches at `0x2DE4674`. | A separate lookup does not establish isolation for terrain, items, fonts or the full HUD. |
+
+### Atlas completion and recovery
+
+The resume registrations associate `onResumeQueueReloadTexturesAtlas` with `0x1218A00` and `onResumeWaitReloadTexturesAtlas` with `0x1219520`. Both queue calls at `0x1218C66` and `0x1218F36` pass type 6. The registration table labels types 6 and 7 TerrainAtlas and ItemAtlas respectively. Counting those submissions as two independently completed groups would be unsafe.
+
+- Preparation already touches game-owned objects. Before the two submissions, calls at `0x1218BA9` and `0x1218E70` pass the objects from game fields `+0x14D0` and `+0x14D8` respectively. With a non-null input, the helper reads a 32-bit field at receiver offset `+0xFC`, raises zero to one and stores it back at `0x330997E`. This does not prove a visible change, but rules out treating that preparation path as read-only.
+- The wait starts with a true result. If the field at `+0x6A8` is null or its field at `+0x40` is nonzero, it returns directly. Otherwise it queries type 6 at `0x121959A`. One path through that query compares a count with zero at `0x1B77A01`. This cannot certify decoded content. Font, particle and actor waits are separate stages.
+- Follow tables `0x1034C580` and `0x1034C5B0` through their third entries. Their callbacks independently pass game fields `+0x14D0` and `+0x14D8` to `0x121CFA0` with different flags. The shared fallback table at `0x1034C550` leads to `0x124E900`, which reads the current composed stack via `+0x230` then `+0x58` and references the reduced-detail notice. No inspected branch supplies the prior complete generation or a fence for its last GPU use.
+- Microsoft's [hot reload table](https://learn.microsoft.com/en-us/minecraft/creator/documents/addondevelopmentworkflow?view=minecraft-bedrock-stable#hot-reloading) excludes textures, models and sounds from ordinary script reload. The [1.26.0 update notes](https://learn.microsoft.com/en-us/minecraft/creator/documents/update1.26.0?view=minecraft-bedrock-stable) describe refreshing already enabled development packs on world reload. Neither documents a regular player's uninterrupted switch between installed packs.
+
+### Reproduce the offline checks
+
+Run from the repository root in PowerShell 7.3 or later on Windows.
+
+```powershell
+python tests/InspectBuildProfileTests.py
+.\tests\PackStagingTests.ps1
+python tests/visual/isolated.py build
+```
+
+The [offline model](../tests/PackStagingTests.ps1) decodes HUD, terrain and item PNG markers with System.Drawing using generated probes or a disposable copy of BLT182A through BLT182D supplied via `-FixtureRoot`. It assigns fresh identities, assumes a fixed required entry and treats D's dependency as unavailable. Both runs passed A → B → A → C → A, missing and duplicate identities, removal, missing input, invalid terrain after HUD decode, invalid item after two decodes, timeout, busy and stale completion. Only a complete candidate replaces the simulated active reference. The model assumes a single owner and a generation change on removal. It cannot establish Minecraft's dependency resolution, rendering, cancellation, server precedence or resource lifetime.
+
+Missing optional pack folders and folders without a manifest are skipped. A readable malformed manifest remains unavailable. If enumeration fails or a discovered manifest cannot be read, reopen Pack Switcher to retry. An incomplete scan cannot enable edits or overwrite the selection or backup.
+
+The native tests exercise folder discovery and saved selection handling, including empty and bounded scans, interrupted enumeration, long labels, malformed and disappeared manifests and symbolic links when supported. Isolated temporary profiles cover backup and restoration, changes in either scan, an unreadable duplicate and PNG validation after a transient read failure.
 
 ## Preloaded candidate with a late texture error
 
@@ -38,7 +101,7 @@ In 960-pixel-wide captures, a 146 × 101 stone sample at (208, 219) contained 10
 
 The tester also opened Pack Switcher by keyboard with ten rows including the warning and seven extra folders with incomplete manifests. Four Down presses revealed the last folder and Enter returned Home. All temporary folders and the fixture-only selection were removed after Save & Quit and normal exit.
 
-This alternative recovered two resources by explicitly undoing file changes and **interrupting play with a second world reload**. It did not preserve the old images through the failure, prove recovery for all resources, or provide a regular player with a safe live switch. Switching remains unavailable.
+This alternative recovered two resources by explicitly undoing file changes and **interrupting play with a second world reload**. It did not preserve the old images through the failure, prove recovery for all resources, or provide a regular player with a safe live switch.
 
 ## Local experiments
 
@@ -70,8 +133,6 @@ The layered experiment demonstrates per-resource fallback. This is valid for a p
 
 The Servers tab stayed on its loading indicator on two visits. No server session was established. Regular-player switching, server pack priority and connection continuity remain **unverified**. No server commands were sent.
 
-## What would change the decision
+## Design references
 
-The observed UI restriction, world reload and resource fallback are client behavior. The toolkit has a separate constraint under its [security requirements](../SPECIFICATION.md#security-and-implementation-requirements). It cannot force acceptance by modifying persistent game state or bypassing the normal checks. Neither the [Nickel implementation](https://github.com/Mitsuaaki/nickel-client/blob/288073812fad30738cdaac75914f145aed120d17/native/game_pack_switcher.hpp) nor the [Flarial implementation](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/Misc/PackChanger/PackChanger.hpp) was run.
-
-A useful next investigation is to trace whether the repository's asynchronous preparation can build a separate candidate stack, including its atlas, without publishing it. Look for an owner-thread completion signal covering all consumers and a cancellation path that keeps the old resources usable. Require failure isolation for dependencies, loss of a source after discovery and late texture errors before attempting repeated switches in a local world and on a server. A menu toast, successful discovery or saved ID cannot substitute for those checks.
+The [Nickel source](https://github.com/Mitsuaaki/nickel-client/blob/288073812fad30738cdaac75914f145aed120d17/native/game_pack_switcher.hpp) describes quiet recomposition, graphics resume and item registry lifetime. The [Flarial source](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/Misc/PackChanger/PackChanger.hpp) describes settings and device-loss changes. Neither client was run or bundled. The toolkit uses its own game update hook, Windows SDK JSON support and a build-specific native profile.

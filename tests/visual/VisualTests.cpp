@@ -309,7 +309,7 @@ namespace
         auto overflow = Controls(Page::Home);
 #ifdef VISUAL_TABS
         home.values[MenuAutoReq] = L"Offline only";
-        home.values[MenuPacks] = L"Browse packs only";
+        home.values[MenuPacks] = L"Global resources";
 #elif defined(VISUAL_AUTO_REQ)
         if (scene == L"auto-req")
         {
@@ -371,7 +371,7 @@ namespace
 #endif
             const auto tile =
 #ifdef VISUAL_TABS
-                scene == L"packs" ? MenuPacks :
+                scene == L"packs" || scene == L"packs-invalid" ? MenuPacks :
 #endif
 #ifdef VISUAL_SNEAK
                 scene == L"sneak" ? MenuSneak :
@@ -403,9 +403,16 @@ namespace
         }
         if (scene == L"packs")
         {
-            view.packs = {L"Live switching unavailable", L"Development folder / Glass", L"Development folder / Lanterns",
-                L"Resource folder / Base", L"Resource folder / Incomplete", L"Resource folder / Items",
-                L"Resource folder / Sky", L"Resource folder / Stone", L"Resource folder / Terrain", L"Resource folder / Water"};
+            view.packs = {L"Apply changes   /   Saves global selection", L"On  #1   /   Glass", L"Off   /   Lanterns",
+                L"On  #2   /   Base", L"Unavailable   /   Incomplete", L"Off   /   Items",
+                L"Off   /   Sky", L"Off   /   Stone", L"Off   /   Terrain", L"Off   /   Water"};
+            view.packFocus = int(t * 8) + 1;
+            view.canApply = true;
+            view.navigation.packRows = int(view.packs.size());
+        }
+        if (scene == L"packs-invalid")
+        {
+            view.packs = {L"Cannot read saved pack selection", L"Off   /   Glass", L"Unavailable   /   Incomplete"};
             view.navigation.packRows = int(view.packs.size());
         }
 #endif
@@ -795,7 +802,7 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_AUTO_REQ
         scenes.emplace_back(L"auto-req");
 #ifdef VISUAL_TABS
-        for (auto scene : {L"navigation", L"packs", L"module-toggle", L"binding"}) scenes.emplace_back(scene);
+        for (auto scene : {L"navigation", L"packs", L"packs-invalid", L"module-toggle", L"binding"}) scenes.emplace_back(scene);
 #endif
 #endif
 #endif

@@ -42,7 +42,7 @@ F10 during Zoom restored the native FOV and bounds. Read-only inspection found t
 
 ### Two-column Client Menu on v26.71
 
-In a local Creative world at 3840×2224 with the fallback font, 6 opened Home. Favorites and Settings opened, right-click opened Zoom, the wheel scrolled its rows without changing the selected hotbar slot and the small avatar returned Home. The Auto RQ preference toggled and its delay saved. Reopening Pack Switcher showed a temporary development folder and then its removal. F10 displayed Closing and the module unloaded while the game remained running. The check did not establish the FOV change from T. Missed-release recovery still has only offline coverage. Pack replacement and Hive requeueing remain unavailable.
+In a local Creative world at 3840×2224 with the fallback font, 6 opened Home. Favorites and Settings opened, right-click opened Zoom, the wheel scrolled its rows without changing the selected hotbar slot and the small avatar returned Home. The Auto RQ preference toggled and its delay saved. Reopening Pack Switcher showed a temporary development folder and then its removal. F10 displayed Closing and the module unloaded while the game remained running. The check did not establish the FOV change from T. Missed-release recovery still has only offline coverage. That check did not exercise pack replacement or Hive requeueing.
 
 ### Earlier animated Client Menu on v26.71
 
@@ -162,13 +162,17 @@ Validate the owner thread, lifetime and ownership of each binding. Stop acceptin
 
 ## Pack Switcher
 
-Provide a read-only browser for shared unpacked resource pack folders on Home. Mark live switching unavailable. Check only the shared resource and development resource directories on the settings reader. Exclude reparse points and bound enumeration. Use folder labels only. The presence of a nonempty manifest cannot prove activation, loadability or recovery. Up and Down scroll by one row and keep Enter on the fixed return-to-Home avatar. Never modify a saved pack selection, force a reload or publish an unverified replacement. See [the investigation](diagnostics/PackSwitcher.md).
+Allow the player to enable, disable and prioritize installed local global resource packs in Client Menu during gameplay. Persist an explicit Apply through the unique local profile's `global_resource_packs.json`. Back up the prior selection, preserve unrelated entries and reject ambiguous profiles, stale selections, duplicate identities and unsupported dependencies. Use bounded shared resource and development folder scans off the input and render threads. Exclude reparse points. Never modify pack contents, world data, network traffic or required server resources.
+
+On the exact supported build, Pack Switcher may use the verified game update callback, native global loader, local graphics suspend/resume stages, texture atlas jobs and renderer cache refresh. It may temporarily permit local in-world recomposition and graphics refresh for its own request. Respect the game's policy excluding global packs and a busy loader. Restore temporary overrides under ownership checks. Serialize requests, stop accepting work on detach and drain toolkit callbacks. No third-party client, new network access or general-purpose native invocation interface is permitted.
+
+A brief interruption of rendering is acceptable. Recovery is best effort. A failed experimental switch may require a restart. Distinguish the saved selection, the effective stack and the rendered result. See [the investigation](diagnostics/PackSwitcher.md) for verified scope.
 
 ## Security and Implementation Requirements
 
 - Before any write, verify the supported package and PE identity when strict mode is active, and always verify the feature’s complete profile and original instructions with their relevant context. The version opt-in does not bypass feature profiles. Reject a feature target on any mismatch, ambiguity, or read error.
 - Do not treat FOV, sensitivity, or other heap addresses from a single session as stable identities. Find the correct named object and verify its structure, range, and uniqueness.
-- Limit hooks to verified local input or rendering paths and the explicitly permitted [Auto Req](#auto-req) paths. Do not modify the server protocol, world time, saved world, player attributes, gamma, or persistent game objects.
+- Limit hooks to verified local input or rendering paths and the explicitly permitted [Auto Req](#auto-req) and [Pack Switcher](#pack-switcher) paths. Do not modify the server protocol, world time, saved world, player attributes, gamma, or persistent game objects outside the local resource changes authorized above.
 - Prepare and verify installation of multiple patches as a coordinated operation. During restoration, compare both the installed patch and the expected original bytes; never overwrite another party's change. Before freeing bridge memory, wait for active callbacks to finish and verify game-thread instruction pointers. If restoration is unsafe, leave the module loaded and retry it.
 - Before using an external package, verify its original source, version, license, build steps, and transitive dependencies. Prefer pinned source code and local builds. If its use is necessary, explicitly obtain the user's approval first, explain why it is required, and clearly describe identified risks and impacts; do not add or use the package without approval. MinHook source with its own license is included in `GameMod\vendor\minhook`. Do not add unknown or precompiled DLLs, third-party injectors, automatic downloads or updates, telemetry, or network communication beyond the [Auto Req](#auto-req) exception.
 

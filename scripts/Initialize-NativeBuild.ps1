@@ -47,7 +47,8 @@ $env:INCLUDE = @(
     (Join-Path $sdkInclude 'ucrt'),
     (Join-Path $sdkInclude 'shared'),
     (Join-Path $sdkInclude 'um'),
-    (Join-Path $sdkInclude 'winrt')
+    (Join-Path $sdkInclude 'winrt'),
+    (Join-Path $sdkInclude 'cppwinrt')
 ) -join ';'
 $env:LIB = @(
     (Join-Path $toolsetRoot 'lib\x64'),

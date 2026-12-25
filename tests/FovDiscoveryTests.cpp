@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iostream>
 #include <stdexcept>
 #include <thread>
 
@@ -2643,12 +2644,273 @@ namespace
         lastDraw.store(oldLastDraw);
     }
 
+    void TestDeferredPackChecks()
+    {
+        struct Steps
+        {
+            int mismatch;
+            uintptr_t loader = 1;
+            mutable int calls = 0;
+            bool Verified() const { return calls != mismatch; }
+            void Build() const { Check(calls++ == 0, "build only after verification"); }
+            bool Complete(unsigned job) const
+            {
+                Check(job == unsigned(5 + calls++), "check each atlas job in order");
+                return true;
+            }
+            bool Refresh() const { Check(calls++ == 3, "refresh only after both jobs"); return true; }
+        };
+        for (int mismatch = 0; mismatch <= 4; ++mismatch)
+        {
+            packs::Runtime runtime;
+            packs::Request request;
+            const char* reason{};
+            Steps steps{mismatch};
+            auto result = runtime.FinishResume(request, steps, reason);
+            if (result == packs::Phase::Resuming) result = runtime.FinishResume(request, steps, reason);
+            Check(steps.calls == mismatch && runtime.disabled == (mismatch < 4) &&
+                result == (mismatch < 4 ? packs::Phase::TimedOut : packs::Phase::Finished),
+                "a changed profile stops deferred pack work before the affected call");
+        }
+        struct Jobs
+        {
+            uintptr_t loader = 1;
+            bool pending = true;
+            mutable int builds = 0, polls = 0, refreshes = 0;
+            bool Verified() const { return true; }
+            void Build() const { ++builds; }
+            bool Complete(unsigned job) const { ++polls; return job == 6 || !pending; }
+            bool Refresh() const { ++refreshes; return true; }
+        };
+        for (const int replaceAfter : {0, 1, 2})
+        {
+            packs::Runtime runtime;
+            packs::Request request;
+            Jobs jobs;
+            const char* reason{};
+            Check(runtime.FinishResume(request, jobs, reason) == packs::Phase::Resuming &&
+                request.atlasLoader == jobs.loader && jobs.builds == 1, "remember the atlas submission loader");
+            if (replaceAfter)
+                Check(runtime.FinishResume(request, jobs, reason) == packs::Phase::Resuming &&
+                    jobs.polls == 2 && !jobs.refreshes, "a pending job defers refresh without resubmitting");
+            jobs.pending = false;
+            const int priorPolls = jobs.polls;
+            if (replaceAfter < 2) ++jobs.loader;
+            const auto result = runtime.FinishResume(request, jobs, reason);
+            if (replaceAfter < 2)
+                Check(result == packs::Phase::TimedOut && runtime.disabled && jobs.builds == 1 &&
+                    jobs.polls == priorPolls && !jobs.refreshes, "never poll a replacement loader's jobs");
+            else
+                Check(result == packs::Phase::Finished && jobs.builds == 1 && jobs.polls == 4 &&
+                    jobs.refreshes == 1, "only the submitting loader completes a deferred refresh");
+        }
+    }
+
+    void TestPackShutdown(const std::filesystem::path& path)
+    {
+        using packs::Phase;
+        packs::Selection before;
+        before.file = path.wstring();
+        const std::string bytes = "[]";
+        for (const auto phase : {Phase::Written, Phase::Refused})
+        {
+            for (bool existing : {false, true})
+            {
+                if (existing) std::ofstream(path) << "[ ]";
+                else std::filesystem::remove(path);
+                packs::ReadSelection(before);
+                auto written = packs::ReplaceSelection(before, bytes);
+                Check(RestoreUndispatchedPacks(phase, before, written) &&
+                    packs::ReadFileBytes(before.file) == before.original,
+                    "shutdown undoes the owned write even after a late refusal");
+                { std::ofstream(path) << "[  ]"; }
+                Check(!RestoreUndispatchedPacks(phase, before, written) &&
+                    packs::ReadFileBytes(before.file) == "[  ]", "shutdown preserves an external edit");
+            }
+        }
+        packs::ReadSelection(before);
+        for (const auto phase : {Phase::Idle, Phase::Requested, Phase::Save, Phase::Resuming,
+            Phase::Finished, Phase::Failed, Phase::TimedOut})
+        {
+            auto written = packs::ReplaceSelection(before, bytes);
+            Check(!RestoreUndispatchedPacks(phase, before, written) && !written.reader && !written.scope &&
+                packs::ReadFileBytes(before.file) == bytes,
+                "shutdown leaves unowned or potentially dispatched selections intact");
+            packs::ReadSelection(before);
+        }
+        { std::ofstream empty(path); }
+        packs::SavedSelection none;
+        Check(!RestoreUndispatchedPacks(Phase::Refused, before, none) && std::filesystem::file_size(path) == 0,
+            "a refusal without a recorded write has no recovery authority");
+        std::filesystem::remove(path);
+        std::filesystem::remove(before.file + L".blt.bak");
+    }
+
+    void TestSelectionOwnership(const std::filesystem::path& path)
+    {
+        const auto name = path.wstring();
+        const auto backup = name + L".blt.bak";
+        const auto other = name + L".other";
+        const std::string old = "[ ]", edited = "[]";
+        packs::Selection before;
+        before.file = name;
+        const auto refused = [&](const std::optional<std::string>& expected) {
+            before.original = expected;
+            try { packs::ReplaceSelection(before, "[  ]"); return false; }
+            catch (const std::runtime_error&) { return true; }
+        };
+        { std::ofstream(path) << old; }
+        packs::ReadSelection(before);
+        Check(before.profile == packs::ProfileScope(name).identities, "repeated reads identify the same profile");
+        auto stale = before;
+        stale.profile.clear();
+        bool denied = false;
+        try { packs::ReplaceSelection(stale, edited); }
+        catch (const std::runtime_error&) { denied = true; }
+        Check(denied && packs::ReadFileBytes(name) == old && !std::filesystem::exists(backup),
+            "an unverified profile cannot change the selection");
+        Check(refused(std::nullopt) && refused(edited) && packs::ReadFileBytes(name) == old,
+            "a competing creation or edit wins before the exclusive open");
+        { std::ofstream(std::filesystem::path(other)) << "external"; }
+        {
+            const packs::ProfileScope scope(name);
+            packs::SelectionFile locked(scope, old);
+            const auto writer = CreateFileW(name.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE |
+                FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (writer != INVALID_HANDLE_VALUE) CloseHandle(writer);
+            Check(writer == INVALID_HANDLE_VALUE && !DeleteFileW(name.c_str()) &&
+                !MoveFileExW(other.c_str(), name.c_str(), MOVEFILE_REPLACE_EXISTING),
+                "comparison and write exclude competing writes, deletes and replacements");
+            Check(locked.Change(edited), "truncate and flush the verified selection");
+        }
+        Check(packs::ReadFileBytes(name) == edited && packs::ReadFileBytes(other) == "external",
+            "failed competing replacement preserves both files");
+        {
+            const packs::ProfileScope scope(name);
+            packs::SelectionFile held(scope, std::nullopt, true);
+            Check(refused(edited) && packs::ReadFileBytes(name) == edited, "busy backup aborts the save");
+        }
+        std::filesystem::remove(backup);
+        std::filesystem::create_hard_link(path, backup);
+        Check(refused(edited) && packs::ReadFileBytes(name) == edited, "never write through a hard link");
+        std::filesystem::remove(backup);
+        packs::ReadSelection(before);
+        auto written = packs::ReplaceSelection(before, old);
+        Check(written.reader && packs::ReadFileBytes(name) == old && !DeleteFileW(name.c_str()) &&
+            !MoveFileExW(other.c_str(), name.c_str(), MOVEFILE_REPLACE_EXISTING) &&
+            !std::ofstream(path, std::ios::app),
+            "dispatch keeps the saved selection readable and stable");
+        written.Release();
+        { std::ofstream(path) << edited; }
+        bool rejected = false;
+        try { written.Guard(packs::ProfileScope(name)); }
+        catch (const std::runtime_error&) { rejected = true; }
+        Check(rejected && !written.reader && !written.scope, "a superseding edit refuses dispatch");
+        Check(!packs::Restore(before, written) && packs::ReadFileBytes(name) == edited,
+            "rollback cannot overwrite a subsequent edit");
+        before.original.reset();
+        Check(!packs::Restore(before, written) && packs::ReadFileBytes(name) == edited,
+            "rollback cannot delete a subsequent edit");
+        {
+            const packs::ProfileScope scope(name);
+            packs::SelectionFile locked(scope, edited);
+            Check(!MoveFileExW(other.c_str(), name.c_str(), MOVEFILE_REPLACE_EXISTING) && locked.Remove(),
+                "delete the verified file without a pathname race");
+        }
+        Check(!std::filesystem::exists(path) && packs::ReadFileBytes(other) == "external",
+            "checked deletion preserves the competing file");
+        { std::ofstream(path) << old; }
+        Check(!packs::Restore(before, written) && packs::ReadFileBytes(name) == old,
+            "a later file with matching content is not the recorded write");
+        std::filesystem::remove(path);
+        std::filesystem::remove(other);
+        std::filesystem::remove(backup);
+    }
+
+    void TestPackScanCompleteness(const std::filesystem::path& root, const std::filesystem::path& packsRoot,
+        const std::filesystem::path& selectionFile)
+    {
+        const auto backup = selectionFile.wstring() + L".blt.bak";
+        const auto manifest = packsRoot / "Base/manifest.json";
+        const auto duplicate = packsRoot / "Missing/manifest.json";
+        { std::ofstream(selectionFile) << "[]"; }
+        { std::ofstream(std::filesystem::path(backup)) << "[ ]"; }
+        const auto unchanged = [&] {
+            return packs::ReadFileBytes(selectionFile.wstring()) == "[]" && packs::ReadFileBytes(backup) == "[ ]";
+        };
+        const auto lock = [](const std::filesystem::path& path) {
+            const auto h = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            Check(h != INVALID_HANDLE_VALUE, "cannot lock test manifest");
+            return winrt::handle(h);
+        };
+        auto staged = packs::Scan(root.wstring());
+        Check(staged.Toggle(0), "stage the candidate before its manifest becomes busy");
+        {
+            packs::Apartment apartment;
+            auto held = lock(manifest);
+            int scans = 0;
+            bool refused = false;
+            try
+            {
+                packs::SaveChecked(staged, [&] {
+                    ++scans;
+                    auto result = packs::ScanInApartment(root.wstring());
+                    held.close(); // A second scan would now succeed.
+                    return result;
+                });
+            }
+            catch (const packs::ScanError&) { refused = true; }
+            Check(refused && scans == 1 && unchanged(), "a transient manifest failure stops before PNG validation");
+        }
+        bool invalid = false;
+        try { packs::Save(root.wstring(), staged); } catch (const packs::TextureError&) { invalid = true; }
+        Check(invalid && unchanged(), "retry validates the recovered pack and rejects its corrupt PNG");
+        std::filesystem::remove(packsRoot / "Base/textures/blocks/stone.png");
+        for (int changed : {1, 2})
+        {
+            packs::Apartment apartment;
+            int scans = 0;
+            bool refused = false;
+            try
+            {
+                packs::SaveChecked(staged, [&] {
+                    auto result = packs::ScanInApartment(root.wstring());
+                    if (++scans == changed) result.entries.at(0).source += " ";
+                    return result;
+                });
+            }
+            catch (const packs::ScanError&) { refused = true; }
+            Check(refused && scans == changed && unchanged(), "both scans must match the staged manifest bytes");
+        }
+        std::filesystem::copy_file(manifest, duplicate);
+        {
+            auto held = lock(duplicate);
+            auto blocked = packs::Scan(root.wstring());
+            Check(!blocked.ready && !blocked.Toggle(0) && !blocked.CanApply() && blocked.Rows().size() == 1 &&
+                blocked.Rows().front() == L"Cannot read pack manifest   /   Reopen to retry",
+                "an unreadable duplicate cannot leave a partial inventory editable");
+            bool refused = false;
+            try { packs::Save(root.wstring(), staged); } catch (const packs::ScanError&) { refused = true; }
+            Check(refused && unchanged(), "a persistent manifest failure blocks saving an earlier request");
+        }
+        auto recovered = packs::Scan(root.wstring());
+        Check(recovered.ready && recovered.entries.size() == 3 && !recovered.Toggle(0) &&
+            !recovered.Toggle(1) && unchanged(), "the recovered duplicate disables both matching packs");
+        std::filesystem::remove(duplicate);
+        std::filesystem::remove(selectionFile);
+        std::filesystem::remove(backup);
+    }
+
     void TestMenuTabsAndPacks()
     {
         TemporaryToolkitConfig temp;
         const std::filesystem::path root = temp.Path() + L"-test";
         const auto shared = root / L"Minecraft Bedrock/Users/Shared/games/com.mojang";
         const auto packsRoot = shared / L"resource_packs";
+        std::filesystem::create_directories(packsRoot);
+        const auto empty = packs::Discover(root.wstring());
+        Check(empty.complete && empty.rows.size() == 2 && empty.rows.front() == L"Shared pack folders" &&
+            empty.rows.back() == L"No unpacked resource packs found", "a missing optional pack folder is allowed");
         std::filesystem::create_directories(packsRoot / "Base");
         std::filesystem::create_directories(packsRoot / "Incomplete");
         std::filesystem::create_directories(shared / L"development_resource_packs/Trial");
@@ -2661,15 +2923,116 @@ namespace
             "modules":[{"type":"resources","version":[1,0,0],"uuid":"77cc6043-008f-4702-b068-c12027a5abc6"}]
         })";
         std::ofstream(shared / "development_resource_packs/Trial/manifest.json") << "{}";
-        const auto rows = packs::Discover(root.wstring());
+        const auto interrupted = packs::Discover(root.wstring(), [](HANDLE, LPWIN32_FIND_DATAW) -> BOOL {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        });
+        Check(!interrupted.complete, "unexpected enumeration failure cannot finish a scan");
+        const auto rows = packs::Discover(root.wstring()).rows;
         Check(rows.size() == 4 && rows[1] == L"Development folder / Trial" &&
             rows[2] == L"Resource folder / Base" && rows[3] == L"Resource folder / Incomplete",
             "valid and incomplete manifests label only their folders and missing manifests stay hidden");
         std::filesystem::remove(shared / "development_resource_packs/Trial/manifest.json");
-        const auto retry = packs::Discover(root.wstring());
+        const auto retry = packs::Discover(root.wstring()).rows;
         Check(retry.size() == 3 && retry[1] == rows[2] && retry.back() == rows.back() && !std::filesystem::exists(shared / "global_resource_packs.json"),
             "loss of a candidate cannot mutate the saved selection or hide another directory");
+        const auto profileDir = root / "Minecraft Bedrock" / "Users" / "Test" / "games" / "com.mojang" / "minecraftpe";
+        std::filesystem::create_directories(profileDir);
+        const auto selectionFile = profileDir / "global_resource_packs.json";
+        TestSelectionOwnership(selectionFile);
+        TestPackShutdown(selectionFile);
+        std::fputs("Pack Switcher: scanning manifests\n", stderr);
+        auto selection = packs::Scan(root.wstring());
+        Check(selection.ready && selection.entries.size() == 2 && !selection.original &&
+            selection.Toggle(0) && !selection.Toggle(1), "only a valid unpacked resource pack can be staged");
+        std::fputs("Pack Switcher: reopening on a fresh worker\n", stderr);
+        const auto reopened = std::async(std::launch::async, [&] { return packs::Scan(root.wstring()); }).get();
+        Check(reopened.ready && reopened.entries.size() == 2 && reopened.entries[0].supported &&
+            reopened.entries[0].id == selection.entries[0].id, "a fresh worker can parse the same manifest");
+        std::fputs("Pack Switcher: checking texture rejection\n", stderr);
+        const auto textureDir = packsRoot / "Base/textures/blocks";
+        std::filesystem::create_directories(textureDir);
+        const auto stone = textureDir / "stone.png";
+        std::ofstream(stone, std::ios::binary) << "Not a PNG";
+        bool rejected = false;
+        try { packs::Save(root.wstring(), selection); } catch (const packs::TextureError&) { rejected = true; }
+        Check(rejected && !std::filesystem::exists(selectionFile), "corrupt texture rejected before writing");
+        TestPackScanCompleteness(root, packsRoot, selectionFile);
+        std::fputs("Pack Switcher: checking save and recovery\n", stderr);
+        auto selected = packs::Save(root.wstring(), selection);
+        const auto& selectedBytes = selected.bytes;
+        selected.Release();
+        auto active = packs::Scan(root.wstring());
+        Check(active.saved == selection.order && active.Toggle(0) && active.order.empty(),
+            "a newly selected pack can be turned off");
+        auto cleared = packs::Save(root.wstring(), active);
+        Check(cleared.bytes == "[]" && packs::ReadFileBytes(active.file + L".blt.bak") == selectedBytes &&
+            packs::Restore(active, cleared), "selection backup and checked restoration");
+        { std::ofstream(selectionFile) << "[]"; }
+        Check(!packs::Restore(selection, selected), "restoration respects a subsequent external edit");
+        const auto prefix = selectedBytes.substr(0, selectedBytes.size() - 1) + ",";
+        const std::string unlisted = R"({"pack_id":"773b3bb4-45ed-4126-93fa-972c24507b18","extra":"keep")";
+        for (const auto& invalid : {prefix + selectedBytes.substr(1), prefix + "{}]", prefix + unlisted + "}]",
+            prefix + unlisted + R"(,"version":[1,-1,0]}])"})
+        {
+            { std::ofstream(selectionFile) << invalid; }
+            const auto broken = packs::Scan(root.wstring());
+            Check(!broken.ready && !broken.CanApply() && broken.saved.empty() && broken.order.empty() &&
+                broken.Rows().front() == L"Cannot read saved pack selection",
+                "a duplicate or malformed second entry preserves the error without partial selection state");
+        }
+        const auto validUnlisted = unlisted + R"(,"version":[1,2,3]})";
+        { std::ofstream(selectionFile) << prefix << validUnlisted << "]"; }
+        auto mixed = packs::Scan(root.wstring());
+        Check(mixed.ready && mixed.saved.size() == 2 && mixed.Toggle(0),
+            "valid unlisted selections permit editing a discovered pack");
+        auto retained = packs::Save(root.wstring(), mixed);
+        retained.Release();
+        {
+            packs::Apartment apartment;
+            const auto rows = packs::json::JsonArray::Parse(packs::Decode(retained.bytes));
+            const auto row = rows.GetObjectAt(0);
+            Check(rows.Size() == 1 && packs::Text(row.GetNamedString(L"pack_id")) == mixed.saved[1] &&
+                row.GetNamedString(L"extra") == L"keep" && packs::Version(row) == L"[1,2,3]",
+                "saving preserves a valid unlisted pack's version and metadata");
+        }
+        std::filesystem::remove(selectionFile);
+        std::filesystem::copy_file(packsRoot / "Base/manifest.json", packsRoot / "Missing/manifest.json");
+        auto duplicate = packs::Scan(root.wstring());
+        Check(!duplicate.Toggle(0) && !duplicate.Toggle(2), "duplicate pack identity excluded");
+        bool stale = false;
+        try { packs::Save(root.wstring(), selection); } catch (...) { stale = true; }
+        Check(stale && !std::filesystem::exists(selectionFile), "stale inventory rejected before writing");
+        std::filesystem::remove(packsRoot / "Missing/manifest.json");
+        std::filesystem::create_directories(root / "Minecraft Bedrock/Users/Second/games/com.mojang/minecraftpe");
+        Check(!packs::Scan(root.wstring()).ready, "ambiguous account cannot be edited");
+        // Symbolic links require Developer Mode or the create-link privilege.
+        std::error_code linkError;
+        std::filesystem::create_directory_symlink(packsRoot / "Base", packsRoot / "Link", linkError);
+        if (!linkError)
+            Check(packs::Discover(root.wstring()).rows == retry, "a linked pack directory is excluded");
+        else
+            std::cout << "Skipped pack directory link test: " << linkError.value() << '\n';
+        std::filesystem::create_symlink(packsRoot / "Base/manifest.json", packsRoot / "Missing/manifest.json", linkError);
+        if (!linkError)
+            Check(packs::Discover(root.wstring()).rows == retry, "a linked manifest is excluded");
+        else
+            std::cout << "Skipped manifest link test: " << linkError.value() << '\n';
+        // Keep the fixture within the Win32 path budget even under long worktree paths.
+        const auto overhead = (packsRoot / "Z/manifest.json").native().size();
+        const std::wstring longName((std::min<size_t>)(96, MAX_PATH > overhead ? MAX_PATH - overhead : 1), L'Z');
+        std::filesystem::create_directories(packsRoot / longName);
+        std::ofstream(packsRoot / longName / "manifest.json") << "invalid";
+        const auto withLongName = packs::Discover(root.wstring()).rows;
+        Check(withLongName.size() == 4 && withLongName.back() == L"Resource folder / " + longName,
+            "a long folder label with malformed content is still only a discovery result");
+        for (int i = 0; i < 260; ++i)
+            std::ofstream(packsRoot / std::to_wstring(i)) << "junk";
+        const auto limited = packs::Discover(root.wstring());
+        Check(!limited.complete && limited.rows.front() == empty.rows.front() && limited.rows.back() == L"Scan limit reached",
+            "non-pack entries also consume the shared scan budget");
         std::filesystem::remove_all(root);
+        std::fputs("Pack Switcher: checking menu input\n", stderr);
         Navigation packPage;
         packPage.Show(Page::Packs);
         packPage.packRows = 10;
@@ -2700,6 +3063,98 @@ namespace
         press(VK_RETURN);
         Check(g_menuNavigation.page == Page::Home && !g_menuScroll, "Enter returns Home from the last pack row");
         g_scanPacks.store(false);
+        g_packFolders.clear();
+        CloseMenu();
+
+        ClearMenuFrame();
+        g_menuSize = {1280, 720};
+        g_menuOpen.store(true);
+        g_menuNavigation.Show(Page::Packs);
+        g_packSelection = selection;
+        g_packSelection.entries[1].supported = true;
+        g_packSelection.entries[1].id = L"second";
+        g_packFolders = g_packSelection.Rows();
+        g_menuNavigation.packRows = int(g_packFolders.size());
+        g_packFocus = -1;
+        const auto initial = FixtureInput(0, 1);
+        const auto& layout = initial.geometry->layout;
+        const auto click = [&](const MenuInput& input, int row, bool right = false) {
+            UseMenuMouseEvent({right ? MenuMouseEvent::Right : MenuMouseEvent::Left,
+                int(layout.viewport.X + 20), int(layout.viewport.Y + row * layout.rowPitch + 10), 0, input});
+        };
+        click(initial, 2);
+        click(initial, 2);
+        Check(g_packSelection.order.size() == 2 && g_packSelection.order.front() == L"second",
+            "the first click stages an enable and the stale second click is discarded");
+        click(FixtureInput(0, 1), 1, true);
+        Check(g_packSelection.order.back() == L"second", "right click promotes an active pack");
+        press(VK_RIGHT);
+        Check(g_packSelection.order.front() == L"second", "Right lowers priority");
+        press(VK_LEFT);
+        Check(g_packSelection.order.back() == L"second", "Left raises priority");
+        g_packApplying.store(true);
+        click(FixtureInput(0, 1), 2);
+        const int px = int(layout.viewport.X + 20), py = int(layout.viewport.Y + 10);
+        Check(FixtureInput(0, 1).PackAt(px, py, 1280, 720) < 0, "applying is read-only for the cursor");
+        g_packApplying.store(false);
+        Check(g_packSelection.order.size() == 2, "an applying selection cannot be edited");
+        g_packSelection.entries.resize(9);
+        g_packFolders = g_packSelection.Rows();
+        g_menuNavigation.packRows = int(g_packFolders.size());
+        g_packFocus = 0;
+        g_menuHasSelection = true;
+        const bool exact = std::exchange(g_autoReqExactBuild, false);
+        const bool verified = std::exchange(g_minecraftGameUpdateReplacementVerified, true);
+        Check(MenuView().packs.front() == L"Switching unavailable on this build" &&
+            FixtureInput(0, 1).PackAt(px, py, 1280, 720) < 0, "the unsupported build warning is inactive");
+        g_autoReqExactBuild = true;
+        const auto focused = FixtureInput(0, 1);
+        Check(focused.PackAt(px, py, 1280, 720) == 0 &&
+            focused.PackAt(px, int(py + layout.rowPitch), 1280, 720) == 1 &&
+            focused.PackAt(px, int(py + 3 * layout.rowPitch), 1280, 720) < 0 &&
+            focused.PackAt(px, int(layout.viewport.Y + (layout.rowHeight + layout.rowPitch) / 2), 1280, 720) < 0 &&
+            focused.PackAt(px, int(layout.viewport.Y - 1), 1280, 720) < 0 &&
+            focused.PackAt(px, py, 1281, 720) < 0, "only actionable visible pack rows request a hand");
+        auto moving = FixtureInput(0, .35f);
+        moving.presentedOffset = .5f;
+        const int shifted = int(640 + (px + PageTravel(.5f) * layout.panel.Width - 640) * MenuScale(.35f));
+        const int scaled = int(360 + (py - 360) * MenuScale(.35f));
+        Check(moving.PackAt(shifted, scaled, 1280, 720) == 0 &&
+            moving.PackAt(shifted - 32, scaled, 1280, 720) < 0, "pack cursor uses presented scale and offset");
+        UseMenuMouseEvent({MenuMouseEvent::Wheel, px, py, -2 * WHEEL_DELTA, focused});
+        Check(g_packFocus == -1 && g_menuScrollTarget > WHEEL_DELTA, "wheel clears the departing Apply focus");
+        ApplyMenuKey(VK_RETURN, false, focused);
+        Check(!g_packApplying && g_menuNavigation.page == Page::Packs, "queued Enter cannot apply after a wheel scroll");
+        SetMenuScroll(2 * WHEEL_DELTA);
+        g_packFocus = 0;
+        press(VK_RETURN);
+        Check(!g_packApplying, "offscreen Apply cannot be activated even with retained focus");
+        SetMenuScroll(0);
+        g_packFocus = 1;
+        const auto previousFocus = FixtureInput(0, 1);
+        press(VK_UP);
+        ApplyMenuKey(VK_RETURN, false, previousFocus);
+        Check(!g_packApplying && g_packFocus == 0, "Apply waits for a frame showing the new focus");
+        press(VK_RETURN);
+        Check(g_packApplying && g_packRequest.phase == packs::Phase::Requested &&
+            g_requestedPacks.order == g_packSelection.order, "Enter requests a visible focused Apply");
+        g_packRequest.phase = packs::Phase::Idle;
+        g_packApplying = false;
+        g_requestedPacks = {};
+        g_packFolders = g_packSelection.Rows();
+        click(FixtureInput(0, 1), 0);
+        Check(g_packApplying && g_packRequest.phase == packs::Phase::Requested &&
+            g_requestedPacks.order == g_packSelection.order, "a visible Apply click requests the staged selection");
+        g_packRequest.phase = packs::Phase::Idle;
+        g_packApplying = false;
+        g_requestedPacks = {};
+        g_autoReqExactBuild = exact;
+        g_minecraftGameUpdateReplacementVerified = verified;
+        g_packSelection.ready = false;
+        Check(!MenuView().canApply && FixtureInput(0, 1).PackAt(px, py, 1280, 720) < 0,
+            "unreadable saved selection has no Apply accent or cursor");
+        g_packSelection = {};
+        g_packFocus = -1;
         g_packFolders.clear();
         CloseMenu();
 
@@ -6535,6 +6990,7 @@ int wmain(int argc, wchar_t** argv)
     {
         g_gameModuleBase = 0x10000000; // Synthetic profile; no game addresses are accessed.
         g_supportedBuild = true;
+        std::fputs("Running settings, input and worker tests\n", stderr);
         TestToolkitConfig();
         TestMenuIniEdit();
         TestMenuHookRecovery();
@@ -6565,6 +7021,7 @@ int wmain(int argc, wchar_t** argv)
         Check(GameInputReady(false), "a later V2 reading completes startup");
         g_keysV0 = g_keysV2 = {};
         g_mouseReadingV0 = g_mouseReadingV2 = {};
+        std::fputs("Running menu presentation tests\n", stderr);
         TestMenuBlur();
         TestPresentationClock();
         TestCommittedMenuBlur();
@@ -6578,7 +7035,10 @@ int wmain(int argc, wchar_t** argv)
         TestIdleMenuOverlay();
         g_menuPainter.Stop();
         TestMenuCommitFocusLoss();
+        std::fputs("Running menu tab and pack tests\n", stderr);
+        TestDeferredPackChecks();
         TestMenuTabsAndPacks();
+        std::fputs("Running menu navigation and overlay tests\n", stderr);
         TestHomeScroll();
         TestSuspendedMenuScroll();
         TestPresentedMenuOpening();
@@ -6595,6 +7055,7 @@ int wmain(int argc, wchar_t** argv)
         TestFpsHookSafety();
         TestMouseReadingLifetime();
         TestScreenInput();
+        std::fputs("Running Zoom transition and wheel tests\n", stderr);
         TestZoomTransitionInterpolation();
         TestZoomMouseSensitivityInterpolation();
         TestAutoReqLogging();
@@ -6681,6 +7142,7 @@ int wmain(int argc, wchar_t** argv)
                     "cursor motion is never captured by wheel filter");
             }
         }
+        std::fputs("Running FOV discovery and restore tests\n", stderr);
         {
             std::array<unsigned char, 64> data{};
             const uintptr_t expected = 0x1122334455667788;

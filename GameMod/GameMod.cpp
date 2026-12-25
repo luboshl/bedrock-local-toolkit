@@ -38,7 +38,8 @@
 #include "SneakBinding.h"
 #include "AutoReqProfile.h"
 #include "AutoReqRuntime.h"
-#include "PackInventory.h"
+#include "PackSelection.h"
+#include "PackSwitcher.h"
 #include "DiagnosticWriter.h"
 #include "ToolkitIni.h"
 #include "FpsCounter.h"
@@ -555,6 +556,7 @@ namespace
                 // Windows selects caption and sizing cursors in the nonclient area.
                 const bool clickable = inside && hand_ &&
                     (input.Hit(point.x, point.y, client.right, client.bottom) >= 0 ||
+                     input.PackAt(point.x, point.y, client.right, client.bottom) >= 0 ||
                      input.TabAt(point.x, point.y, client.right, client.bottom) >= 0);
                 const auto cursor = clickable ? hand_ : arrow_;
                 if (!GetCursor() || (inside && GetCursor() != cursor)) SetCursor(cursor);
@@ -626,7 +628,8 @@ namespace
 
         QueuedMenuKey(int value) : key(value)
         {
-            if (key == VK_RETURN || key == VK_APPS || key == VK_TAB) input = menupresent::presentedMenu.Read();
+            if (key == VK_RETURN || key == VK_APPS || key == VK_TAB || key == VK_LEFT || key == VK_RIGHT)
+                input = menupresent::presentedMenu.Read();
         }
     };
     std::deque<QueuedMenuKey> g_menuKeysPending;
@@ -2942,6 +2945,43 @@ namespace
         }
     }
 
+    packs::Request g_packRequest;
+    packs::Runtime g_packRuntime;
+    std::atomic<bool> g_packApplying{false};
+
+    void UpdatePacks(uintptr_t game, uintptr_t caller)
+    {
+        using packs::Phase;
+        auto& request = g_packRequest;
+        auto phase = request.phase.load();
+        if (phase != Phase::Requested && phase != Phase::Written && phase != Phase::Resuming) return;
+        if (caller != g_gameModuleBase + fpsprofile::kUpdateCallerRva +
+            fpsprofile::kUpdateCallOffset + fpsprofile::kUpdateCallLength) return;
+        const char* reason = "packs-session-changed";
+        const HWND host = menupresent::window.load();
+        uintptr_t instance{};
+        const bool valid = g_autoReqExactBuild && g_workerState == WorkerActive &&
+            host && GetWindowThreadProcessId(host, nullptr) == GetCurrentThreadId() &&
+            nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
+                fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
+            nametag::Matches(g_gameModuleBase + fpsprofile::kMinecraftGameUpdateRva,
+                g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size()) &&
+            request.client == screens::client.load() && screens::Type(request.client, screens::kClientVtableRva) &&
+            screens::Read(request.client + screens::kClientGameOffset, instance) && instance == game &&
+            (phase == Phase::Resuming || (g_menuOpen.load() && MenuFocused(host) && screens::AllowsShortcuts()));
+        const auto next = valid ? g_packRuntime.Advance(request, g_gameModuleBase, game, reason) :
+            (phase == Phase::Resuming ? Phase::TimedOut : Phase::Refused);
+        if (next == phase) return;
+        if (!g_statusLogPath.empty())
+        {
+            char line[120]{};
+            const int length = sprintf_s(line, "event=%s time_ms=%llu\r\n", reason, GetTickCount64());
+            g_diagnosticWriter.Submit(g_statusLogPath.c_str(), line, size_t(length));
+        }
+        request.phase.store(next);
+        g_fpsCounter.RequestSettingsPoll();
+    }
+
     void __fastcall CountMinecraftGameUpdate(void* game)
     {
         InterlockedIncrement(&g_fpsHookCallbacks);
@@ -2950,6 +2990,7 @@ namespace
         if (original != nullptr)
         {
             original(game);
+            if (g_packApplying.load()) UpdatePacks(reinterpret_cast<uintptr_t>(game), reinterpret_cast<uintptr_t>(_ReturnAddress()));
             if (g_autoReq.Requested()) CheckAutoReqUpdate(game, reinterpret_cast<uintptr_t>(_ReturnAddress()));
         }
         InterlockedDecrement(&g_fpsHookCallbacks);
@@ -4664,17 +4705,83 @@ namespace
     std::optional<LiveSettings> g_pendingSettings;
 
     std::atomic<bool> g_scanPacks{false};
-    std::optional<std::vector<std::wstring>> g_pendingPacks;
+    std::optional<packs::Selection> g_pendingPacks;
+    packs::Selection g_packSelection, g_requestedPacks;
+    packs::SavedSelection g_writtenPacks;
     std::vector<std::wstring> g_packFolders;
+    int g_packFocus = -1;
+    uint64_t g_packRevision = 0;
+
+    // Called after the update hook and settings poller drain. A late update can
+    // refuse a saved request after the poller has already stopped.
+    bool RestoreUndispatchedPacks(packs::Phase phase, const packs::Selection& before, packs::SavedSelection& written)
+    {
+        written.Release();
+        return (phase == packs::Phase::Written || phase == packs::Phase::Refused) &&
+            packs::Restore(before, written);
+    }
+
+    // This poller owns all manifest reads, JSON and selection changes during operation.
+    void PollPacks()
+    {
+        using packs::Phase;
+        auto phase = g_packRequest.phase.load();
+        if (phase == Phase::Requested || phase == Phase::Written) return;
+        // The game publishes its next phase after returning from the loader.
+        // Release the read guard on this thread, including on refusal or failure.
+        g_writtenPacks.Release();
+        if (phase == Phase::Resuming) return;
+        if (phase == Phase::Idle && !g_scanPacks.exchange(false)) return;
+        const auto root = packs::Roaming();
+        const wchar_t* saveError = L"Selection changed or could not be saved";
+        if (phase == Phase::Save)
+        {
+            try
+            {
+                if (g_workerState == WorkerActive)
+                {
+                    g_writtenPacks = packs::Save(root, g_requestedPacks, [] {
+                        return g_workerState != WorkerActive || !g_menuOpen.load();
+                    });
+                    g_packRequest.phase.store(Phase::Written);
+                    return;
+                }
+            }
+            catch (const packs::TextureError&) { saveError = L"Cannot load pack textures   /   Check PNG files and size"; }
+            catch (const packs::ScanError&) { saveError = L"Pack scan failed or changed   /   Try again"; }
+            catch (...) {}
+        }
+        packs::Selection result;
+        try
+        {
+            const bool recover = (phase == Phase::Refused || phase == Phase::Failed) && !g_writtenPacks.bytes.empty();
+            const bool restored = recover && packs::Restore(g_requestedPacks, g_writtenPacks);
+            result = packs::Scan(root);
+            if (phase == Phase::Finished) result.status = L"Graphics resumed   /   Check textures";
+            if (phase == Phase::Refused) result.status = L"Cannot switch here   /   Check game status";
+            if (phase == Phase::Save && result.ready) result.status = saveError;
+            if (phase == Phase::Failed || phase == Phase::TimedOut)
+            {
+                result.ready = false;
+                result.status = L"Reload failed   /   Restart Minecraft";
+            }
+            if (recover && !restored) result.status = L"Check saved packs in Global Resources";
+        }
+        catch (...) { result.status = L"Pack selection unavailable"; }
+        std::lock_guard lock(g_liveSettingsMutex);
+        if (phase == Phase::Idle && g_packApplying.load()) return;
+        g_pendingPacks = std::move(result);
+        if (phase != Phase::Idle)
+        {
+            g_writtenPacks = {};
+            g_requestedPacks = {};
+            g_packRequest.phase.store(Phase::Idle);
+        }
+    }
 
     void PollLiveSettings(const std::wstring& path)
     {
-        if (g_scanPacks.exchange(false))
-        {
-            auto folders = packs::Discover();
-            std::lock_guard lock(g_liveSettingsMutex);
-            g_pendingPacks = std::move(folders);
-        }
+        PollPacks();
         // Native bindings can change independently of the toolkit INI.
         PollSneakBinding([] { return sneak::LoadBinding(); });
         static WIN32_FILE_ATTRIBUTE_DATA previous{};
@@ -4798,7 +4905,11 @@ namespace
             if (!lock.owns_lock()) return;
             if (g_pendingPacks)
             {
-                g_packFolders = std::move(*g_pendingPacks);
+                g_packSelection = std::move(*g_pendingPacks);
+                g_packFolders = g_packSelection.Rows();
+                ++g_packRevision;
+                g_packFocus = -1;
+                g_packApplying.store(false);
                 g_pendingPacks.reset();
                 if (g_menuNavigation.page == Page::Packs)
                 {
@@ -5550,7 +5661,9 @@ namespace
         if (g_menuNavigation.page == Page::Packs)
         {
             g_menuNavigation.packRows = int(g_packFolders.size());
-            g_scanPacks.store(true);
+            g_packFocus = -1;
+            ++g_packRevision;
+            if (!g_packApplying.load()) g_scanPacks.store(true);
             g_fpsCounter.RequestSettingsPoll();
         }
         const auto& returning = ChangingMenuPage() ? g_outgoingPage : g_displayedPage;
@@ -5593,6 +5706,36 @@ namespace
         g_switchMotion.Resume(g_menuFrameTime, now);
         g_menuFrameTime = now;
         g_menuOpen.store(true);
+    }
+
+    void ActivatePackRow(int row, int move, uint64_t revision)
+    {
+        if (revision != g_packRevision || g_packApplying.load() || !g_packSelection.ready ||
+            row < 0 || row >= int(g_packFolders.size())) return;
+        auto& selection = g_packSelection;
+        if (row == 0)
+        {
+            if (move || selection.order == selection.saved) return;
+            std::lock_guard lock(g_liveSettingsMutex);
+            if (g_pendingPacks || g_scanPacks.load()) return;
+            if (!g_autoReqExactBuild || !g_minecraftGameUpdateReplacementVerified) return;
+            g_requestedPacks = selection;
+            g_packRequest.client = screens::client.load();
+            g_packRequest.phase.store(packs::Phase::Requested);
+            g_packApplying.store(true);
+            g_packFolders.front() = L"Applying packs...   /   Keep this menu open";
+            g_packFocus = 0;
+            SetMenuScroll(0);
+        }
+        else
+        {
+            if (!(move ? selection.Move(row - 1, move) : selection.Toggle(row - 1))) return;
+            g_packFolders = selection.Rows();
+            g_packFocus = row;
+        }
+        ++g_packRevision;
+        g_menuOverlay.Invalidate();
+        g_menuDirty = true;
     }
 
     void ApplyMenuKey(int key, bool fpsReady, const MenuInput& input = menupresent::presentedMenu.Read(),
@@ -5669,8 +5812,28 @@ namespace
             // Tab and dismissal remain available on pages without controls.
             if (g_menuNavigation.Items().empty()) return;
             g_menuKeyboardSelection = true;
-            // Inventory entries are read-only. Scroll the viewport while
-            // keeping Enter on the fixed return-to-Home avatar.
+            if (g_menuNavigation.page == Page::Packs && g_packSelection.ready && !g_packApplying.load() &&
+                !ChangingMenuPage() && !g_pendingNavigation)
+            {
+                if (key == VK_UP || key == VK_DOWN)
+                {
+                    g_packFocus = std::clamp(g_packFocus + (key == VK_DOWN ? 1 : -1), -1, int(g_packFolders.size()) - 1);
+                    const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
+                    const int first = int(layout.scroll / WHEEL_DELTA);
+                    SetMenuScroll(float(std::clamp(first, (std::max)(0, g_packFocus - layout.slots + 1),
+                        (std::max)(0, g_packFocus)) * WHEEL_DELTA));
+                    g_menuHasSelection = true;
+                    g_menuDirty = true;
+                    return;
+                }
+                if (g_packFocus >= 0)
+                {
+                    if (key != VK_APPS && input.FocusedPack(g_packFocus))
+                        ActivatePackRow(g_packFocus, key == VK_LEFT ? -1 : key == VK_RIGHT ? 1 : 0, input.geometry->packRevision);
+                    return;
+                }
+            }
+            // Keep the warning and folder list scrollable on unsupported profiles.
             if (g_menuNavigation.page == Page::Packs && (key == VK_UP || key == VK_DOWN))
             {
                 const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
@@ -5763,11 +5926,22 @@ namespace
         };
         const auto binding = g_sneakBinding.load();
         view.values[MenuAutoReq] = L"Offline only";
-        view.values[MenuPacks] = L"Browse packs only";
+        view.values[MenuPacks] = L"Global resources";
         if (view.navigation.page == Page::Packs)
         {
             view.packs = g_packFolders;
-            if (view.packs.empty()) view.packs = {L"Live switching unavailable", L"Looking for pack folders..."};
+            view.packRevision = g_packRevision;
+            view.packFocus = g_packFocus;
+            if (g_packSelection.ready && !g_packApplying.load())
+            {
+                const bool changed = g_packSelection.CanApply();
+                view.canApply = changed && g_autoReqExactBuild && g_minecraftGameUpdateReplacementVerified;
+                if (changed && !view.canApply && !view.packs.empty())
+                    view.packs.front() = L"Switching unavailable on this build";
+                view.packActions.push_back(view.canApply);
+                for (const auto& entry : g_packSelection.entries) view.packActions.push_back(entry.supported);
+            }
+            if (view.packs.empty()) view.packs = {L"Looking for pack folders..."};
         }
         view.enabled[MenuAutoReq] = g_zoomConfig.autoReq.enabled;
         view.enabled[SneakEnabled] = view.enabled[MenuSneak] = g_sneakEnabled;
@@ -6044,11 +6218,24 @@ namespace
                 if (reversal) g_menuScrollVelocity = 0;
                 // Do not activate a stale selection after scrolling it out of view.
                 if (frame.page == Page::Home) g_menuHasSelection = false;
+                if (frame.page == Page::Packs && g_packFocus >= 0 &&
+                    (g_packFocus * WHEEL_DELTA < target || (g_packFocus + 1 - layout.slots) * WHEEL_DELTA > target))
+                {
+                    g_packFocus = -1;
+                    g_menuHasSelection = false;
+                    g_menuDirty = true;
+                }
                 g_menuScrollTarget = target;
             }
         }
         else
         {
+            const int packRow = input.PackAt(event.x, event.y, width, height);
+            if (packRow >= 0)
+            {
+                ActivatePackRow(packRow, event.kind == MenuMouseEvent::Right ? -1 : 0, frame.packRevision);
+                return;
+            }
             const int hit = input.Hit(event.x, event.y, width, height);
             if (hit < 0) return;
 
@@ -7076,8 +7263,12 @@ namespace
         }
 
         FlushZoomStatusLogs();
+        // The game owns queued resume tasks. No toolkit callback is queued.
+        // If shutdown won between saving and dispatch, undo only our own file.
+        while (!g_fpsCounter.FinishShutdown()) waitForRestoration();
+        RestoreUndispatchedPacks(g_packRequest.phase.load(), g_requestedPacks, g_writtenPacks);
         g_diagnosticWriter.BeginShutdown();
-        while (!g_diagnosticWriter.FinishShutdown() || !g_fpsCounter.FinishShutdown())
+        while (!g_diagnosticWriter.FinishShutdown())
         {
             // Never unload while the writer still executes module code.
             MSG diagnosticMessage{};

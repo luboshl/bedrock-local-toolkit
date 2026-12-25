@@ -253,6 +253,10 @@ namespace clientmenu
         float DisplayProgress(Control key) const { return sliderPosition[key].value_or(progress[key]); }
         std::optional<float> tabPosition;
         std::vector<std::wstring> packs;
+        std::vector<bool> packActions;
+        uint64_t packRevision = 0;
+        int packFocus = -1;
+        bool canApply = false;
         float valueScale[BlurStrength + 1]{};
         std::wstring values[BlurStrength + 1];
         bool enabled[BlurStrength + 1]{};
@@ -629,14 +633,24 @@ namespace clientmenu
                         auto row = layout.viewport;
                         row.Height = layout.rowHeight;
                         row.Y -= layout.scroll * layout.rowPitch / WHEEL_DELTA;
+                        int index = -1;
                         for (const auto& line : view.packs)
                         {
+                            ++index;
                             if (row.Y >= layout.viewport.GetBottom()) break;
                             if (row.GetBottom() <= layout.viewport.Y) { row.Y += layout.rowPitch; continue; }
                             box(row, row.Height * .28f, controlFill);
+                            if (index == view.packFocus)
+                            {
+                                GraphicsPath outline;
+                                Rounded(outline, row, row.Height * .28f);
+                                Pen pen(accent, row.Height * .055f);
+                                graphics.DrawPath(&pen, &outline);
+                            }
                             auto inner = row;
                             inner.Inflate(-row.Height * .24f, 0);
-                            text(line, inner, layout.fontSize, StringAlignmentNear, white);
+                            text(line, inner, layout.fontSize, StringAlignmentNear,
+                                (index == 0 && view.canApply) || line.rfind(L"On  #", 0) == 0 ? accent : white);
                             row.Y += layout.rowPitch;
                         }
                     }

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "diagnostics"))
-from InspectBuildProfile import auto_req_evidence, inspect
+from InspectBuildProfile import auto_req_evidence, inspect, pack_switcher_evidence
 
 
 class BuildComparisonTests(unittest.TestCase):
@@ -37,6 +37,7 @@ class BuildComparisonTests(unittest.TestCase):
         self.assertEqual(result["sizeOfImage"], "0x149C6000")
         self.assertEqual(result["checks"], [])
         self.assertNotIn("autoReq", result)
+        self.assertNotIn("packSwitcher", result)
         self.assertFalse(result["portedProfilesMatch"])
 
     def test_supported_identity_with_incomplete_profiles_fails(self):
@@ -54,6 +55,39 @@ class BuildComparisonTests(unittest.TestCase):
         self.assertFalse(matches["Camera call destination"])
         self.assertFalse(result["autoReq"]["staticEvidenceMatches"])
         self.assertFalse(result["autoReq"]["liveBindingAvailable"])
+        self.assertFalse(result["packSwitcher"]["staticEvidenceMatches"])
+
+    def test_pack_evidence_rejects_missing_or_changed_instructions(self):
+        # Independent samples from the retail image, including a branch target,
+        # a separate output, and a wait that can skip the queue entirely.
+        samples = {
+            0x1A08AEC: bytes.fromhex("45 84 f6 0f 84 08 01 00 00"),
+            0x2DE43B7: bytes.fromhex("4c 8d 85 b8 00 00 00 4c 8d 8d 10 01 00 00 48 89 f9 "
+                                    "48 89 9d 98 01 00 00 48 89 da e8 69 48 c2 fe"),
+            0x1219534: bytes.fromhex("48 8b 91 a8 06 00 00 b8 01 00 00 00 48 85 d2 0f 84 "
+                                    "d3 00 00 00 48 83 7a 40 00 0f 85 c8 00 00 00"),
+            0x1219595: bytes.fromhex("ba 06 00 00 00 e8 91 e3 95 00"),
+            0x1218BA9: bytes.fromhex("e8 12 0d 0f 02"),
+            0x3309972: bytes.fromhex("8b 81 fc 00 00 00 83 f8 01 83 d0 00 89 81 fc 00 00 00"),
+            0x12A92D0: bytes.fromhex("41 b8 06 00 00 00 e8 25 d6 8c 00"),
+            0x12A972E: bytes.fromhex("41 b8 07 00 00 00 e8 c7 d1 8c 00"),
+            0x10347828: struct.pack("<Q", 0x1412474C0),
+            0x105DBD88: struct.pack("<Q", 0x147984220),
+            0x1034C560: struct.pack("<Q", 0x1412C4FE0),
+            0x10865E83: b"onResumeWaitReloadTexturesAtlas\0",
+        }
+
+        def matches():
+            result = pack_switcher_evidence(lambda address, size: samples.get(address), 0x140000000)
+            self.assertFalse(result["staticEvidenceMatches"])
+            return {int(c["rva"], 16) for c in result["checks"] if c["matches"]}
+
+        self.assertEqual(matches(), set(samples))
+        for site, original in list(samples.items()):
+            for bad in (None, original[:-1], original[:-1] + bytes([original[-1] ^ 1])):
+                samples[site] = bad
+                self.assertEqual(matches(), set(samples) - {site})
+            samples[site] = original
 
     def test_auto_req_evidence_detects_changed_binding_and_call(self):
         memory = {}

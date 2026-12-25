@@ -6,6 +6,7 @@
 #pragma comment(lib, "windowscodecs.lib")
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <cstring>
 #include <optional>
 #include <set>
 #pragma comment(lib, "windowsapp.lib")
@@ -14,6 +15,72 @@ namespace packs
 {
     namespace json = winrt::Windows::Data::Json;
     using Text = std::wstring;
+
+    struct FileIdentity
+    {
+        FILE_ID_INFO info{};
+
+        static FileIdentity Read(HANDLE file)
+        {
+            FileIdentity result;
+            if (!GetFileInformationByHandleEx(file, FileIdInfo, &result.info, sizeof(result.info)))
+                throw std::runtime_error("File identity unavailable");
+            return result;
+        }
+
+        bool operator==(const FileIdentity& other) const
+        {
+            return info.VolumeSerialNumber == other.info.VolumeSerialNumber &&
+                !std::memcmp(&info.FileId, &other.info.FileId, sizeof(info.FileId));
+        }
+    };
+
+    // Keep the verified local profile stable for the lifetime of a file operation.
+    struct ProfileScope
+    {
+        std::vector<winrt::handle> directories;
+        std::vector<FileIdentity> identities;
+        Text file;
+
+        explicit ProfileScope(const Text& path)
+        {
+            if (path.size() < 4 || path[1] != L':' || path[2] != L'\\' ||
+                path.find_first_of(L"/:", 3) != Text::npos || path.find(L'\0') != Text::npos)
+                throw std::runtime_error("Unsupported profile path");
+            wchar_t volume[MAX_PATH]{};
+            const auto root = path.substr(0, 3);
+            if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED ||
+                !GetVolumeNameForVolumeMountPointW(root.c_str(), volume, MAX_PATH))
+                throw std::runtime_error("Profile volume unavailable");
+            file = volume;
+            size_t start = 3;
+            for (;;)
+            {
+                const auto h = CreateFileW(file.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("Profile unavailable");
+                winrt::handle directory(h);
+                BY_HANDLE_FILE_INFORMATION info{};
+                if (!GetFileInformationByHandle(h, &info) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                    (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    throw std::runtime_error("Invalid profile directory");
+                identities.push_back(FileIdentity::Read(h));
+                directories.push_back(std::move(directory));
+                const auto end = path.find(L'\\', start);
+                const auto component = path.substr(start, end - start);
+                if (component.empty() || component.back() == L'.' || component.back() == L' ')
+                    throw std::runtime_error("Invalid profile path");
+                if (file.back() != L'\\') file += L'\\';
+                file += component;
+                if (end == Text::npos)
+                {
+                    if (component != L"global_resource_packs.json") throw std::runtime_error("Invalid selection path");
+                    break;
+                }
+                start = end + 1;
+            }
+        }
+    };
 
     struct Entry
     {
@@ -25,6 +92,8 @@ namespace packs
     struct Selection
     {
         Text file;
+        std::vector<FileIdentity> profile;
+        FileIdentity source;
         std::optional<std::string> original;
         std::vector<Entry> entries;
         std::vector<Text> saved, order;
@@ -95,7 +164,8 @@ namespace packs
         return bytes;
     }
 
-    inline std::optional<std::string> ReadFileBytes(const Text& path, DWORD limit = 256 * 1024)
+    inline std::optional<std::string> ReadFileBytes(const Text& path, DWORD limit = 256 * 1024,
+        FileIdentity* identity = nullptr)
     {
         const auto h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -105,7 +175,16 @@ namespace packs
             throw std::runtime_error("Cannot open file");
         }
         winrt::handle file(h);
-        return ReadHandleBytes(h, limit);
+        if (identity) *identity = FileIdentity::Read(h);
+        return ReadHandleBytes(h, limit, identity != nullptr);
+    }
+
+    inline void ReadSelection(Selection& result)
+    {
+        ProfileScope scope(result.file);
+        result.profile = scope.identities;
+        result.source = {};
+        result.original = ReadFileBytes(scope.file, 256 * 1024, &result.source);
     }
 
     inline Text ProfileFile(const Text& users)
@@ -209,7 +288,7 @@ namespace packs
         if (result.file.empty()) { result.status = L"Need one local Minecraft profile"; return result; }
         try
         {
-            result.original = ReadFileBytes(result.file);
+            ReadSelection(result);
             const auto saved = result.original ? json::JsonArray::Parse(Decode(*result.original)) : json::JsonArray();
             std::set<Text> seen;
             std::vector<Text> ids;
@@ -249,8 +328,10 @@ namespace packs
         std::optional<std::string> previous;
         static constexpr DWORD limit = 256 * 1024;
 
-        SelectionFile(const Text& path, const std::optional<std::string>& expected) : previous(expected)
+        SelectionFile(const ProfileScope& scope, const std::optional<std::string>& expected, bool backup = false)
+            : previous(expected)
         {
+            const auto path = backup ? scope.file + L".blt.bak" : scope.file;
             const auto h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
                 expected ? OPEN_EXISTING : CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot lock selection");
@@ -282,18 +363,75 @@ namespace packs
         }
     };
 
-    inline bool ReplaceSelection(const Text& path, const std::optional<std::string>& expected,
-        const std::string& bytes, const Text& backup)
+    struct SavedSelection
     {
-        if (bytes.size() > SelectionFile::limit) return false;
-        SelectionFile target(path, expected);
-        std::optional<SelectionFile> copy;
-        if (expected && !backup.empty())
+        std::string bytes;
+        FileIdentity identity;
+        std::optional<ProfileScope> scope;
+        winrt::handle reader;
+
+        void Release()
         {
-            copy.emplace(backup, ReadFileBytes(backup));
-            if (!copy->Change(*expected)) return false;
+            reader.close();
+            scope.reset();
         }
-        return target.Change(bytes);
+
+        // Only the settings worker opens the guard. Publish Written only after
+        // the loader can read exactly the selection that the worker committed.
+        void Guard(ProfileScope&& profile)
+        {
+            const auto h = CreateFileW(profile.file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("Selection busy");
+            winrt::handle guard(h);
+            if (!(FileIdentity::Read(h) == identity) || ReadHandleBytes(h, SelectionFile::limit, true) != bytes)
+                throw std::runtime_error("Selection changed before dispatch");
+            scope.emplace(std::move(profile));
+            reader = std::move(guard);
+        }
+    };
+
+    inline bool Restore(const Selection& before, SavedSelection& written)
+    {
+        written.Release();
+        if (written.bytes.empty()) return false;
+        try
+        {
+            ProfileScope scope(before.file);
+            if (scope.identities != before.profile) return false;
+            SelectionFile target(scope, written.bytes);
+            if (!(FileIdentity::Read(target.file.get()) == written.identity)) return false;
+            return before.original ? target.Change(*before.original) : target.Remove();
+        }
+        catch (...) { return false; }
+    }
+
+    inline SavedSelection ReplaceSelection(const Selection& before, std::string bytes)
+    {
+        if (bytes.empty() || bytes.size() > SelectionFile::limit) throw std::runtime_error("Invalid selection size");
+        ProfileScope scope(before.file);
+        if (scope.identities != before.profile) throw std::runtime_error("Profile changed");
+        SavedSelection saved;
+        saved.bytes = std::move(bytes);
+        {
+            SelectionFile target(scope, before.original);
+            std::optional<SelectionFile> copy;
+            try { saved.identity = FileIdentity::Read(target.file.get()); }
+            catch (...) { if (!before.original) target.Remove(); throw; }
+            if (before.original)
+            {
+                if (!(saved.identity == before.source)) throw std::runtime_error("Stale selection");
+                FileIdentity backupId;
+                const auto prior = ReadFileBytes(scope.file + L".blt.bak", SelectionFile::limit, &backupId);
+                copy.emplace(scope, prior, true);
+                if ((prior && !(FileIdentity::Read(copy->file.get()) == backupId)) || !copy->Change(*before.original))
+                    throw std::runtime_error("Selection backup failed");
+            }
+            if (!target.Change(saved.bytes)) throw std::runtime_error("Selection write failed");
+        }
+        try { saved.Guard(std::move(scope)); }
+        catch (...) { Restore(before, saved); throw; }
+        return saved;
     }
 
     struct TextureError {};
@@ -368,12 +506,13 @@ namespace packs
         }
     };
 
-    inline std::string Save(const Text& roaming, const Selection& request, bool (*cancelled)() = nullptr)
+    inline SavedSelection Save(const Text& roaming, const Selection& request, bool (*cancelled)() = nullptr)
     {
         Apartment apartment;
         if (!request.ready || request.order == request.saved) throw std::runtime_error("No selection change");
         const auto current = ScanInApartment(roaming);
-        if (!current.ready || current.file != request.file || current.original != request.original)
+        if (!current.ready || current.file != request.file || current.profile != request.profile ||
+            current.original != request.original || !(current.source == request.source))
             throw std::runtime_error("Stale selection");
         TextureCheck textures;
         textures.cancelled = cancelled;
@@ -385,7 +524,8 @@ namespace packs
             catch (...) { throw TextureError{}; }
         }
         const auto fresh = ScanInApartment(roaming);
-        if (!fresh.ready || fresh.file != request.file || fresh.original != request.original ||
+        if (!fresh.ready || fresh.file != request.file || fresh.profile != request.profile ||
+            fresh.original != request.original || !(fresh.source == request.source) ||
             fresh.entries.size() != request.entries.size()) throw std::runtime_error("Stale selection");
         for (size_t i = 0; i < fresh.entries.size(); ++i)
         {
@@ -412,19 +552,7 @@ namespace packs
             }
         }
         auto bytes = winrt::to_string(next.Stringify());
-        const auto backup = fresh.file + L".blt.bak";
         if (cancelled && cancelled()) throw std::runtime_error("Cancelled");
-        if (!ReplaceSelection(fresh.file, fresh.original, bytes, backup)) throw std::runtime_error("Selection write failed");
-        return bytes;
-    }
-
-    inline bool Restore(const Selection& before, const std::string& written)
-    {
-        try
-        {
-            SelectionFile target(before.file, written);
-            return before.original ? target.Change(*before.original) : target.Remove();
-        }
-        catch (...) { return false; }
+        return ReplaceSelection(request, std::move(bytes));
     }
 }

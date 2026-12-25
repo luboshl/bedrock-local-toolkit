@@ -4707,17 +4707,18 @@ namespace
     std::atomic<bool> g_scanPacks{false};
     std::optional<packs::Selection> g_pendingPacks;
     packs::Selection g_packSelection, g_requestedPacks;
-    std::string g_writtenPacks;
+    packs::SavedSelection g_writtenPacks;
     std::vector<std::wstring> g_packFolders;
     int g_packFocus = -1;
     uint64_t g_packRevision = 0;
 
     // Called after the update hook and settings poller drain. A late update can
     // refuse a saved request after the poller has already stopped.
-    bool RestoreUndispatchedPacks(packs::Phase phase, const packs::Selection& before, const std::string& written)
+    bool RestoreUndispatchedPacks(packs::Phase phase, const packs::Selection& before, packs::SavedSelection& written)
     {
+        written.Release();
         return (phase == packs::Phase::Written || phase == packs::Phase::Refused) &&
-            !written.empty() && packs::Restore(before, written);
+            packs::Restore(before, written);
     }
 
     // This poller owns all manifest reads, JSON and selection changes during operation.
@@ -4725,7 +4726,11 @@ namespace
     {
         using packs::Phase;
         auto phase = g_packRequest.phase.load();
-        if (phase == Phase::Requested || phase == Phase::Written || phase == Phase::Resuming) return;
+        if (phase == Phase::Requested || phase == Phase::Written) return;
+        // The game publishes its next phase after returning from the loader.
+        // Release the read guard on this thread, including on refusal or failure.
+        g_writtenPacks.Release();
+        if (phase == Phase::Resuming) return;
         if (phase == Phase::Idle && !g_scanPacks.exchange(false)) return;
         const auto root = packs::Roaming();
         bool invalidTextures = false;
@@ -4748,7 +4753,7 @@ namespace
         packs::Selection result;
         try
         {
-            const bool recover = (phase == Phase::Refused || phase == Phase::Failed) && !g_writtenPacks.empty();
+            const bool recover = (phase == Phase::Refused || phase == Phase::Failed) && !g_writtenPacks.bytes.empty();
             const bool restored = recover && packs::Restore(g_requestedPacks, g_writtenPacks);
             result = packs::Scan(root);
             if (phase == Phase::Finished) result.status = L"Graphics resumed   /   Check textures";
@@ -4768,7 +4773,7 @@ namespace
         g_pendingPacks = std::move(result);
         if (phase != Phase::Idle)
         {
-            g_writtenPacks.clear();
+            g_writtenPacks = {};
             g_requestedPacks = {};
             g_packRequest.phase.store(Phase::Idle);
         }

@@ -2711,14 +2711,15 @@ namespace
         using packs::Phase;
         packs::Selection before;
         before.file = path.wstring();
-        const std::string written = "[]";
+        const std::string bytes = "[]";
         for (const auto phase : {Phase::Written, Phase::Refused})
         {
             for (bool existing : {false, true})
             {
-                if (existing) before.original = "[ ]";
-                else before.original.reset();
-                { std::ofstream(path) << written; }
+                if (existing) std::ofstream(path) << "[ ]";
+                else std::filesystem::remove(path);
+                packs::ReadSelection(before);
+                auto written = packs::ReplaceSelection(before, bytes);
                 Check(RestoreUndispatchedPacks(phase, before, written) &&
                     packs::ReadFileBytes(before.file) == before.original,
                     "shutdown undoes the owned write even after a late refusal");
@@ -2727,15 +2728,22 @@ namespace
                     packs::ReadFileBytes(before.file) == "[  ]", "shutdown preserves an external edit");
             }
         }
-        { std::ofstream(path) << written; }
+        packs::ReadSelection(before);
         for (const auto phase : {Phase::Idle, Phase::Requested, Phase::Save, Phase::Resuming,
             Phase::Finished, Phase::Failed, Phase::TimedOut})
-            Check(!RestoreUndispatchedPacks(phase, before, written) && packs::ReadFileBytes(before.file) == written,
+        {
+            auto written = packs::ReplaceSelection(before, bytes);
+            Check(!RestoreUndispatchedPacks(phase, before, written) && !written.reader && !written.scope &&
+                packs::ReadFileBytes(before.file) == bytes,
                 "shutdown leaves unowned or potentially dispatched selections intact");
+            packs::ReadSelection(before);
+        }
         { std::ofstream empty(path); }
-        Check(!RestoreUndispatchedPacks(Phase::Refused, before, {}) && std::filesystem::file_size(path) == 0,
+        packs::SavedSelection none;
+        Check(!RestoreUndispatchedPacks(Phase::Refused, before, none) && std::filesystem::file_size(path) == 0,
             "a refusal without a recorded write has no recovery authority");
         std::filesystem::remove(path);
+        std::filesystem::remove(before.file + L".blt.bak");
     }
 
     void TestSelectionOwnership(const std::filesystem::path& path)
@@ -2744,16 +2752,29 @@ namespace
         const auto backup = name + L".blt.bak";
         const auto other = name + L".other";
         const std::string old = "[ ]", edited = "[]";
+        packs::Selection before;
+        before.file = name;
         const auto refused = [&](const std::optional<std::string>& expected) {
-            try { return !packs::ReplaceSelection(name, expected, "[  ]", backup); }
+            before.original = expected;
+            try { packs::ReplaceSelection(before, "[  ]"); return false; }
             catch (const std::runtime_error&) { return true; }
         };
         { std::ofstream(path) << old; }
+        packs::ReadSelection(before);
+        Check(before.profile == packs::ProfileScope(name).identities, "repeated reads identify the same profile");
+        auto stale = before;
+        stale.profile.clear();
+        bool denied = false;
+        try { packs::ReplaceSelection(stale, edited); }
+        catch (const std::runtime_error&) { denied = true; }
+        Check(denied && packs::ReadFileBytes(name) == old && !std::filesystem::exists(backup),
+            "an unverified profile cannot change the selection");
         Check(refused(std::nullopt) && refused(edited) && packs::ReadFileBytes(name) == old,
             "a competing creation or edit wins before the exclusive open");
         { std::ofstream(std::filesystem::path(other)) << "external"; }
         {
-            packs::SelectionFile locked(name, old);
+            const packs::ProfileScope scope(name);
+            packs::SelectionFile locked(scope, old);
             const auto writer = CreateFileW(name.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE |
                 FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (writer != INVALID_HANDLE_VALUE) CloseHandle(writer);
@@ -2765,29 +2786,45 @@ namespace
         Check(packs::ReadFileBytes(name) == edited && packs::ReadFileBytes(other) == "external",
             "failed competing replacement preserves both files");
         {
-            packs::SelectionFile held(backup, std::nullopt);
+            const packs::ProfileScope scope(name);
+            packs::SelectionFile held(scope, std::nullopt, true);
             Check(refused(edited) && packs::ReadFileBytes(name) == edited, "busy backup aborts the save");
         }
         std::filesystem::remove(backup);
         std::filesystem::create_hard_link(path, backup);
         Check(refused(edited) && packs::ReadFileBytes(name) == edited, "never write through a hard link");
         std::filesystem::remove(backup);
-        packs::Selection before;
-        before.file = name;
-        before.original = old;
-        Check(!packs::Restore(before, old) && packs::ReadFileBytes(name) == edited,
+        packs::ReadSelection(before);
+        auto written = packs::ReplaceSelection(before, old);
+        Check(written.reader && packs::ReadFileBytes(name) == old && !DeleteFileW(name.c_str()) &&
+            !MoveFileExW(other.c_str(), name.c_str(), MOVEFILE_REPLACE_EXISTING) &&
+            !std::ofstream(path, std::ios::app),
+            "dispatch keeps the saved selection readable and stable");
+        written.Release();
+        { std::ofstream(path) << edited; }
+        bool rejected = false;
+        try { written.Guard(packs::ProfileScope(name)); }
+        catch (const std::runtime_error&) { rejected = true; }
+        Check(rejected && !written.reader && !written.scope, "a superseding edit refuses dispatch");
+        Check(!packs::Restore(before, written) && packs::ReadFileBytes(name) == edited,
             "rollback cannot overwrite a subsequent edit");
         before.original.reset();
-        Check(!packs::Restore(before, old) && packs::ReadFileBytes(name) == edited,
+        Check(!packs::Restore(before, written) && packs::ReadFileBytes(name) == edited,
             "rollback cannot delete a subsequent edit");
         {
-            packs::SelectionFile locked(name, edited);
+            const packs::ProfileScope scope(name);
+            packs::SelectionFile locked(scope, edited);
             Check(!MoveFileExW(other.c_str(), name.c_str(), MOVEFILE_REPLACE_EXISTING) && locked.Remove(),
                 "delete the verified file without a pathname race");
         }
         Check(!std::filesystem::exists(path) && packs::ReadFileBytes(other) == "external",
             "checked deletion preserves the competing file");
+        { std::ofstream(path) << old; }
+        Check(!packs::Restore(before, written) && packs::ReadFileBytes(name) == old,
+            "a later file with matching content is not the recorded write");
+        std::filesystem::remove(path);
         std::filesystem::remove(other);
+        std::filesystem::remove(backup);
     }
 
     void TestMenuTabsAndPacks()
@@ -2820,7 +2857,7 @@ namespace
         const auto retry = packs::Discover(root.wstring());
         Check(retry.size() == 3 && retry[1] == rows[2] && retry.back() == rows.back() && !std::filesystem::exists(shared / "global_resource_packs.json"),
             "loss of a candidate cannot mutate the saved selection or hide another directory");
-        const auto profileDir = root / "Minecraft Bedrock/Users/Test/games/com.mojang/minecraftpe";
+        const auto profileDir = root / "Minecraft Bedrock" / "Users" / "Test" / "games" / "com.mojang" / "minecraftpe";
         std::filesystem::create_directories(profileDir);
         const auto selectionFile = profileDir / "global_resource_packs.json";
         TestSelectionOwnership(selectionFile);
@@ -2843,15 +2880,17 @@ namespace
         Check(rejected && !std::filesystem::exists(selectionFile), "corrupt texture rejected before writing");
         std::filesystem::remove(stone);
         std::fputs("Pack Switcher: checking save and recovery\n", stderr);
-        const auto selectedBytes = packs::Save(root.wstring(), selection);
+        auto selected = packs::Save(root.wstring(), selection);
+        const auto& selectedBytes = selected.bytes;
+        selected.Release();
         auto active = packs::Scan(root.wstring());
         Check(active.saved == selection.order && active.Toggle(0) && active.order.empty(),
             "a newly selected pack can be turned off");
-        const auto cleared = packs::Save(root.wstring(), active);
-        Check(cleared == "[]" && packs::ReadFileBytes(active.file + L".blt.bak") == selectedBytes &&
+        auto cleared = packs::Save(root.wstring(), active);
+        Check(cleared.bytes == "[]" && packs::ReadFileBytes(active.file + L".blt.bak") == selectedBytes &&
             packs::Restore(active, cleared), "selection backup and checked restoration");
         { std::ofstream(selectionFile) << "[]"; }
-        Check(!packs::Restore(selection, selectedBytes), "restoration respects a subsequent external edit");
+        Check(!packs::Restore(selection, selected), "restoration respects a subsequent external edit");
         const auto prefix = selectedBytes.substr(0, selectedBytes.size() - 1) + ",";
         const std::string unlisted = R"({"pack_id":"773b3bb4-45ed-4126-93fa-972c24507b18","extra":"keep")";
         for (const auto& invalid : {prefix + selectedBytes.substr(1), prefix + "{}]", prefix + unlisted + "}]",
@@ -2868,10 +2907,11 @@ namespace
         auto mixed = packs::Scan(root.wstring());
         Check(mixed.ready && mixed.saved.size() == 2 && mixed.Toggle(0),
             "valid unlisted selections permit editing a discovered pack");
-        const auto retained = packs::Save(root.wstring(), mixed);
+        auto retained = packs::Save(root.wstring(), mixed);
+        retained.Release();
         {
             packs::Apartment apartment;
-            const auto rows = packs::json::JsonArray::Parse(packs::Decode(retained));
+            const auto rows = packs::json::JsonArray::Parse(packs::Decode(retained.bytes));
             const auto row = rows.GetObjectAt(0);
             Check(rows.Size() == 1 && packs::Text(row.GetNamedString(L"pack_id")) == mixed.saved[1] &&
                 row.GetNamedString(L"extra") == L"keep" && packs::Version(row) == L"[1,2,3]",

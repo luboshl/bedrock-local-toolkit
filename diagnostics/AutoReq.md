@@ -2,11 +2,21 @@
 
 ## Game Overview
 
-The [live path](../GameMod/AutoReqOverview.h) is limited to the English SkyWars final spectator overview. A saved opt-in starts automatically. Hive chooses the destination when Minecraft answers **New Game**. The module cannot independently attest the destination variant. The [command controller](../GameMod/AutoReq.h) and its [test binding](../GameMod/AutoReqRuntime.h) are a separate offline experiment. Neither command is sent by the module.
+The [live path](../GameMod/AutoReqOverview.h) accepts the English final spectator overviews for SkyWars, Survival Games and BedWars. A saved opt-in starts automatically. Hive chooses the destination when Minecraft answers **New Game**. The module cannot independently attest the destination variant. The [command controller](../GameMod/AutoReq.h) and its [test binding](../GameMod/AutoReqRuntime.h) are a separate offline experiment. Neither command is sent by the module.
 
 The counted game update checks the supported image, caller, foreground window thread, controls and [current remote session](../GameMod/AutoReqProfile.h). State 3 and a clear bypass flag can also occur in local Creative worlds. The connection must have a present, nonlocal record. The attempt counter alone cannot authenticate a server. On a confirmed Hive session the worker can install the [receive hooks](#receiving-structured-events). Each observation checks peer ownership and session again. A stable idle queue is necessary but insufficient.
 
-A subtitle and title within 250 ms on the same connection only start a candidate. The first matching server form 2.5–5 seconds after the subtitle supplies the actual result. The grammar accepts the complete compact English template, one death, SkyWars counters, the local spectator statement and four specific actions. It rejects different field order, duplicate keys, alternate escaping, added controls, changed labels and trailing data. The first action is an offer for Hive+. Never select the first or currently focused action. The grammar deliberately misses other locales, account-specific offers and changed layouts.
+A subtitle and title within 250 ms on the same connection only start a candidate. An unconfirmed pair expires after five seconds. Another complete pair may supersede it before a form arrives. This handles role announcements, respawn countdowns and the two pairs observed together in Survival Games. A new hint after a confirmed form cancels the offer and cannot restart the timer.
+
+The first server form must arrive 2.5–5 seconds after the latest subtitle. The grammar requires the complete compact English template, the local spectator statement and four specific actions. After Experience and Kills, each game has its own ordered counters.
+
+| Game | Remaining counters | Deaths |
+| --- | --- | --- |
+| SkyWars | Final Kills, Deaths, Mystery Chests, Ores Mined | Exactly one |
+| Survival Games | Deaths, Crates Opened | Exactly one |
+| BedWars | Assists, Deaths, Final Kills, Beds Destroyed | At least one, including prior respawns |
+
+The controller copy must retain the game and every counter. The parser rejects different field order, duplicate keys, alternate escaping, added controls, changed labels and trailing data. The first action is an offer for Hive+. Never select the first or currently focused action. The grammar deliberately misses other locales, account-specific offers and changed layouts.
 
 At `0x7A1553B` the game passes the form ID and JSON to its server-screen factory. The controller retains its own copy at `+0xD60` and the optional ID at `+0xD80`. During a live push, the local scene vector grew from three to four entries before the published count changed. The new controller initialized about 14 ms later and the count caught up after another 14 ms. The first 100 ms are reserved for presentation even at zero delay. A pending push may only establish the expected controller. Selection requires a stable top `third_party_server_screen`, no blocking shared screen, matching ID and complete template, unchanged counters, initialized controller, no earlier reply and no pending close.
 
@@ -30,7 +40,10 @@ The optional file is `logs\auto-req-status-<process-id>.log` beside the INI. The
 | Decision | Meaning |
 | --- | --- |
 | `stage=receive decision=ready` | All private dispatcher hooks passed verification. Receive times are relative to activation. |
-| `stage=result decision=skywars-spectator` | The server form completed the result. Elapsed time is measured from the subtitle. |
+| `stage=result decision=skywars-spectator` | The SkyWars result was verified. Elapsed time is measured from the latest subtitle. |
+| `stage=result decision=survival-games-spectator` | Verified Survival Games result, with the same timing origin. |
+| `stage=result decision=bedwars-spectator` | Verified BedWars result, with the same timing origin. |
+| `stage=result decision=server-advancing` | Hive announced its own next game on the podium. Time is relative to activation. This veto never identifies a winner or selects an option. |
 | `stage=selection decision=new-game` | The single attempt was consumed. Elapsed time is measured from receipt of the verified form. |
 | `stage=selection decision=answered` | Minecraft marked the controller answered and closing. The session still matched. This does not prove arrival. |
 | `stage=selection decision=unconfirmed` | The attempt is final even when its outcome is uncertain. |
@@ -63,6 +76,19 @@ The installed Minecraft package was `1.26.7101.0` x64. The loaded module matched
 After adding queue-owner continuity and callback drain checks, the final build was retested. With Auto RQ enabled in a local Creative world, all eight entry points still matched the original image, including after toggling the switch off and on. In the same process, joining Hive installed the observer. The Solo warmup return caused no selection. A subsequent final elimination produced one answer 2,109 ms after the verified form. A read-only check independently observed the controller switch to answered and closing, then the HUD and staging. During the next ten-second delay, disabling and re-enabling through the INI canceled the pending offer. The form stayed open past the deadline. After F10 in gameplay, reloading with logging off installed all eight hooks again without acting on the earlier match. A second F10 restored all eight sites again.
 
 HUD observations support the tested transitions. They do not authenticate an exact destination code. The module delegates matchmaking to Hive. A new round by itself is insufficient evidence of an automatic action.
+
+### Additional game modes
+
+On the same supported package the tester entered Survival Games and BedWars through the normal command UI. The loaded module matched the isolated build. No tester action selected a form option. An independent read-only sample of the active controller observed its answered flag change from zero to one in both runs.
+
+| Scenario | Observed outcome |
+| --- | --- |
+| Survival Games Solo | Two subtitle/title pairs had the same receive timestamp. The local spectator overview followed after 3,000 ms. One New Game selection and answered decision at 2,094 ms, then staging and a new Survival Games round. |
+| BedWars Solo | Two respawns with repeated subtitle/title pairs caused no selection. After final elimination the spectator form arrived in 3,000 ms. One selection and answered decision at 2,094 ms, then staging and another BedWars round. |
+| Murder Mystery | The local victory count increased from three to four. At the podium the server displayed **Game Over!** and **We'll find a new game shortly...** alongside New Game. The module recorded one `server-advancing` veto and no selection. Hive transferred the player 10,609 ms after the form. Two subsequent podium forms also triggered the veto. |
+| Block Drop | Elimination produced a subtitle/title pair and spectator HUD without an immediate overview. After 178 seconds the match ended. The podium form triggered the server-advancing veto. Hive started the transfer 11 seconds after that form. No client selection occurred. |
+
+A SkyWars Solo regression run on this build produced one confirmed selection 2,094 ms after the form and returned to staging. Across the session there were three selections, three confirmed answers and four server-advancing decisions. After F10 all eight dispatcher entries matched the installed executable. The tester used Save & Quit, exited Minecraft normally and restored the launcher INI byte for byte.
 
 ### Passive SkyWars observations before enabling responses
 
@@ -188,7 +214,7 @@ The [Hive observer](../GameMod/AutoReqEvents.h) uses the inbound path before the
 
 The observer uses the existing bundled MinHook source. The worker verifies every route before installation. It enables observation only after checking all installed jumps and relay destinations. Each callback forwards the original arguments once and stays counted until the original returns. During detach, it stops sampling, checks patch ownership, disables each hook, verifies restored instructions, drains callbacks and checks thread positions in both the module and trampoline regions before removal.
 
-The live path has no text or command-output hook. It reads no chat, title or scoreboard strings. Only the dedicated form route can compare a bounded result template after the expected server event pair. The earlier passive measurements included two additional metadata-only routes that were removed from the live path.
+The live path has no text or command-output hook. It reads no chat, title or scoreboard strings. Only the dedicated form route can compare a bounded result template after the expected server event pair. On that same authenticated route a fixed suffix check can veto a reply without inspecting the counters or determining the winner. The podium appears after dimension changes, so this check does not require an earlier pair. It requires the exact English announcement of server matchmaking and the Game Over! form ending. An unknown layout cannot authorize a reply. The earlier passive measurements included two additional metadata-only routes that were removed from the live path.
 
 ### Structured command output
 
@@ -222,4 +248,4 @@ In ANSI, UTF-16 and UTF-8 BOM files, all three Auto Req settings accept one matc
 
 ## Remaining verification
 
-Live coverage is limited to final spectator results in SkyWars Solo and Duos. Wins, other placements, other game variants, different account offers and locales were not verified. A non-Hive server was not authorized for live testing. Foreign session rejection, lost focus, busy queues and changed owners have offline coverage only. The native command path remains unbound. Public testing requires authorization under [The Hive's client modification rules](https://support.playhive.com/allowed-and-denied-mods/).
+New Game responses were verified in SkyWars Solo and Duos, Survival Games Solo and BedWars Solo. Murder Mystery wins showed automatic advancement by Hive. There is no verified win template requiring a client response. Other variants, placements, account-specific layouts and locales remain unverified. A non-Hive server was not authorized for live testing. Foreign session rejection, lost focus, busy queues and changed owners have offline coverage only. The native command path remains unbound. Public testing requires authorization under [The Hive's client modification rules](https://support.playhive.com/allowed-and-denied-mods/).

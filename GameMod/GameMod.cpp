@@ -2957,14 +2957,18 @@ namespace
             Identity source;
             const auto now = GetTickCount64();
             Result offer;
-            bool candidate = false;
+            bool candidate = false, advancing = false;
             const auto signal = Observe(client, game, delivery, source, [&]
             {
                 const auto kind = Decode(routes[index], delivery);
                 uintptr_t packet = 0;
-                candidate = kind == Signal::Form && !source.queue.state && round.phase == Phase::Pair &&
-                    round.Continue(source.Token(), version, now) && Focused() && screens::AllowsShortcuts() &&
-                    screens::Read(delivery.shared, packet) && ReadResult(packet, 0x30, 0x38, offer);
+                if (kind == Signal::Form && round.phase != Phase::Retired && screens::Read(delivery.shared, packet))
+                {
+                    advancing = ServerAdvancing(packet);
+                    candidate = !advancing && !source.queue.state && round.phase == Phase::Pair &&
+                        round.Continue(source.Token(), version, now) && Focused() && screens::AllowsShortcuts() &&
+                        ReadResult(packet, 0x30, 0x38, offer);
+                }
                 return kind;
             });
             if (signal == Signal::Rejected || !Active(key) || version != epoch.load())
@@ -2979,6 +2983,12 @@ namespace
                 return;
             }
             if (signal == Signal::Ignored || round.phase == Phase::Retired) return;
+            if (advancing)
+            {
+                round.Retire();
+                kAutoReqTrace.Note("stage=result decision=server-advancing", now - started.load());
+                return;
+            }
             if (signal == Signal::Transfer)
             {
                 Cancel("stage=receive decision=invalidated");
@@ -2991,12 +3001,22 @@ namespace
                 Cancel("stage=receive decision=not-eligible");
                 return;
             }
-            if (signal == Signal::Subtitle && round.phase == Phase::Idle)
+            round.ExpireHint(now);
+            if (signal == Signal::Subtitle)
                 round.Start(source.Token(), version, delay.load(), now);
             else if (signal == Signal::Title && round.phase == Phase::Subtitle)
                 round.phase = Phase::Pair;
             else if (candidate && round.Offer(offer, now))
-                kAutoReqTrace.Note("stage=result decision=skywars-spectator", now - round.subtitle);
+            {
+                const auto elapsed = now - round.subtitle;
+                switch (offer.game)
+                {
+                case Game::SkyWars: kAutoReqTrace.Note("stage=result decision=skywars-spectator", elapsed); break;
+                case Game::BedWars: kAutoReqTrace.Note("stage=result decision=bedwars-spectator", elapsed); break;
+                case Game::SurvivalGames: kAutoReqTrace.Note("stage=result decision=survival-games-spectator", elapsed); break;
+                default: round.Retire(); break;
+                }
+            }
             else Cancel("stage=receive decision=unexpected");
         }
 
@@ -3060,6 +3080,7 @@ namespace
             {
                 if (!screens::AllowsShortcuts() || !source.Same(client, game))
                     Cancel("stage=update decision=controls");
+                else round.ExpireHint(now);
                 return;
             }
             // The receive update schedules the push. Let the UI publish it
@@ -6177,7 +6198,7 @@ namespace
             if (readiness != 2) view.values[control] = L"(unavailable)";
         };
         const auto binding = g_sneakBinding.load();
-        view.values[MenuAutoReq] = L"Hive SkyWars";
+        view.values[MenuAutoReq] = L"The Hive";
         view.values[MenuPacks] = L"Global resources";
         if (view.navigation.page == Page::Packs)
         {

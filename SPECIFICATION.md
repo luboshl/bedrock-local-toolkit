@@ -160,7 +160,7 @@ Validate the owner thread, lifetime and ownership of each binding. Stop acceptin
 
 **Native New Game exception.** Auto RQ may answer only an authenticated, verified Hive Game Overview for a local terminal result through Minecraft's own New Game action. Hive chooses the destination. This form path does not require independent variant identification or a command probe. It must never fall back to a command. The only allowed non-gameplay screen is the matching active form. Confirm the full result template, identity, live controller, button text and native option mapping. Never answer a different, ambiguous, stale, already answered or closing form. The controller must remain owned through the synchronous callback. Never take the first or focused button by default.
 
-The [implementation](diagnostics/AutoReq.md) accepts the English SkyWars final spectator template only. The saved switch works independently of logging. The optional INI-only `[AutoReq] DetailedLogging` defaults to false and permits up to 512 fixed decision records with relative times per module load. Never log message or form content, player or team names, network identifiers or addresses.
+The [implementation](diagnostics/AutoReq.md) accepts the English final spectator templates for SkyWars, BedWars and Survival Games. A podium countdown must never trigger a second request. The saved switch works independently of logging. The optional INI-only `[AutoReq] DetailedLogging` defaults to false and permits up to 512 fixed decision records with relative times per module load. Never log message or form content, player or team names, network identifiers or addresses.
 
 ## Pack Switcher
 

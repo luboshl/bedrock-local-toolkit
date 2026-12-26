@@ -619,8 +619,8 @@ namespace
         auto home = Controls(Page::Home);
         g_menuNavigation.Show(Page::Home);
         const auto tile = std::find(home.begin(), home.end(), MenuAutoReq);
-        Check(tile != home.end() && MenuView().values[MenuAutoReq] == L"Hive SkyWars",
-            "production Home identifies the supported game");
+        Check(tile != home.end() && MenuView().values[MenuAutoReq] == L"The Hive",
+            "production Home identifies the supported server");
         g_menuNavigation.index = int(tile - home.begin());
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
             g_zoomConfig.autoReq.delaySeconds == 2, "Auto Req is opt-in with a two-second delay");

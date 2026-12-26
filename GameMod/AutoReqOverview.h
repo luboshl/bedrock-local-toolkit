@@ -10,12 +10,17 @@ namespace autoreq::overview
     // Match the complete compact wire representation, including all controls.
     // The only variable fields are unsigned counters. Never unescape a label,
     // search for a substring, or fall back to a button's screen position.
+    enum class Game { Unknown, SkyWars, SurvivalGames, BedWars };
     struct Result
     {
         uint32_t id = 0;
-        std::array<unsigned, 6> counters{};
+        Game game = Game::Unknown;
+        std::array<unsigned, 7> counters{};
 
-        bool operator==(const Result& other) const { return id == other.id && counters == other.counters; }
+        bool operator==(const Result& other) const
+        {
+            return id == other.id && game == other.game && counters == other.counters;
+        }
     };
 
     inline bool Parse(std::string_view raw, Result& result)
@@ -38,8 +43,14 @@ namespace autoreq::overview
             }
             return n != 0;
         };
-        auto& c = result.counters;
-        return take(R"({"buttons":[{"text":")") &&
+        Result parsed{result.id};
+        auto& c = parsed.counters;
+        constexpr auto bullet = u8"   \u00a7l\u00bb \u00a7r\u00a7b";
+        const auto stat = [&](unsigned& count, std::string_view name)
+        {
+            return take(bullet) && number(count) && take(name) && take("\\n");
+        };
+        if (!(take(R"({"buttons":[{"text":")") &&
             take(u8"\u00a7i\u00a7lEarn ") && number(c[0]) &&
             take(u8"%% more XP with Hive+!\\n\u00a7r\u00a78View offer") &&
             take(R"("},{"text":")") && take(u8"\u00a72\u00a7lNew Game") &&
@@ -47,15 +58,49 @@ namespace autoreq::overview
             take(R"("},{"text":")") && take(u8"\u00a7c\u00a7lExit to Hub") &&
             take(R"("}],"content":")") &&
             take(u8"\u00a7f\u00a7lYour game overview:\u00a7r\\n\\n\u00a7b") &&
-            take(u8"   \u00a7l\u00bb \u00a7r\u00a7b") && number(c[1]) && take(" Experience\\n") &&
-            take(u8"   \u00a7l\u00bb \u00a7r\u00a7b") && number(c[2]) && take(" Kills\\n") &&
-            take(u8"   \u00a7l\u00bb \u00a7r\u00a7b") && number(c[3]) && take(" Final Kills\\n") &&
-            take(u8"   \u00a7l\u00bb \u00a7r\u00a7b1 Deaths\\n") &&
-            take(u8"   \u00a7l\u00bb \u00a7r\u00a7b") && number(c[4]) && take(" Mystery Chests\\n") &&
-            take(u8"   \u00a7l\u00bb \u00a7r\u00a7b") && number(c[5]) &&
-            take(u8" Ores Mined\\n\\n\u00a7fYou are now spectating the game.") &&
+            stat(c[1], " Experience") && stat(c[2], " Kills") && take(bullet) && number(c[3]))) return false;
+
+        if (take(" Final Kills\\n"))
+        {
+            if (!take(bullet) || !take("1 Deaths\\n") ||
+                !stat(c[4], " Mystery Chests") || !stat(c[5], " Ores Mined")) return false;
+            parsed.game = Game::SkyWars;
+        }
+        else if (take(" Deaths\\n"))
+        {
+            if (c[3] != 1 || !stat(c[4], " Crates Opened")) return false;
+            parsed.game = Game::SurvivalGames;
+        }
+        else if (take(" Assists\\n"))
+        {
+            // A final BedWars overview includes earlier respawns.
+            if (!stat(c[4], " Deaths") || !c[4] || !stat(c[5], " Final Kills") ||
+                !stat(c[6], " Beds Destroyed")) return false;
+            parsed.game = Game::BedWars;
+        }
+        else return false;
+        if (!(take(u8"\\n\u00a7fYou are now spectating the game.") &&
             take(R"(","title":")") && take(u8"\u00a75\u00a7lGame Overview") &&
-            take(R"(","type":"form"})") && raw.empty();
+            take(R"(","type":"form"})") && raw.empty())) return false;
+        result = parsed;
+        return true;
+    }
+
+    // At the podium Hive queues the next match even when New Game is
+    // present. Only inspect the fixed tail. This veto can never authorize a reply.
+    inline bool ServerAdvancing(uintptr_t packet)
+    {
+        constexpr char suffix[] = u8"\\n\u00a7fWe\\u0027ll find a new game shortly...\",\"title\":\""
+            u8"\u00a75\u00a7lGame Over!\",\"type\":\"form\"}";
+        screens::Name text{};
+        uintptr_t data = 0;
+        char tail[sizeof(suffix)];
+        if (!profile::Field(packet, 0x38, text) || text.size < sizeof(suffix) - 1 ||
+            text.size >= 768 || text.capacity < text.size) return false;
+        std::memcpy(&data, text.storage, sizeof(data));
+        return data && data <= UINTPTR_MAX - text.size &&
+            screens::Read(data + text.size - (sizeof(suffix) - 1), tail, sizeof(tail)) &&
+            std::memcmp(tail, suffix, sizeof(tail)) == 0;
     }
 
     inline bool ReadResult(uintptr_t owner, size_t idOffset, size_t textOffset, Result& result)
@@ -106,7 +151,11 @@ namespace autoreq::overview
         }
         void Start(const Session& current, unsigned key, unsigned seconds, uint64_t now)
         {
-            if (phase != Phase::Idle || !key || seconds > kMaxDelaySeconds) { Retire(); return; }
+            // A fresh pair can supersede an unconfirmed role or respawn
+            // announcement. Never replace a form, revive a cancellation or
+            // extend the dispatch deadline after a verified result.
+            if ((phase != Phase::Idle && !(phase == Phase::Pair && Continue(current, key, now))) ||
+                !key || seconds > kMaxDelaySeconds) { Retire(); return; }
             phase = Phase::Subtitle;
             session = current;
             revision = key;
@@ -117,8 +166,6 @@ namespace autoreq::overview
         {
             if (!Pending()) return false;
             if (!(current == session) || key != revision || now < last || now - last > kDispatchWindowMs ||
-                (phase == Phase::Subtitle && now - subtitle > 250) ||
-                (phase == Phase::Pair && now - subtitle > 5000) ||
                 (phase == Phase::Opening && now - received > 500) ||
                 (phase == Phase::Waiting && now - received > delay * 1000ULL + kDispatchWindowMs))
             {
@@ -128,9 +175,19 @@ namespace autoreq::overview
             last = now;
             return true;
         }
+        void ExpireHint(uint64_t now)
+        {
+            if ((phase == Phase::Subtitle && now - subtitle > 250) ||
+                (phase == Phase::Pair && now - subtitle > 5000))
+            {
+                phase = Phase::Idle;
+                session = {};
+            }
+        }
         bool Offer(const Result& offer, uint64_t now)
         {
-            if (phase != Phase::Pair || now - subtitle < 2500 || now - subtitle > 5000)
+            if (phase != Phase::Pair || offer.game == Game::Unknown ||
+                now - subtitle < 2500 || now - subtitle > 5000)
             {
                 Retire();
                 return false;

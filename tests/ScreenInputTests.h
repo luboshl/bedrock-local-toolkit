@@ -92,7 +92,7 @@ namespace
     void TestAutoReqOverview()
     {
         using namespace autoreq::overview;
-        // Fabricated counters. Only the exact English final spectator template is actionable.
+        // Fabricated counters in the distinct English final spectator layouts.
         const std::string raw = u8"{\"buttons\":[{\"text\":\"\u00a7i\u00a7lEarn 25%% more XP with Hive+!\\n"
             u8"\u00a7r\u00a78View offer\"},{\"text\":\"\u00a72\u00a7lNew Game\"},{\"text\":\"\u00a78\u00a7lClose Overview\"},"
             u8"{\"text\":\"\u00a7c\u00a7lExit to Hub\"}],\"content\":\"\u00a7f\u00a7lYour game overview:\u00a7r\\n\\n"
@@ -101,7 +101,53 @@ namespace
             u8"   \u00a7l\u00bb \u00a7r\u00a7b0 Mystery Chests\\n   \u00a7l\u00bb \u00a7r\u00a7b17 Ores Mined\\n\\n"
             u8"\u00a7fYou are now spectating the game.\",\"title\":\"\u00a75\u00a7lGame Overview\",\"type\":\"form\"}";
         Result offer{71}, rejected;
-        Check(Parse(raw, offer) && offer.counters[5] == 17, "exact SkyWars overview");
+        Check(Parse(raw, offer) && offer.game == Game::SkyWars && offer.counters[5] == 17, "exact SkyWars overview");
+        const auto stats = [&](std::initializer_list<const char*> lines)
+        {
+            std::string form = raw.substr(0, raw.find("10 Experience"));
+            for (const auto line : lines)
+            {
+                form += line;
+                form += u8"\\n   \u00a7l\u00bb \u00a7r\u00a7b";
+            }
+            return form;
+        };
+        const auto end = raw.substr(raw.find("17 Ores Mined") + std::strlen("17 Ores Mined"));
+        const auto sg = stats({"5 Experience", "1 Kills", "1 Deaths"}) + "3 Crates Opened" + end;
+        const auto bed = stats({"5 Experience", "1 Kills", "1 Assists", "3 Deaths", "0 Final Kills"}) +
+            "2 Beds Destroyed" + end;
+        Result survival{71}, beds{71};
+        Check(Parse(sg, survival) && survival.game == Game::SurvivalGames && survival.counters[4] == 3,
+            "Survival Games final death");
+        Check(Parse(bed, beds) && beds.game == Game::BedWars && beds.counters[4] == 3 && beds.counters[6] == 2,
+            "BedWars final death after respawns");
+        auto changedGame = beds;
+        changedGame.game = Game::SkyWars;
+        Check(!(changedGame == beds), "identical ID and counters cannot migrate across games");
+        for (auto bad : {stats({"0 Experience", "1 Kills", "2 Deaths"}) + "1 Crates Opened" + end,
+            stats({"0 Experience", "1 Kills", "0 Deaths"}) + "0 Crates Opened" + end,
+            stats({"5 Experience", "1 Kills", "1 Assists", "0 Deaths", "0 Final Kills"}) + "1 Beds Destroyed" + end,
+            stats({"5 Experience", "1 Kills", "1 Assists", "2 Deaths", "0 Final Kills"}) + "1 Ores Mined" + end,
+            stats({"5 Experience", "1 Kills", "1 Deaths", "1 Deaths"}) + "1 Crates Opened" + end})
+            Check(!Parse(bad, rejected), "reject missing finality and mixed or repeated counters");
+        for (auto form : {sg, bed})
+        {
+            form.replace(form.find("spectating"), 10, "playing");
+            Check(!Parse(form, rejected), "counters do not grant eligibility without local spectator status");
+        }
+        const std::string podium = stats({"1 Experience", "0 Coins Earned", "0 Murders", "0 Deaths"}) +
+            u8"0 Murderer Eliminations\\n\\n\u00a7fWe\\u0027ll find a new game shortly...\",\"title\":\""
+            u8"\u00a75\u00a7lGame Over!\",\"type\":\"form\"}";
+        alignas(8) std::array<unsigned char, 0x58> packet{};
+        const auto advancing = [&](const std::string& form)
+        {
+            ScreenFixture::Store(packet, 0x38, reinterpret_cast<uintptr_t>(form.data()));
+            ScreenFixture::Store(packet, 0x48, form.size());
+            ScreenFixture::Store(packet, 0x50, form.capacity());
+            return ServerAdvancing(reinterpret_cast<uintptr_t>(packet.data()));
+        };
+        Check(advancing(podium) && !Parse(podium, rejected) && !advancing(sg) && !advancing(bed) &&
+            !advancing("") && !advancing(podium + " "), "server countdown is a veto only");
         for (size_t i = 0; i < raw.size(); ++i)
         {
             auto bad = raw;
@@ -166,6 +212,31 @@ namespace
         Check(!valid(), "another screen cannot answer the offer");
 
         Session session{1, 2, 3, 4, 5, autoreq::Host::Europe};
+        for (const auto& result : {survival, beds})
+        {
+            Round replay;
+            replay.Start(session, 1, 2, 100);
+            replay.phase = Phase::Pair;
+            for (unsigned t = 100; t <= 5200; t += 100)
+            {
+                Check(replay.Continue(session, 1, t), "role or respawn pair remains tentative");
+                replay.ExpireHint(t);
+            }
+            Check(replay.phase == Phase::Idle && !replay.generation, "unconfirmed pair expires within the round");
+            replay.Start(session, 1, 2, 6000);
+            replay.phase = Phase::Pair;
+            replay.Start(session, 1, 2, 6000);
+            Check(replay.phase == Phase::Subtitle, "second subtitle requires its own title");
+            replay.phase = Phase::Pair;
+            for (unsigned t = 6100; t <= 9000; t += 100)
+                Check(replay.Continue(session, 1, t), "new pair remains current");
+            Check(replay.Offer(result, 9000), "accept a single complete result after repeated announcements");
+            auto duplicate = replay;
+            Check(!duplicate.Offer(result, 9001) && !duplicate.Pending(), "reject a repeated form");
+            replay.Start(session, 1, 2, 9001);
+            replay.ExpireHint(15000);
+            Check(replay.phase == Phase::Retired, "new subtitle cannot rearm or delay an existing offer");
+        }
         Round round;
         round.Start(session, 1, 2, 100);
         Check(!round.Offer(offer, 3100), "subtitle alone cannot authorize an offer");

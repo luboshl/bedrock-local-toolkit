@@ -308,7 +308,7 @@ namespace
 #ifdef VISUAL_SNEAK
         auto overflow = Controls(Page::Home);
 #ifdef VISUAL_TABS
-        home.values[MenuAutoReq] = L"Hive SkyWars";
+        home.values[MenuAutoReq] = L"The Hive";
         home.values[MenuPacks] = L"Global resources";
 #elif defined(VISUAL_AUTO_REQ)
         if (scene == L"auto-req")

@@ -638,9 +638,73 @@ namespace autoreq::profile
         0x90
     };
 
-    inline bool Matches(uintptr_t base)
+    constexpr uintptr_t kReceivePeerRva = 0x2B92945;
+    constexpr unsigned char kReceivePeerBytes[] = {
+        0x80, 0xE1, 0x03, 0x89, 0xD8, 0xC1, 0xE8, 0x07, 0x83, 0xE0, 0x18, 0x49,
+        0x8B, 0x84, 0x07, 0xE0, 0x01, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x0F, 0x84,
+        0xB2, 0x00, 0x00, 0x00, 0x89, 0x8D, 0x74, 0x04, 0x00, 0x00, 0x41, 0x89,
+        0xDC, 0x41, 0x81, 0xE4, 0xFF, 0x03, 0x00, 0x00, 0xC1, 0xEB, 0x0C, 0x80,
+        0xE3, 0x03, 0x4C, 0x8B, 0x28, 0x41, 0xB8, 0xB0, 0x00, 0x00, 0x00, 0x4C,
+        0x8D, 0xB5, 0xF0, 0x02, 0x00, 0x00, 0x4C, 0x89, 0xF1, 0x48, 0x8B, 0x95,
+        0xA0, 0x04, 0x00, 0x00, 0xE8, 0x4A, 0xF6, 0x55, 0x0D,
+    };
+    constexpr uintptr_t kReceiveOwnerRva = 0x2B929A2;
+    constexpr unsigned char kReceiveOwnerBytes[] = {
+        0x49, 0x8B, 0x45, 0x00, 0x48, 0x8B, 0x40, 0x48, 0x4C, 0x89, 0xAD, 0x78,
+        0x04, 0x00, 0x00, 0x4C, 0x89, 0xE9,
+    };
+    constexpr uintptr_t kReceiveFactoryRva = 0x2B92A45;
+    constexpr unsigned char kReceiveFactoryBytes[] = {
+        0x48, 0x8D, 0x8D, 0x10, 0x04, 0x00, 0x00, 0x8B, 0x95, 0x90, 0x04, 0x00,
+        0x00, 0xE8, 0xF9, 0x7A, 0xFF, 0xFF, 0x90, 0x48, 0x83, 0xBD, 0x10, 0x04,
+        0x00, 0x00,
+    };
+    constexpr uintptr_t kReceiveCallRva = 0x2B932BB;
+    constexpr unsigned char kReceiveCallBytes[] = {
+        0x48, 0x8B, 0x85, 0x10, 0x04, 0x00, 0x00, 0x48, 0x8B, 0x48, 0x20, 0x48,
+        0x85, 0xC9, 0x74, 0x23, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, 0x08, 0x48,
+        0x8B, 0x95, 0xA0, 0x04, 0x00, 0x00, 0x4C, 0x8B, 0x85, 0x78, 0x04, 0x00,
+        0x00, 0x4C, 0x8D, 0x8D, 0x10, 0x04, 0x00, 0x00, 0xFF, 0x15, 0x53, 0xCA,
+        0x15, 0x0E, 0x90,
+    };
+    constexpr uintptr_t kGameTypeValueRva = 0x79FF49D;
+    constexpr unsigned char kGameTypeValueBytes[] = {
+        0x8B, 0x6E, 0x30, 0x4C, 0x8D, 0x77, 0x08, 0x4C, 0x89, 0xF1, 0xE8, 0x84,
+        0xF5, 0x9C, 0xFB, 0x89, 0xC3, 0x83, 0xF8, 0x05,
+    };
+    constexpr uintptr_t kTitleKindRva = 0x7A1658C;
+    constexpr unsigned char kTitleKindBytes[] = {
+        0x8B, 0x46, 0x30, 0x8D, 0x48, 0xFA, 0x83, 0xF9, 0x03, 0x72, 0x4B, 0x83,
+        0xC0, 0xFE, 0x83, 0xF8, 0x02, 0x0F, 0x87, 0xD5, 0x01, 0x00, 0x00,
+    };
+
+    constexpr uintptr_t kEnvelopeKindRva = 0x79F6D46;
+    constexpr unsigned char kEnvelopeKindBytes[] = {
+        0x41,0x0F,0xB6,0x80,0xE8,0,0,0,0x3C,0xFF,0x0F,0x84,0xA9,0x10,0,0,
+        0x4C,0x89,0xC6,0x48,0x89,0xCF,0x4D,0x8D,0xA8,0xA0,0,0,0,0x41,0x80,0xB8,0xA0,0,0,0,1
+    };
+    constexpr uintptr_t kEnvelopeFlagsRva = 0x79F6DB8;
+    constexpr unsigned char kEnvelopeFlagsBytes[] = {
+        0x22,0x96,0x98,0,0,0,0x0F,0x85,0x4A,0x0F,0,0,0xC6,0x46,0x11,1,0x80,0x7E,0x30,0
+    };
+    constexpr uintptr_t kEnvelopeMetadataRva = 0x79F71A8;
+    constexpr unsigned char kEnvelopeMetadataBytes[] = {0x4C,0x8D,0x76,0x58,0x48,0x8D,0x5E,0x38};
+
+    // Only the two profiled dispatch entries can be replaced by the passive
+    // observer. All other code and table checks remain mandatory.
+    template<typename Entry>
+    inline bool MatchProfile(uintptr_t base, Entry entry)
     {
         return base && base == screens::moduleBase && screens::profileValid &&
+            screens::Code(base, kEnvelopeKindRva, kEnvelopeKindBytes) &&
+            screens::Code(base, kEnvelopeFlagsRva, kEnvelopeFlagsBytes) &&
+            screens::Code(base, kEnvelopeMetadataRva, kEnvelopeMetadataBytes) &&
+            screens::Code(base, kReceivePeerRva, kReceivePeerBytes) &&
+            screens::Code(base, kReceiveOwnerRva, kReceiveOwnerBytes) &&
+            screens::Code(base, kReceiveFactoryRva, kReceiveFactoryBytes) &&
+            screens::Code(base, kReceiveCallRva, kReceiveCallBytes) &&
+            screens::Code(base, kGameTypeValueRva, kGameTypeValueBytes) &&
+            screens::Code(base, kTitleKindRva, kTitleKindBytes) &&
             screens::Slot(base, screens::kClientVtableRva, 0xAB0, kSuccessMethodRva) &&
             screens::Slot(base, screens::kClientVtableRva, 0x20, kCancelMethodRva) &&
             screens::Slot(base, screens::kClientVtableRva, 0x18, kConnectMethodRva) &&
@@ -650,14 +714,14 @@ namespace autoreq::profile
             screens::Slot(base, kHandlerTableRva, 0x98, kHandlerEventRva) &&
             screens::Slot(base, kHandlerTableRva, 0x7C8, 0x79F6D20) &&
             screens::Slot(base, 0x103E4990, 8, kTextDispatchRva) &&
-            screens::Code(base, kTextDispatchRva, kTextDispatchBytes) &&
+            entry(base, kTextDispatchRva, kTextDispatchBytes) &&
             screens::Slot(base, screens::kClientVtableRva, 0x468, 0x1241270) &&
             screens::Code(base, kInstanceGetterRva, kInstanceGetterBytes) &&
             screens::Code(base, kCommandOwnerRva, kCommandOwnerBytes) &&
             screens::Slot(base, 0x103E4E30, 8, kOutputDispatchRva) &&
             screens::Slot(base, kHandlerTableRva, 0x530, 0x79F6A80) &&
             screens::Code(base, kOutputRegistrationRva, kOutputRegistrationBytes) &&
-            screens::Code(base, kOutputDispatchRva, kOutputDispatchBytes) &&
+            entry(base, kOutputDispatchRva, kOutputDispatchBytes) &&
             screens::Code(base, kOutputLevelRva, kOutputLevelBytes) &&
             screens::Code(base, kOutputOriginRva, kOutputOriginBytes) &&
             screens::Code(base, kOutputServiceRva, kOutputServiceBytes) &&
@@ -793,6 +857,14 @@ namespace autoreq::profile
             screens::ImageBytes(base, 0x1084CD6D, "onConnectingResultSuccess", PAGE_READONLY) &&
             screens::ImageBytes(base, 0x10926ACE, "onConnectingResultCanceled", PAGE_READONLY) &&
             screens::ImageBytes(base, 0x1091F845, "onDisconnected", PAGE_READONLY);
+    }
+
+    inline bool Matches(uintptr_t base)
+    {
+        return MatchProfile(base, [](uintptr_t image, uintptr_t offset, const auto& expected)
+        {
+            return screens::Code(image, offset, expected);
+        });
     }
 
     struct Connection

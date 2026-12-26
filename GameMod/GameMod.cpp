@@ -36,7 +36,7 @@
 #include "FullBright.h"
 #include "ScreenInput.h"
 #include "SneakBinding.h"
-#include "AutoReqProfile.h"
+#include "AutoReqEvents.h"
 #include "AutoReqRuntime.h"
 #include "PackSelection.h"
 #include "PackSwitcher.h"
@@ -2853,6 +2853,185 @@ namespace
         return !local;
     }
 
+    // Opt-in passive sampling, separate from the controller. An event does
+    // not confer permission to issue a command or retain match state.
+    namespace hiveevents
+    {
+        using namespace autoreq::events;
+        using Dispatch = void (__fastcall*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        struct Hook
+        {
+            void* target = nullptr;
+            Dispatch original = nullptr;
+            std::array<unsigned char, 5> patch{};
+            bool enabled = false, verified = false;
+        };
+        Hook hooks[std::size(routes)];
+        std::atomic<unsigned> revision{0};
+        std::atomic<ULONGLONG> refreshed{0}, started{0};
+        std::atomic<bool> ready{false};
+        std::atomic<unsigned> callbacks{0};
+        bool attempted = false;
+
+        bool Active(unsigned key)
+        {
+            const auto now = GetTickCount64();
+            return key && key == g_settingsRevision.load() && key == revision.load() &&
+                g_workerState == WorkerActive && g_autoReqLogging.load() &&
+                now - refreshed.load() <= 1000 && now - started.load() <= 300000;
+        }
+
+        bool ProfileMatches(uintptr_t base)
+        {
+            if (!ready.load()) return autoreq::profile::Matches(base);
+            return autoreq::profile::MatchProfile(base, [](uintptr_t image, uintptr_t offset, const auto& expected)
+            {
+                for (size_t i = 0; i < std::size(routes); ++i)
+                {
+                    if (routes[i].entry != offset) continue;
+                    const auto& hook = hooks[i];
+                    const size_t n = hook.patch.size();
+                    return hook.verified && nametag::Matches(image + offset, hook.patch.data(), n) &&
+                        nametag::Matches(image + offset + n, expected + n, std::size(expected) - n);
+                }
+                return false;
+            });
+        }
+
+        void Record(Signal signal, ULONGLONG elapsed)
+        {
+            switch (signal)
+            {
+            case Signal::Dimension: kAutoReqTrace.Note("stage=receive event=dimension", elapsed); break;
+            case Signal::Survival: kAutoReqTrace.Note("stage=receive event=survival", elapsed); break;
+            case Signal::Creative: kAutoReqTrace.Note("stage=receive event=creative", elapsed); break;
+            case Signal::Adventure: kAutoReqTrace.Note("stage=receive event=adventure", elapsed); break;
+            case Signal::Spectator: kAutoReqTrace.Note("stage=receive event=spectator", elapsed); break;
+            case Signal::OtherType: kAutoReqTrace.Note("stage=receive event=other-type", elapsed); break;
+            case Signal::Objective: kAutoReqTrace.Note("stage=receive event=objective", elapsed); break;
+            case Signal::Form: kAutoReqTrace.Note("stage=receive event=form", elapsed); break;
+            case Signal::Output: kAutoReqTrace.Note("stage=receive event=command-output", elapsed); break;
+            case Signal::SystemEnvelope: kAutoReqTrace.Note("stage=receive event=system-envelope", elapsed); break;
+            case Signal::Subtitle: kAutoReqTrace.Note("stage=receive event=subtitle", elapsed); break;
+            case Signal::Title: kAutoReqTrace.Note("stage=receive event=title", elapsed); break;
+            case Signal::Respawn: kAutoReqTrace.Note("stage=receive event=respawn", elapsed); break;
+            case Signal::Death: kAutoReqTrace.Note("stage=receive event=death-info", elapsed); break;
+            case Signal::Transfer: kAutoReqTrace.Note("stage=receive event=transfer", elapsed); break;
+            case Signal::Rejected: kAutoReqTrace.Note("stage=receive decision=rejected", elapsed); break;
+            case Signal::Ignored: break;
+            }
+        }
+
+        void Inspect(size_t index, const Delivery& delivery)
+        {
+            const auto key = revision.load();
+            if (!ready.load() || !Active(key)) return;
+            // Bound the tester's reply-channel experiment separately.
+            if ((routes[index].kind == Kind::Envelope || routes[index].kind == Kind::Output) &&
+                GetTickCount64() - started.load() > 30000) return;
+            const auto client = screens::client.load();
+            uintptr_t game = 0;
+            const auto window = menupresent::window.load();
+            if (!window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId() ||
+                !autoreq::profile::Field(client, screens::kClientGameOffset, game))
+            {
+                auto expected = key;
+                revision.compare_exchange_strong(expected, 0);
+                return;
+            }
+            const auto signal = Observe(client, game, delivery, [&] { return Decode(routes[index], delivery); });
+            if (!Active(key)) return;
+            Record(signal, GetTickCount64() - started.load());
+            if (signal == Signal::Transfer || signal == Signal::Rejected)
+            {
+                auto expected = key;
+                revision.compare_exchange_strong(expected, 0);
+            }
+        }
+
+        template<size_t Index>
+        void __fastcall Receive(uintptr_t dispatcher, uintptr_t peer, uintptr_t handler, uintptr_t shared)
+        {
+            callbacks.fetch_add(1);
+            struct Exit { ~Exit() { callbacks.fetch_sub(1); } } exit;
+            Inspect(Index, {reinterpret_cast<uintptr_t>(_ReturnAddress()), dispatcher, peer, handler, shared});
+            hooks[Index].original(dispatcher, peer, handler, shared);
+        }
+
+        bool Install()
+        {
+            constexpr Dispatch receivers[] = {Receive<0>, Receive<1>, Receive<2>, Receive<3>,
+                Receive<4>, Receive<5>, Receive<6>, Receive<7>, Receive<8>, Receive<9>};
+            static_assert(std::size(receivers) == std::size(routes));
+            const auto base = g_gameModuleBase;
+            if (!g_autoReqExactBuild || !autoreq::profile::Matches(base)) return false;
+            for (const auto& route : routes)
+                if (!Matches(base, route)) return false;
+            for (size_t i = 0; i < std::size(routes); ++i)
+            {
+                auto& hook = hooks[i];
+                auto target = reinterpret_cast<void*>(base + routes[i].entry);
+                if (MH_CreateHook(target, reinterpret_cast<void*>(receivers[i]),
+                    reinterpret_cast<void**>(&hook.original)) != MH_OK) return false;
+                hook.target = target;
+            }
+            for (size_t i = 0; i < std::size(routes); ++i)
+            {
+                auto& hook = hooks[i];
+                const auto address = base + routes[i].entry;
+                if (!Matches(base, routes[i]) || MH_EnableHook(hook.target) != MH_OK) return false;
+                hook.enabled = true;
+                if (!screens::Read(address, hook.patch) || hook.patch[0] != 0xE9) return false;
+                int32_t delta = 0;
+                std::memcpy(&delta, hook.patch.data() + 1, sizeof(delta));
+                const uintptr_t relay = address + 5 + delta;
+                constexpr unsigned char jump[] = {0xFF, 0x25, 0, 0, 0, 0};
+                Dispatch destination = nullptr;
+                if (!nametag::Matches(relay, jump, sizeof(jump)) ||
+                    !screens::Read(relay + sizeof(jump), destination) || destination != receivers[i]) return false;
+                hook.verified = true;
+            }
+            return true;
+        }
+
+        bool Restore(HMODULE module, SIZE_T size)
+        {
+            ready.store(false);
+            if (!attempted) return true;
+            MEMORY_BASIC_INFORMATION regions[std::size(routes)]{};
+            for (size_t i = 0; i < std::size(routes); ++i)
+            {
+                auto& hook = hooks[i];
+                if (!hook.target) continue;
+                if (hook.enabled)
+                {
+                    if (!hook.verified || !nametag::Matches(reinterpret_cast<uintptr_t>(hook.target),
+                        hook.patch.data(), hook.patch.size()) || MH_DisableHook(hook.target) != MH_OK) return false;
+                    hook.enabled = false;
+                }
+                if (!Matches(g_gameModuleBase, routes[i]) ||
+                    !VirtualQuery(reinterpret_cast<void*>(hook.original), &regions[i], sizeof(regions[i])) ||
+                    regions[i].State != MEM_COMMIT) return false;
+            }
+            if (callbacks.load()) return false;
+            {
+                nametag::FrozenThreads frozen;
+                if (!frozen.Freeze() || !frozen.Outside(reinterpret_cast<uintptr_t>(module), size) ||
+                    callbacks.load()) return false;
+                for (auto& region : regions)
+                    if (region.RegionSize && !frozen.Outside(reinterpret_cast<uintptr_t>(region.BaseAddress),
+                        region.RegionSize)) return false;
+            }
+            for (auto& hook : hooks)
+            {
+                if (hook.target && MH_RemoveHook(hook.target) != MH_OK) return false;
+                hook = {};
+            }
+            attempted = false;
+            return true;
+        }
+    }
+
     void CheckAutoReqUpdate(void* game, uintptr_t caller)
     {
         if (g_menuOpen.load()) return;
@@ -2876,14 +3055,22 @@ namespace
                     g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size()) &&
                 nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
                     fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
-                autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance, local);
+                hiveevents::ProfileMatches(g_gameModuleBase) && AutoReqClientEligible(client, instance, local);
             if (!valid) return false;
             evidence = autoreq::profile::Inspect(client, instance, g_autoReqLogging.load(), &readiness);
             // A stable idle value does not establish a match or permit a request.
             inspected = true;
             return readiness.PrerequisitesMatch(evidence);
         };
-        const auto status = g_autoReq.Update(g_settingsRevision.load(), screens::client.load(), owner, GetTickCount64);
+        const auto revision = g_settingsRevision.load();
+        const auto status = g_autoReq.Update(revision, screens::client.load(), owner, GetTickCount64);
+        if (status == autoreq::RuntimeStatus::NoBinding && g_autoReqLogging.load() &&
+            revision == g_settingsRevision.load() && g_workerState == WorkerActive)
+        {
+            hiveevents::started.store(GetTickCount64());
+            hiveevents::refreshed.store(0);
+            hiveevents::revision.store(revision);
+        }
         if (status == autoreq::RuntimeStatus::Refused || status == autoreq::RuntimeStatus::NoBinding)
         {
             // Only a fixed readiness reason. Never log the connection or any event data.
@@ -4278,6 +4465,7 @@ namespace
 
     void MarkWorkerClosing()
     {
+        hiveevents::revision.store(0);
         g_autoReq.Stop(true);
         if (g_workerActive) ResetEvent(g_workerActive);
         InterlockedExchange(&g_workerState, WorkerClosing);
@@ -4800,15 +4988,17 @@ namespace
         WIN32_FILE_ATTRIBUTE_DATA current{};
         const auto revision = g_settingsRevision.load();
         const auto check = g_autoReq.Requested();
+        auto observing = hiveevents::revision.load();
         if (!readStamp(current))
         {
             g_autoReqLogging.store(false);
             initialized = false;
+            if (observing) hiveevents::revision.compare_exchange_strong(observing, 0);
             if (check) g_autoReq.Refresh(check, {}, 0);
             return;
         }
         const bool unchanged = initialized && revision == previousRevision && sameStamp(current, previous);
-        if (unchanged && !check) return;
+        if (unchanged && !check && !observing) return;
         ZoomConfig config;
         LiveSettings settings{std::nullopt, fpscounter::LoadSettings(path), LoadMenuBlur(path), revision, LoadMainColor(path)};
         if (ReadZoomConfig(path, config)) settings.zoom = config;
@@ -4822,6 +5012,15 @@ namespace
             if (!stable) initialized = false;
         }
         else SetAutoReqLogging(settings.zoom->autoReq);
+        if (observing)
+        {
+            const auto prior = hiveevents::refreshed.load();
+            if ((!prior || GetTickCount64() - prior <= 1000) && unchanged && stable && revision == observing && settings.zoom &&
+                settings.zoom->autoReq.enabled && settings.zoom->autoReq.detailedLogging &&
+                GetTickCount64() - hiveevents::started.load() <= 300000)
+                hiveevents::refreshed.store(GetTickCount64());
+            else hiveevents::revision.compare_exchange_strong(observing, 0);
+        }
         if (check)
             g_autoReq.Refresh(check, stable && revision == check && settings.zoom &&
                 (g_verboseDiagnostics || settings.zoom->autoReq.detailedLogging) ?
@@ -7089,6 +7288,13 @@ namespace
                 }
             }
             // Process Zoom input and start its transition before optional hook maintenance.
+            if (!stopWhenRestored && !hiveevents::attempted && hiveevents::Active(hiveevents::revision.load()))
+            {
+                hiveevents::attempted = true;
+                hiveevents::ready.store(hiveevents::Install());
+                if (hiveevents::ready.load()) kAutoReqTrace.Note("stage=receive decision=ready");
+                else kAutoReqTrace.Note("stage=receive decision=profile-refused");
+            }
             if (!cameraRotationReady && g_cameraRelay && GetTickCount64() >= nextCameraRollbackAt)
             {
                 if (RestoreCameraRotationHook())
@@ -7214,6 +7420,11 @@ namespace
         }
         g_gameInputHooks.clear();
         RestoreDelay fpsRestore;
+        while (!hiveevents::Restore(g_module, moduleSize))
+        {
+            fpsRestore.Report("auto-rq-restore-pending");
+            waitForRestoration();
+        }
         while (!RestoreMinecraftGameUpdateHook())
         {
             fpsRestore.Report("fps-update-restore-pending");

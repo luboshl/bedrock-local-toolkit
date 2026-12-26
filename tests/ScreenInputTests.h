@@ -93,6 +93,54 @@ namespace
     {
         using Status = autoreq::RuntimeStatus;
         using namespace autoreq;
+        {
+            const auto priorWorker = InterlockedExchange(&g_workerState, WorkerActive);
+            const auto priorRevision = g_settingsRevision.exchange(73);
+            const auto priorLogging = g_autoReqLogging.exchange(true);
+            const auto now = GetTickCount64();
+            hiveevents::started.store(now);
+            hiveevents::refreshed.store(now);
+            hiveevents::revision.store(73);
+            Check(hiveevents::Active(73) && !hiveevents::Active(72), "only the activated revision can observe");
+            hiveevents::refreshed.store(now - 1001);
+            Check(!hiveevents::Active(73), "expired settings stop observation");
+            hiveevents::refreshed.store(now);
+            hiveevents::started.store(now - 300001);
+            Check(!hiveevents::Active(73), "passive observation expires");
+            hiveevents::started.store(now);
+            g_autoReqLogging.store(false);
+            Check(!hiveevents::Active(73), "no sampling with detailed logging off");
+            g_autoReqLogging.store(true);
+            InterlockedExchange(&g_workerState, WorkerClosing);
+            Check(!hiveevents::Active(73), "no sampling after detach starts");
+
+            static unsigned calls;
+            calls = 0;
+            auto& hook = hiveevents::hooks[0];
+            hook.original = [](uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d)
+            {
+                ++calls;
+                Check(a == 1 && b == 2 && c == 3 && d == 4 && hiveevents::callbacks.load() == 1,
+                    "original dispatcher gets unchanged arguments under the callback count");
+                Check(!hiveevents::Restore(nullptr, 0), "removal waits through the original return");
+            };
+            hiveevents::attempted = true;
+            hiveevents::Receive<0>(1, 2, 3, 4);
+            Check(calls == 1 && !hiveevents::callbacks.load(), "exactly one forward and balanced callback count");
+            std::array<unsigned char, 5> foreign{0xE9, 1, 2, 3, 4};
+            hook.target = foreign.data();
+            hook.verified = hook.enabled = true;
+            Check(!hiveevents::Restore(nullptr, 0) && hook.target == foreign.data() && hook.enabled &&
+                foreign[0] == 0xE9, "retain hook and never overwrite a foreign patch");
+            hook = {};
+            hiveevents::attempted = false;
+            hiveevents::revision.store(0);
+            hiveevents::refreshed.store(0);
+            hiveevents::started.store(0);
+            g_autoReqLogging.store(priorLogging);
+            g_settingsRevision.store(priorRevision);
+            InterlockedExchange(&g_workerState, priorWorker);
+        }
         ScreenFixture fixture;
         const auto client = reinterpret_cast<uintptr_t>(fixture.client.data());
         const auto game = reinterpret_cast<uintptr_t>(fixture.game.data());
@@ -224,6 +272,77 @@ namespace
             session[0x70] = 2;
             Check(detailed() == Evidence::SessionMatched, "matching registered peer and singleton session");
             using namespace autoreq::profile;
+            {
+                using namespace autoreq::events;
+                std::array<unsigned char, 0xE9> metadata{};
+                metadata[0xA0] = 6;
+                ScreenFixture::Store(metadata, 0xA8, UINTPTR_MAX);
+                Check(Envelope(pointer(metadata)) == Signal::SystemEnvelope, "never follow the body address");
+                for (const auto offset : {0x30, 0x48, 0x68, 0x98, 0xE8})
+                {
+                    metadata[offset] = 1;
+                    Check(Envelope(pointer(metadata)) == Signal::Ignored, "reject ambiguous system envelopes");
+                    metadata[offset] = 0;
+                }
+                for (unsigned type = 0; type <= 255; ++type)
+                {
+                    metadata[0xA0] = static_cast<uint8_t>(type);
+                    Check((Envelope(pointer(metadata)) == Signal::SystemEnvelope) == (type == 6),
+                        "chat and unknown discriminators are excluded");
+                }
+                Delivery delivery{screens::moduleBase + 0x2B932ED, 0, pointer(handler) + 0x320, pointer(handler), 0};
+                unsigned reads = 0;
+                const auto observe = [&]
+                {
+                    return Observe(client, game, delivery, [&] { ++reads; return Signal::Dimension; });
+                };
+                Check(observe() == Signal::Dimension && reads == 1, "current remote peer and receive call");
+                delivery.caller = screens::moduleBase + 0x275F279;
+                Check(observe() == Signal::Rejected, "local handler call cannot expose an event");
+                delivery.caller = screens::moduleBase + 0x2B932ED;
+                delivery.handler++;
+                Check(observe() == Signal::Rejected, "mismatched handler");
+                delivery.handler--;
+                std::array<unsigned char, 0xB0> other{};
+                std::memcpy(other.data(), &handler[0x320], other.size());
+                delivery.peer = pointer(other);
+                other[0] ^= 1;
+                Check(observe() == Signal::Rejected, "foreign peer");
+                other[0] ^= 1;
+                other[0xA8] = 1;
+                Check(observe() == Signal::Rejected, "local transport");
+                other[0xA8] = 3;
+                marker = 1;
+                Check(observe() == Signal::Rejected, "local world");
+                marker = 0;
+                url[8] = 'x';
+                Check(observe() == Signal::Rejected && reads == 1, "unverified host never exposes payload");
+                url[8] = 'e';
+                Check(Observe(client, game, delivery, [&] { session[0x70] = 3; return Signal::Death; }) ==
+                    Signal::Rejected, "discard an event when the session changes mid-read");
+                session[0x70] = 2;
+
+                std::array<unsigned char, 0x34> packet{};
+                auto object = pointer(packet);
+                delivery.shared = reinterpret_cast<uintptr_t>(&object);
+                uintptr_t table = screens::moduleBase + routes[1].table;
+                delivery.dispatcher = reinterpret_cast<uintptr_t>(&table);
+                Route type = routes[1];
+                type.dispatcher = delivery.dispatcher - screens::moduleBase;
+                ScreenFixture::Store(packet, 0, screens::moduleBase + type.packet);
+                ScreenFixture::Store(packet, 0x20, delivery.dispatcher);
+                packet[0x30] = 2;
+                Check(Decode(type, delivery) == Signal::Adventure, "only the game type scalar is needed");
+                packet[0x30] = 6;
+                Check(Decode(type, delivery) == Signal::Spectator, "spectator is a mode, not a result");
+                ScreenFixture::Store(packet, 0, screens::moduleBase + 0x10372B90);
+                Check(Decode(type, delivery) == Signal::Rejected, "a relayed Text packet cannot stand in for a state change");
+                ScreenFixture::Store(packet, 0, screens::moduleBase + type.packet);
+                packet[0x20] ^= 1;
+                Check(Decode(type, delivery) == Signal::Rejected, "dispatcher back-reference required");
+                delivery.shared = 0;
+                Check(Decode(type, delivery) == Signal::Rejected, "missing owner");
+            }
             Readiness result;
             const auto inspectOwner = [&] { return Inspect(client, game, true, &result); };
             Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Unknown &&

@@ -6,7 +6,7 @@
 
 The basic one-time diagnostic requires `[Diagnostics] Enabled=true` at startup or the independent [detailed logging](#detailed-logging) option. Both require an explicit switch from off to on in Client Menu. A saved preference or reload alone cannot arm the connection check. The settings worker must confirm the same enabled revision and delay in a stable read within one second of the check. A settings change, failed read or safe detach revokes the request. Once safe detach begins, the module instance permanently blocks further activation.
 
-After the menu closes, the existing counted update callback checks the exact package and PE independently of compatibility mode, the installed update replacement and caller, foreground window thread, screen profile, paired client and game, and connection lifecycle. It installs no new hook and reads no message bodies. With global diagnostics enabled the Zoom status log contains one fixed reason. No address, peer identifier or event body is retained. There is no background connection sampling.
+After the menu closes, the existing counted update callback checks the exact package and PE independently of compatibility mode, the installed update replacement and caller, foreground window thread, screen profile, paired client and game, and connection lifecycle. The basic check installs no new hook and reads no message bodies. Detailed logging can additionally enable the [passive observer](#receiving-structured-events). With global diagnostics enabled the Zoom status log contains one fixed reason. No address, peer identifier or event body is retained. The basic check does not poll the connection.
 
 | `auto-rq-offline-` suffix | Meaning |
 | --- | --- |
@@ -39,11 +39,11 @@ This option defaults to false, has no menu control and works with `[Diagnostics]
 | `receiver` | The current build cannot establish a trusted origin for a Hive reply or result. No body is read. |
 | `request` | Failure identifies the missing service owner, provider, level or sender guard. `owner=matched decision=lifetime-unverified` means the same service and guarded level were found on both paths. No reference was acquired and no command was issued. |
 
-The module repeats the identity check before reporting any of these observations. Set `DetailedLogging=false` to stop new records.
+The module repeats the identity check before reporting any of these observations. When the exact build, settings, foreground controls, Hive session, idle queue and sender checks all pass, detailed mode can install the observer. Look for `stage=receive decision=ready` on first installation. For up to five minutes after activation, fixed event labels describe dimension, game type, objective, title, subtitle, respawn, death information, form and transfer deliveries. The first 30 seconds also check for structured command output or type-6 system envelopes without sender, platform, filter or translation metadata. Times on these records are relative to activation. Missing records cannot establish that an event did not occur. No body is read. A rejected delivery or transfer stops sampling. Set `DetailedLogging=false` to stop new records.
 
 The asynchronous writer can drop records when busy. Each module load allows at most 512 numbered records. Elapsed times refer to the current probe or terminal result, with zero for standalone decisions. Only fixed labels, relative timing, digit counts and known game codes can enter the trace. It excludes the original message, instance digits, team and player names, host, peer, addresses and other identifiers.
 
-The probe, source, parsing, terminal, cancellation and dispatch stages currently run only in offline tests. To explain a sample using the production parser after a test build, run
+Probe correlation, body parsing, match decisions and dispatch currently run only in offline tests. To explain a sample using the production parser after a test build, run
 
 ```powershell
 .\artifacts\AutoReqTests.exe --explain-reply 'You are connected to server name SKY-DUOS123'
@@ -53,6 +53,26 @@ The probe, source, parsing, terminal, cancellation and dispatch stages currently
 The first prints `source=offline prefix=matched digits=3 code=SKY-DUOS decision=candidate` and exits with 0. The second reports `digits=2 code=- decision=unknown-variant` and exits with 1. Use made-up samples only. Shell history may retain command lines. This test program is separate from the launcher and cannot submit the result.
 
 ## Authorized Hive observations
+
+### SkyWars receive observations
+
+With general diagnostics off, the first passive build observed two dimension changes and a display objective after one tester-entered `/q SKY` in the featured hub. The game showed staging. A second pair of dimension changes coincided with loading the arena. Falling during warmup returned the player to the arena. Falling after warmup showed a local death, spectating and elimination. Only the title discriminator was recorded at elimination. Neither the warmup return nor the elimination produced an observed Respawn, DeathInfo or SetPlayerGameType decision. These events cannot serve as required positive signals on this path.
+
+With the extended observer, explicit activation in a local Creative world stopped at `local-server`. Joining the featured Hive with the saved preference did not arm observation. After an off/on toggle, the tester entered `/connection` in the hub and `/q SKY` once. The tester reactivated the observer in the arena and entered `/connection` there once. Neither command experiment recorded a qualifying system envelope or CommandOutput. This does not identify the reply format. The observer excludes other shapes and the diagnostic sink can drop records.
+
+| Observation | Milliseconds since the corresponding activation | Fixed decisions |
+| --- | ---: | --- |
+| Hub to staging | 35515, 35781, 35968 | Dimension twice, then objective |
+| Staging to arena | 51359, 51609 | Dimension twice |
+| Another team eliminated while the player was alive | After the second activation | No corresponding terminal decision |
+| Local elimination | 90797 | Subtitle and title |
+| Game Overview showing one death and spectating | 93813 | Form |
+| Tester selected New Game in Game Overview | 129859, 130172 | Dimension twice, staging visible |
+| Next arena | 148609, 148797 | Dimension twice |
+
+The two transition pairs occurred without a new objective decision after New Game. Neither pair uniquely identifies a round or variant. A form appeared about three seconds after the title pair. Its presence does not identify the form or permit a response. The form had a promotional action above New Game. An arbitrary first action would be unsafe. The tester disabled Auto RQ before the next elimination and saw Game Overview again with no new receive records.
+
+F10 unloaded the module. All ten 26-byte dispatcher entries in the running process matched the installed executable afterwards. Relaunching the module with both logging options off and enabling Auto RQ left those entries unchanged. F10 unloaded the module again. The tester used Save & Quit and exited Minecraft. The process exited and the launcher INI was restored. The module issued zero commands or form responses. No automatic replay, variant match or timing guarantee was established.
 
 ### Matchmaking and command ownership
 
@@ -152,6 +172,14 @@ SetTitle slot `+0x460` checks metadata at `0x7A1653A`, then selects the title ty
 
 At `0x2B977BC` the factory constructs a TextPacket, then installs the dispatcher at `0x13921E58`. Its table at `0x103E4990` points to `0x2BBB620`. This thunk forwards the second argument unchanged, moves the handler into the first argument, takes the packet from the fourth argument and jumps to slot `+0x7C8`. It performs no comparison with the registered peer and supplies no independent server-only indicator. A different caller at `0x275F0DA` constructs a stack TextPacket and calls the same slot at `0x275F279`. Neither slot dispatch nor an empty sender field establishes who controlled the message. There is no verified source boundary for exposing a body, even with exact identity checks around the operation.
 
+### Receiving structured events
+
+The [Hive observer](../GameMod/AutoReqEvents.h) uses the inbound path before the display handler. At `0x2B92945` the game selects the registered handler from the incoming header and copies the peer. It retains the handler at `0x2B929AA`, creates a shared packet from the masked ID at `0x2B92A52` and passes the peer, handler and shared owner to the packet-specific dispatcher at `0x2B932E7`. The return address is `0x2B932ED`. Local direct handler calls bypass this dispatch. The observer compares the incoming transport, peer kind and ID against the primary handler and checks the registered owner, signalling client, host and live transport session on both sides of each synchronous read. It checks the dispatcher singleton, packet table and back-reference before reading any discriminator. No reference escapes the callback.
+
+The observer uses the existing bundled MinHook source. The worker verifies every route before installation. It enables observation only after checking all installed jumps and relay destinations. Each callback forwards the original arguments once and stays counted until the original returns. During detach, it stops sampling, checks patch ownership, disables each hook, verifies restored instructions, drains callbacks and checks thread positions in both the module and trampoline regions before removal.
+
+Transport origin alone cannot distinguish content authored by the server from content forwarded on behalf of players. Only the envelope discriminator, flags and metadata lengths are tested. The observer never dereferences a message, title, form, scoreboard or command output string. It cannot provide a mode, correlate a probe, confirm eligibility or authorize a request.
+
 ### Structured command output
 
 The CommandOutput factory at `0x2B9D1E5` installs dispatcher `0x2BBC1F0`. Handler slot `+0x530` checks a guarded level and passes the origin data, sender argument and subclient to the resolver at `0x276D4C0`. It then uses the service at `handler+0xB0` to process output at `0x79F6C6C`. Local command paths at `0x2706821` and `0x27069B7` also reach that processor. Observing the common processor would lose the distinction. The typed path has no demonstrated Hive response correlated with an invocation created and owned by Auto RQ.
@@ -186,6 +214,6 @@ In ANSI, UTF-16 and UTF-8 BOM files, all three Auto Req settings accept one matc
 
 An earlier local Creative check toggled the offline preference, changed the delay from 2 to 16 seconds and verified the saved values. This exercised the menu only.
 
-The host and peer match at the time of a check. The current policy accepts matching samples around each operation and discards state on failures or observed changes. Outstanding evidence includes an authenticated event receiver, match boundaries, local or team result, exact variant and server-started queue or countdown. Native request ownership, lifetime, owner thread and F10 restoration and drain for any live binding also remain unverified. No hooks or requests were added. Do not enable live behavior without a permitted test environment under [The Hive's client modification rules](https://support.playhive.com/allowed-and-denied-mods/).
+The host and peer match at the time of a check. The current policy accepts matching samples around each operation and discards state on failures or observed changes. Outstanding evidence includes server authorship of any content, match boundaries, local or team result, exact variant and server-started queue or countdown. Native request ownership, lifetime, owner thread and detach with an outstanding command remain unverified. The UI caller increments a control-block count at `0x1686252`, supplies a three-word guard, control and client tuple at `0x1686280` and tests the returned status at `0x168628C`. The callee checks the guard again at `0x772D513` and can fail fatally. Its release at `0x772EA0C` can destroy the last reference. This is not a borrowed-pointer interface. The passive hooks cannot send requests. Do not enable live behavior without a permitted test environment under [The Hive's client modification rules](https://support.playhive.com/allowed-and-denied-mods/).
 
 Live verification of automated requeueing still requires independent checks of the game and variant before and after each request. Include SkyWars Solos and Duos, other supported variants, win and loss, final elimination, delayed and duplicate notices, manual departure, lobby transfers, interrupted input and a different server.

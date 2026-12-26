@@ -26,6 +26,10 @@ The delay starts at the confirmed form. A changed settings generation, stale rea
 
 The presenting window's thread reports deactivation, focus loss, hiding, minimization and destruction through a local sent-message hook. A loss invalidates the offer even if the foreground returns between two updates. The hook observes only the relevant window and message metadata. It forwards every message unchanged.
 
+Before accepting the form, Auto RQ records the local gameplay entries and both stack owners. During the first 100 ms it defers controller access but still checks both stacks on each update. The original HUD must remain eligible beneath exactly one added form. In a SkyWars capture the HUD transition flag rose 38 ms before the fourth entry appeared. The count was published at 68 ms and the flag cleared at 174 ms. The HUD scene, view, tree and root remained identical. Only that same HUD may transition during opening. A transition permits waiting within the opening deadline, never selection. The appended form itself must have a complete, non-transitioning view. A second form, chat, pause, inventory, a changed view or a missing HUD cancels the offer. The same checks apply at dispatch. Stable debug and toast overlays remain eligible.
+
+While opted in, Auto RQ checks the launcher INI's file identity and per-file update sequence number (USN) at settings refresh and again on the held file at dispatch. This requires a filesystem supporting file IDs and `FSCTL_READ_FILE_USN_DATA` with a nonzero version 2 USN record, as on the tested NTFS volume. An unavailable or changed generation prevents selection even if two saves restore the same values and timestamps. Only this file is queried. No identity or sequence values are logged.
+
 When the delay expires, the worker reads the current launcher INI directly, including ANSI, UTF-8 BOM and UTF-16LE BOM files up to 1 MiB. A disabled switch, changed delay, conflicting writer, unreadable file or expired result prevents selection. The game update never waits for the read. The worker holds a read handle that excludes writes and replacement until cancellation, expiry or handoff to the synchronous action. The original 250 ms dispatch window still applies.
 
 ## Detailed logging
@@ -81,7 +85,7 @@ After adding queue-owner continuity and callback drain checks, the final build w
 
 HUD observations support the tested transitions. They do not authenticate an exact destination code. The module delegates matchmaking to Hive. A new round by itself is insufficient evidence of an automatic action.
 
-With the sent-message observer and dispatch-time INI check active, a SkyWars spectator overview produced one confirmed answer after 2,125 ms at the two-second setting. Staging and a new round followed. Disabling and re-enabling the saved switch during the next 15-second delay left the overview open beyond its deadline. F10 in gameplay unloaded the module and all eight entries matched the executable. Rapid focus changes and partial rollback failures were tested offline only.
+With the original HUD and saved file generation checks active, a SkyWars Solo spectator overview produced one confirmed answer after 2,125 ms at the two-second setting. Staging and a new round followed. Two immediate external saves switched Auto RQ off and on during the next 20-second delay. The overview stayed open beyond its deadline and no second selection was logged. The offline test separately controls the exact interval between polls. F10 in gameplay unloaded the module and all eight entries matched the executable. Rapid focus changes and partial rollback failures were tested offline only.
 
 ### Additional game modes
 
@@ -222,6 +226,8 @@ The observer uses the existing bundled MinHook source. The worker verifies every
 
 An incomplete installation starts the same checked rollback immediately. The worker retries blocked cleanup in the current session and requires fresh eligibility before reinstalling. An unsafe route stays owned and inactive while other routes and independent toolkit features shut down. MinHook and the module stay loaded until every remaining hook, including the window notification, can be removed safely.
 
+The worker disables verified entries even when a callback is still executing. The original function pointers and trampolines remain valid until callbacks drain and the instruction checks pass. Each independent shutdown wait also retries pending route cleanup.
+
 The live path has no text or command-output hook. It reads no chat, title or scoreboard strings. Only the dedicated form route can compare a bounded result template after the expected server event pair. On that same authenticated route a fixed suffix check can veto a reply without inspecting the counters or determining the winner. The podium appears after dimension changes, so this check does not require an earlier pair. It requires the exact English announcement of server matchmaking and the Game Over! form ending. An unknown layout cannot authorize a reply. The earlier passive measurements included two additional metadata-only routes that were removed from the live path.
 
 ### Structured command output
@@ -240,7 +246,7 @@ The text probe requires an accepted request, exclusive observation and a nonzero
 
 ## Offline checks
 
-The screen tests install real MinHook trampolines on synthetic sites. They exercise a late installation failure, callback-blocked rollback, a changed first patch, independent shutdown and recovery. Separate fixtures check rapid focus loss and return, a saved disable between polls, competing writes, cancellation and expired readback. The settings cases exercise all three supported encodings.
+The screen tests install real MinHook trampolines on synthetic sites. They exercise a late installation failure, entry restoration while a callback holds its trampoline, a changed first patch and cleanup retries during independent shutdown. Separate fixtures check rapid focus loss and return, two immediate same-size saves between polls, competing writes, cancellation and expired readback. The settings cases exercise all three supported encodings. Synthetic gameplay stacks cover the pending and published overview, local and shared blockers, duplicate forms and dismissal.
 
 Run `python tests/visual/isolated.py build` for the native tests and `.\visual-test.ps1 -Scene Auto-Req -Frames 3` for the settings page. The latter uses the production Home registry. The editor test saves both settings to a temporary INI, reloads them and checks that the controller uses the persisted delay.
 

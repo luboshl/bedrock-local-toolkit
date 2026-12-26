@@ -165,8 +165,32 @@ namespace
         }
         Check(!Parse(raw + " ", rejected), "no trailing content");
 
-        ScreenFixture fixture;
+        ScreenFixture hud, crosshair, debug, toast, blocker, fixture;
+        crosshair.SetName("hud_crosshair_screen");
+        debug.SetName("debug_screen");
+        toast.SetName("toast_screen");
         fixture.SetName("third_party_server_screen");
+        const auto client = screens::client.load();
+        const auto form = fixture.entries[0];
+        const uintptr_t opaque = 1, background = screens::moduleBase + screens::kBackgroundVtableRva;
+        std::array<screens::SceneEntry, 5> local{};
+        std::array<screens::SceneEntry, 4> shared{};
+        local[0].scene = reinterpret_cast<uintptr_t>(&opaque);
+        local[1] = crosshair.entries[0];
+        local[2] = hud.entries[0];
+        local[3] = form;
+        shared[0].scene = reinterpret_cast<uintptr_t>(&background);
+        shared[1] = debug.entries[0];
+        shared[2] = toast.entries[0];
+        fixture.SetStack(fixture.local, local.data(), 3, local.size());
+        fixture.SetStack(fixture.global, shared.data(), 3, shared.size());
+        Presentation presentation;
+        screens::SceneState observed;
+        Check(presentation.Capture(client) &&
+            presentation.Observe(client, observed) == Presentation::State::Gameplay,
+            "capture the actual gameplay topology before the overview arrives");
+        const auto baseline = presentation;
+        fixture.SetStack(fixture.local, local.data(), 4, local.size());
         alignas(8) std::array<unsigned char, 0xDC0> block{};
         const auto owner = reinterpret_cast<uintptr_t>(block.data()), controller = owner + 16;
         uintptr_t sender = screens::moduleBase + 0x103EE650, model = screens::moduleBase + 0x1055CD70;
@@ -183,7 +207,7 @@ namespace
         ScreenFixture::Store(block, 16 + 0xD80, offer.id);
         block[16 + 0xD84] = block[16 + 0xD90] = 1;
         Screen screen;
-        const auto valid = [&] { return screen.Read(screens::client.load(), offer); };
+        const auto valid = [&] { return screen.Read(client, offer, presentation); };
         Check(valid(), "live view owns a matching unhandled result");
         {
             Pin pin;
@@ -198,16 +222,78 @@ namespace
             Check(!valid(), "changed owner, identifier, response flag, close or transition");
             *byte ^= 1;
         }
-        fixture.entries[1] = fixture.entries[0];
-        fixture.SetStack(fixture.local, fixture.entries.data(), 2, 4);
-        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{1});
+        presentation = baseline;
+        fixture.SetStack(fixture.local, local.data(), 3, local.size());
+        hud.view[screens::kViewTransitionOffset] = 1;
+        Check(presentation.Observe(client, observed, true) == Presentation::State::Covering &&
+            !screen.Read(client, offer, presentation, true), "only wait while the identical HUD starts transitioning");
+        fixture.SetStack(fixture.local, local.data(), 4, local.size());
+        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{3});
         block[16 + 0xD90] = 0;
-        Check(!valid() && screen.Read(screens::client.load(), offer, true) && screen.opening,
+        ScreenFixture::Store(fixture.view, screens::kViewTreeOffset, uintptr_t{0});
+        Check(presentation.Observe(client, observed, true) == Presentation::State::Blocked &&
+            !screen.Read(client, offer, presentation, true),
+            "an incomplete tree cannot establish a pending form");
+        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{4});
+        Check(presentation.Observe(client, observed, true) == Presentation::State::Blocked,
+            "a published entry without a tree is never accepted");
+        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{3});
+        ScreenFixture::Store(fixture.view, screens::kViewTreeOffset, reinterpret_cast<uintptr_t>(fixture.tree.data()));
+        fixture.view[screens::kViewTransitionOffset] = 1;
+        Check(presentation.Observe(client, observed, true) == Presentation::State::Blocked && !valid(),
+            "the appended form itself must not be transitioning");
+        fixture.view[screens::kViewTransitionOffset] = 0;
+        Check(!valid() && screen.Read(client, offer, presentation, true) && screen.opening,
             "a pending push can be observed but cannot dispatch");
         block[16 + 0xD90] = 1;
         Check(!valid(), "initialization alone cannot settle the stack");
-        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{2});
+        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{4});
+        Check(!valid() && screen.Read(client, offer, presentation, true) && screen.opening,
+            "the published overview waits until the same covered HUD settles");
+        auto otherTree = hud.tree;
+        ScreenFixture::Store(hud.view, screens::kViewTreeOffset, reinterpret_cast<uintptr_t>(otherTree.data()));
+        Check(!screen.Read(client, offer, presentation, true), "a different HUD tree cannot inherit the transition");
+        ScreenFixture::Store(hud.view, screens::kViewTreeOffset, reinterpret_cast<uintptr_t>(hud.tree.data()));
+        hud.view[screens::kViewTransitionOffset] = 0;
         Check(valid() && !screen.opening, "the stack must publish the new count");
+        for (const char* name : {"chat_screen", "inventory_screen", "pause_screen", "third_party_server_screen"})
+        {
+            blocker.SetName(name);
+            local[3] = blocker.entries[0];
+            local[4] = form;
+            for (const auto count : {4u, 5u})
+            {
+                auto pending = baseline;
+                fixture.SetStack(fixture.local, local.data(), 5, local.size());
+                ScreenFixture::Store(fixture.local, screens::kStackCountOffset, count);
+                Check(pending.Observe(client, observed, true) == Presentation::State::Blocked &&
+                    !screen.Read(client, offer, pending, true) && !screen.Read(client, offer, pending),
+                    "a server form over another local screen cannot arm or dispatch");
+            }
+            fixture.SetStack(fixture.local, local.data(), 4, local.size());
+            local[3] = form;
+            hud.SetName(name);
+            Check(!valid(), "replacing gameplay in place invalidates a published offer");
+            ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{3});
+            Check(!screen.Read(client, offer, presentation, true), "blocked gameplay during a pending push");
+            hud.SetName("hud_screen");
+            local[3] = blocker.entries[0];
+            auto early = baseline;
+            if (std::string_view(name) != "third_party_server_screen")
+                Check(early.Observe(client, observed, true) == Presentation::State::Blocked,
+                    "a different screen during presentation cannot be ignored");
+            local[3] = form;
+        }
+        fixture.SetStack(fixture.local, local.data(), 4, local.size());
+        shared[3] = blocker.entries[0];
+        fixture.SetStack(fixture.global, shared.data(), 4, shared.size());
+        Check(!valid(), "shared blockers still veto a local overview");
+        fixture.SetStack(fixture.global, shared.data(), 3, shared.size());
+        Check(valid(), "restored gameplay fixture");
+        fixture.SetStack(fixture.local, local.data(), 3, local.size());
+        Check(presentation.Observe(client, observed) == Presentation::State::Blocked,
+            "a dismissed form cannot resume its presentation grace");
+        fixture.SetStack(fixture.local, local.data(), 4, local.size());
         fixture.SetName("chat_screen");
         Check(!valid(), "another screen cannot answer the offer");
 
@@ -292,6 +378,7 @@ namespace
         temp.Set(L"AutoReq", L"Enabled", L"true");
         temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"2");
         hiveevents::SavedOptIn check;
+        check.baseline = hiveevents::FileGeneration::Sample(temp.Path());
         auto validate = [&](uint64_t ticket, unsigned seconds)
         {
             Check(!check.Take(ticket, seconds), "the first due frame never relies on cached settings");
@@ -304,21 +391,58 @@ namespace
         temp.Set(L"AutoReq", L"Enabled", L"false");
         Check(hiveevents::Active(73) && !validate(2, 2), "disable between poll and dispatch vetoes selection");
         temp.Set(L"AutoReq", L"Enabled", L"true");
+        check.baseline = hiveevents::FileGeneration::Sample(temp.Path());
         Check(!validate(3, 1), "changed delay cannot authorize an old offer");
         Check(!check.Take(4, 2), "request a fresh file for the next offer");
         check.Service(temp.Path());
         check.Cancel();
         temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"0");
+        check.baseline = hiveevents::FileGeneration::Sample(temp.Path());
         Check(!check.Take(5, 0), "cancellation releases the INI and discards permission");
         check.Service(temp.Path());
         check.opened -= autoreq::kDispatchWindowMs + 1;
         auto stale = check.Take(5, 0);
         Check(stale && !*stale, "an expired worker result cannot authorize selection");
         temp.Set(L"AutoReq", L"Enabled", L"true");
+        check.baseline = hiveevents::FileGeneration::Sample(temp.Path());
         const auto writer = CreateFileW(temp.path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         Check(writer != INVALID_HANDLE_VALUE && !validate(6, 0), "refuse an INI open for editing");
         CloseHandle(writer);
+
+        TemporaryToolkitConfig rapid;
+        const auto write = [&](bool enabled)
+        {
+            std::ofstream file(rapid.Path(), std::ios::binary | std::ios::trunc);
+            file << "[AutoReq]\r\nEnabled=" << (enabled ? "true " : "false") << "\r\nRequeueDelaySeconds=2\r\n";
+            file.close();
+            Check(bool(file), "write same-size INI");
+        };
+        write(true);
+        const auto stamp = std::filesystem::last_write_time(rapid.Path());
+        const auto refresh = [&] { hiveevents::Refresh(73, {true, 2, false}, GetTickCount64(), true, rapid.Path()); };
+        refresh();
+        const auto version = hiveevents::epoch.load();
+        const auto authorize = [&](uint64_t ticket)
+        {
+            auto& permission = hiveevents::saved;
+            Check(!permission.Take(ticket, 2), "wait for the worker generation check");
+            permission.Service(rapid.Path());
+            auto answer = permission.Take(ticket, 2);
+            Check(answer.has_value(), "completed dispatch check");
+            return bool(*answer);
+        };
+        Check(authorize(11), "original generation accepted");
+        write(false);
+        write(true);
+        Check(!authorize(12) && hiveevents::epoch.load() == version,
+            "two immediate saves before any poll revoke the original dispatch permission");
+        std::filesystem::last_write_time(rapid.Path(), stamp);
+        Check(!authorize(13), "restoring size, contents and timestamp cannot revive a previous offer");
+        refresh();
+        Check(hiveevents::epoch.load() != version && authorize(14), "a new offer requires a new epoch");
+        hiveevents::saved.baseline.reset();
+        Check(!authorize(15), "unavailable file generation fails closed");
     }
 
     void TestAutoReqRollback()
@@ -374,7 +498,10 @@ namespace
             return false;
         };
         Maintain(interrupted, restore);
-        Check(attempted && !ready.load() && hooks[0].enabled, "retain a blocked rollback for the next pass");
+        Check(attempted && !ready.load(), "retain a blocked rollback for the next pass");
+        for (size_t i = 0; i < count; ++i)
+            Check(original(i) && !hooks[i].enabled && hooks[i].target && hooks[i].original,
+                "restore entry bytes while a callback still owns its trampoline and original");
         callbacks.fetch_sub(1);
         Maintain(interrupted, restore);
         Check(!attempted && !requested.load() && original(0), "retry rollback in-session before any reinstall");
@@ -384,17 +511,25 @@ namespace
         // Model a foreign change by invalidating our recorded first patch.
         hooks[0].patch[1] ^= 1;
         bool independent = false, retried = false;
-        Drain(restore, [&]
+        Drain(restore, [&](auto wait)
         {
             independent = true;
             Check(attempted && hooks[0].enabled && !ready.load(), "unsafe route stays owned and inactive");
             for (size_t i = 1; i < count; ++i)
                 Check(original(i) && !hooks[i].target, "a blocked first route does not strand later routes");
+            hooks[0].patch[1] ^= 1;
+            callbacks.fetch_add(1);
+            wait();
+            Check(original(0) && !hooks[0].enabled && hooks[0].original,
+                "retry disable during independent teardown while the original is held");
+            callbacks.fetch_sub(1);
+            wait();
+            Check(!attempted && !hooks[0].target && !hooks[0].original,
+                "finish cleanup during independent teardown as soon as callbacks drain");
         }, [&]
         {
-            Check(independent && !retried && hooks[0].enabled, "independent shutdown precedes blocked retry");
+            Check(independent, "independent shutdown precedes blocked retry");
             retried = true;
-            hooks[0].patch[1] ^= 1;
         });
         Check(retried && !attempted && !hooks[0].target && original(0) && MH_Uninitialize() == MH_OK,
             "cleanup completes only after ownership returns");
@@ -410,6 +545,8 @@ namespace
             const auto priorWorker = InterlockedExchange(&g_workerState, WorkerActive);
             const auto priorRevision = g_settingsRevision.exchange(73);
             const auto priorLogging = g_autoReqLogging.exchange(true);
+            TemporaryToolkitConfig config;
+            config.Set(L"AutoReq", L"Enabled", L"true");
             const auto now = GetTickCount64();
             hiveevents::started.store(now);
             hiveevents::refreshed.store(now);
@@ -419,14 +556,14 @@ namespace
             Check(!hiveevents::Active(73), "expired settings stop observation");
             hiveevents::refreshed.store(now);
             g_autoReqLogging.store(false);
-            hiveevents::Refresh(73, {true, 2, false}, now, true);
+            hiveevents::Refresh(73, {true, 2, false}, now, true, config.Path());
             Check(hiveevents::Active(73), "a saved opt-in works without diagnostics");
             TestAutoReqSavedOptIn();
             TestAutoReqRollback();
             const auto version = hiveevents::epoch.load();
-            hiveevents::Refresh(73, {}, now, false);
+            hiveevents::Refresh(73, {}, now, false, config.Path());
             Check(!hiveevents::Active(73) && version != hiveevents::epoch.load(), "disable revokes pending work");
-            hiveevents::Refresh(73, {true, 2, false}, now, false);
+            hiveevents::Refresh(73, {true, 2, false}, now, false, config.Path());
             g_autoReqLogging.store(true);
             InterlockedExchange(&g_workerState, WorkerClosing);
             Check(!hiveevents::Active(73), "no sampling after detach starts");

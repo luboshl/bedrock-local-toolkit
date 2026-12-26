@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <winioctl.h>
 
 #include <algorithm>
 #include <array>
@@ -2871,6 +2872,7 @@ namespace
         std::atomic<HWND> requested{nullptr}, watched{nullptr};
         HHOOK focusHook = nullptr;
         std::atomic<unsigned> callbacks{0};
+        std::mutex routeCheck;
         bool attempted = false;
         // Only the window thread touches the round. Other threads revoke
         // pending work by advancing the epoch, even on an off/on cycle.
@@ -2898,6 +2900,45 @@ namespace
             return result;
         }
 
+        struct FileGeneration
+        {
+            FILE_ID_INFO id{};
+            USN sequence = 0;
+
+            bool operator==(const FileGeneration& other) const
+            {
+                return sequence == other.sequence && id.VolumeSerialNumber == other.id.VolumeSerialNumber &&
+                    !std::memcmp(&id.FileId, &other.id.FileId, sizeof(id.FileId));
+            }
+
+            // Only query the open INI itself. Size, contents and timestamps
+            // can all match after two saves between successive polls.
+            static std::optional<FileGeneration> Read(HANDLE handle)
+            {
+                FileGeneration value;
+                alignas(USN_RECORD_V2) unsigned char record[1024]{};
+                DWORD returned = 0;
+                if (!GetFileInformationByHandleEx(handle, FileIdInfo, &value.id, sizeof(value.id)) ||
+                    !DeviceIoControl(handle, FSCTL_READ_FILE_USN_DATA, nullptr, 0,
+                        record, sizeof(record), &returned, nullptr) || returned < sizeof(USN_RECORD_V2)) return {};
+                const auto* change = reinterpret_cast<const USN_RECORD_V2*>(record);
+                if (change->MajorVersion != 2 || change->RecordLength != returned || change->Usn <= 0) return {};
+                value.sequence = change->Usn;
+                return value;
+            }
+
+            static std::optional<FileGeneration> Sample(const std::wstring& path)
+            {
+                const auto handle = CreateFileW(path.c_str(), GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (handle == INVALID_HANDLE_VALUE) return {};
+                const auto generation = Read(handle);
+                CloseHandle(handle);
+                return generation;
+            }
+        };
+
         // A due offer requests a fresh read on the worker. Deny writes and
         // replacement until the UI thread finishes the synchronous action.
         // It never waits for the file or a contended worker lock.
@@ -2908,6 +2949,7 @@ namespace
             uint64_t checked = 0, opened = 0;
             using File = std::unique_ptr<void, decltype(&CloseHandle)>;
             File file{nullptr, CloseHandle};
+            std::optional<FileGeneration> baseline;
             autoreq::Settings settings{};
 
             // Read the held file itself. A cached profile value or a second
@@ -2967,6 +3009,11 @@ namespace
                     FILE_ATTRIBUTE_NORMAL, nullptr);
                 if (handle == INVALID_HANDLE_VALUE) return;
                 file.reset(handle);
+                if (!baseline || !(FileGeneration::Read(handle) == baseline))
+                {
+                    file.reset();
+                    return;
+                }
                 settings = ReadSaved(handle);
                 if (!settings.enabled || settings.invalidDelay || ticket != request.load() ||
                     GetTickCount64() - opened > autoreq::kDispatchWindowMs) file.reset();
@@ -3002,7 +3049,8 @@ namespace
             requested.store(nullptr);
         }
 
-        void Refresh(unsigned key, autoreq::Settings settings, ULONGLONG now, bool unchanged)
+        void Refresh(unsigned key, autoreq::Settings settings, ULONGLONG now, bool unchanged,
+            const std::wstring& path)
         {
             if (!key || !settings.enabled || settings.invalidDelay || settings.delaySeconds > autoreq::kMaxDelaySeconds ||
                 key != g_settingsRevision.load() || g_workerState == WorkerClosing)
@@ -3010,10 +3058,21 @@ namespace
                 if (revision.load()) Stop();
                 return;
             }
-            if (!unchanged || key != revision.load() || delay.load() != settings.delaySeconds ||
+            const auto generation = FileGeneration::Sample(path);
+            if (!generation)
+            {
+                Stop();
+                return;
+            }
+            // Only this settings poller publishes a new baseline. Invalidate
+            // the old offer before the worker can see the new generation.
+            if (!unchanged || !(saved.baseline == generation) ||
+                key != revision.load() || delay.load() != settings.delaySeconds ||
                 now - refreshed.load() > 1000)
             {
                 Stop();
+                std::lock_guard lock(saved.mutex);
+                saved.baseline = generation;
                 started.store(now);
                 delay.store(settings.delaySeconds);
             }
@@ -3133,7 +3192,7 @@ namespace
                 round.Start(source.Token(), version, delay.load(), now);
             else if (signal == Signal::Title && round.phase == Phase::Subtitle)
                 round.phase = Phase::Pair;
-            else if (candidate && round.Offer(offer, now))
+            else if (candidate && round.presentation.Capture(client) && round.Offer(offer, now))
             {
                 const auto elapsed = now - round.subtitle;
                 switch (offer.game)
@@ -3149,6 +3208,8 @@ namespace
 
         bool Intact()
         {
+            std::unique_lock lock(routeCheck, std::try_to_lock);
+            if (!lock || !ready.load()) return false;
             for (const auto& hook : hooks)
                 if (!hook.verified || !nametag::Matches(reinterpret_cast<uintptr_t>(hook.target),
                     hook.patch.data(), hook.patch.size())) return false;
@@ -3210,22 +3271,35 @@ namespace
                 else round.ExpireHint(now);
                 return;
             }
-            // The receive update schedules the push. Let the UI publish it
-            // before examining the controller, even with a zero user delay.
+            // Defer controller access during initialization, never the checks
+            // on the underlying gameplay stack and single expected push.
             if (round.phase == Phase::Opening && now - round.received < kPresentationMs)
             {
-                if (!source.Same(client, game)) Cancel("stage=update decision=changed");
+                screens::SceneState scene;
+                if (round.presentation.Observe(client, scene, true) == Presentation::State::Blocked)
+                {
+                    switch (round.presentation.step)
+                    {
+                    case Presentation::Step::Stack: Cancel("stage=update decision=stack"); break;
+                    case Presentation::Step::Prefix: Cancel("stage=update decision=stack-changed"); break;
+                    case Presentation::Step::Gameplay: Cancel("stage=update decision=controls"); break;
+                    case Presentation::Step::Form: Cancel("stage=update decision=screen-changed"); break;
+                    case Presentation::Step::Stability: Cancel("stage=update decision=unstable"); break;
+                    }
+                }
+                else if (!source.Same(client, game)) Cancel("stage=update decision=changed");
                 return;
             }
             Screen screen;
-            if (!screen.Read(client, round.result, round.phase == Phase::Opening))
+            if (!screen.Read(client, round.result, round.presentation, round.phase == Phase::Opening))
             {
-                if (round.phase != Phase::Opening || round.controller || !screens::AllowsShortcuts() || !source.Same(client, game))
+                if (round.phase != Phase::Opening || round.controller ||
+                    screen.check != Screen::Check::Awaiting || !source.Same(client, game))
                 {
                     switch (screen.check)
                     {
                     case Screen::Check::Stack: Cancel("stage=update decision=stack"); break;
-                    case Screen::Check::Scene: Cancel("stage=update decision=screen-changed"); break;
+                    case Screen::Check::Awaiting: Cancel("stage=update decision=screen-changed"); break;
                     case Screen::Check::Controller: Cancel("stage=update decision=controller"); break;
                     case Screen::Check::Model: Cancel("stage=update decision=model"); break;
                     case Screen::Check::State: Cancel("stage=update decision=answered-or-closing"); break;
@@ -3255,7 +3329,7 @@ namespace
                 Cancel("stage=selection decision=mapping-refused");
                 return;
             }
-            if (!current.Read(client, round.result) || current.controller != screen.controller ||
+            if (!current.Read(client, round.result, round.presentation) || current.controller != screen.controller ||
                 !source.Same(client, game) || !Focused() || !ready.load() || !Active(key) || version != epoch.load() ||
                 !round.Continue(source.Token(), version, GetTickCount64()))
             {
@@ -3298,8 +3372,11 @@ namespace
             Dispatch destination = nullptr;
             if (!nametag::Matches(relay, jump, sizeof(jump)) ||
                 !screens::Read(relay + sizeof(jump), destination) || destination != receivers[index]) return false;
-            hook.patch = patch;
-            hook.verified = true;
+            if (!hook.verified)
+            {
+                hook.patch = patch;
+                hook.verified = true;
+            }
             return true;
         }
 
@@ -3346,7 +3423,9 @@ namespace
         template<class MatchesOriginal>
         bool RestoreRoutes(HMODULE module, SIZE_T size, MatchesOriginal matches)
         {
-            if (callbacks.load()) return false;
+            // Stop new entries even when the original dispatcher has not
+            // returned. Only the short Intact check can be reading patches.
+            std::lock_guard lock(routeCheck);
             MEMORY_BASIC_INFORMATION regions[std::size(routes)]{};
             bool clean = true;
             for (size_t i = 0; i < std::size(routes); ++i)
@@ -3370,6 +3449,8 @@ namespace
                     clean = false;
                 }
             }
+            // In-flight callbacks still own the original functions. Neither
+            // remove trampolines nor clear hook records until they drain.
             if (callbacks.load()) return false;
             {
                 nametag::FrozenThreads frozen;
@@ -3433,10 +3514,13 @@ namespace
         template<class RestoreHooks, class Shutdown, class Wait>
         void Drain(RestoreHooks restore, Shutdown independentShutdown, Wait wait)
         {
-            const bool restored = restore();
-            independentShutdown();
-            if (!restored)
-                while (!restore()) wait();
+            bool pending = !restore();
+            independentShutdown([&]
+            {
+                if (pending) pending = !restore();
+                wait();
+            });
+            while (pending && !restore()) wait();
         }
     }
 
@@ -5320,7 +5404,7 @@ namespace
         else SetAutoReqLogging(settings.zoom->autoReq);
         previouslyEnabled = stable && settings.zoom && settings.zoom->autoReq.enabled;
         hiveevents::Refresh(revision, previouslyEnabled ? settings.zoom->autoReq : autoreq::Settings{},
-            GetTickCount64(), unchanged);
+            GetTickCount64(), unchanged, path);
         if (!stable || unchanged) return;
         std::lock_guard lock(g_liveSettingsMutex);
         g_pendingSettings = settings;
@@ -7672,14 +7756,7 @@ namespace
         g_zoomWorkerThread.store(0);
         CloseMenu();
         g_menuInputReady.store(false);
-        if (g_zoomKeyboardHook != nullptr)
-        {
-            while (!UnhookWindowsHookEx(g_zoomKeyboardHook) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
-                WaitForWorkerInput(workerTimer, 16);
-            g_zoomKeyboardHook = nullptr;
-        }
-        g_fpsCounter.BeginShutdown();
-        const auto waitForRestoration = [&]
+        const auto waitOnce = [&]
         {
             notification.AdvanceClosing(GetTickCount64(), IsGameActive(menupresent::window.load()));
             UpdateStandaloneNotice(menupresent::window.load());
@@ -7691,25 +7768,37 @@ namespace
             }
             WaitForWorkerInput(workerTimer, 16);
         };
-        while (!ResetSneak()) waitForRestoration();
-        RestoreDelay menuRestore;
-        while (!g_menuPauseHook.Disable() || !g_menuCrosshairHook.Disable() ||
-            !g_menuButtonDispatchHook.Disable())
-        {
-            menuRestore.Report("client-menu-hook-restore-pending");
-            waitForRestoration();
-        }
-        for (const GameInputHook& hook : g_gameInputHooks)
-        {
-            while (!g_menuPointer.ReadyToUnhook(hook.threadId)) waitForRestoration();
-            while (hook.handle && !UnhookWindowsHookEx(hook.handle) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
-                waitForRestoration();
-        }
-        g_gameInputHooks.clear();
-        RestoreDelay fpsRestore;
+        RestoreDelay fpsRestore, autoReqRestore;
         hiveevents::saved.Cancel();
-        hiveevents::Drain([&] { return hiveevents::Restore(g_module, moduleSize); }, [&]
+        hiveevents::Drain([&]
         {
+            if (hiveevents::Restore(g_module, moduleSize)) return true;
+            autoReqRestore.Report("auto-rq-restore-pending");
+            return false;
+        }, [&](auto waitForRestoration)
+        {
+            if (g_zoomKeyboardHook != nullptr)
+            {
+                while (!UnhookWindowsHookEx(g_zoomKeyboardHook) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
+                    waitForRestoration();
+                g_zoomKeyboardHook = nullptr;
+            }
+            g_fpsCounter.BeginShutdown();
+            while (!ResetSneak()) waitForRestoration();
+            RestoreDelay menuRestore;
+            while (!g_menuPauseHook.Disable() || !g_menuCrosshairHook.Disable() ||
+                !g_menuButtonDispatchHook.Disable())
+            {
+                menuRestore.Report("client-menu-hook-restore-pending");
+                waitForRestoration();
+            }
+            for (const GameInputHook& hook : g_gameInputHooks)
+            {
+                while (!g_menuPointer.ReadyToUnhook(hook.threadId)) waitForRestoration();
+                while (hook.handle && !UnhookWindowsHookEx(hook.handle) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
+                    waitForRestoration();
+            }
+            g_gameInputHooks.clear();
             while (!RestoreMinecraftGameUpdateHook())
             {
                 fpsRestore.Report("fps-update-restore-pending");
@@ -7747,18 +7836,14 @@ namespace
             }
             if (graphicsReady) LogZoomStatus("client-menu-dxgi-hooks-restored");
             while (!g_fpsCounter.FinishShutdown()) waitForRestoration();
-        }, [&]
-        {
-            fpsRestore.Report("auto-rq-restore-pending");
-            waitForRestoration();
-        });
+        }, waitOnce);
         if (g_minHookInitializedByUs)
         {
             while (true)
             {
                 const auto status = MH_Uninitialize();
                 if (status == MH_OK || status == MH_ERROR_NOT_INITIALIZED) break;
-                waitForRestoration();
+                waitOnce();
             }
             g_minHookInitializedByUs = false;
         }

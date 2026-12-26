@@ -131,18 +131,109 @@ namespace autoreq::overview
         }
     };
 
+    // Bind the ordinary gameplay stack before Minecraft handles the form.
+    // The vector can move as it grows. Its existing entries must not.
+    struct Presentation
+    {
+        uintptr_t local = 0, shared = 0, form = 0, view = 0;
+        uint32_t count = 0;
+        std::array<screens::SceneEntry, screens::kMaxScenes> entries{};
+
+        screens::SceneState hud{};
+
+        // Skip the same overlays as ReadStack. Opaque entries beneath the
+        // gameplay scene never establish eligibility.
+        bool ReadHud(screens::SceneState& state) const
+        {
+            for (size_t i = count; i > 0; --i)
+            {
+                if (!screens::Scene(entries[i - 1].scene, state) || state.background) return false;
+                const std::string_view name(state.text.data(), state.name.size);
+                if (name != "debug_screen" && name != "toast_screen") return screens::Gameplay(name);
+                if (state.transitioning) return false;
+            }
+            return false;
+        }
+
+        bool Capture(uintptr_t client)
+        {
+            *this = {};
+            screens::StackHeader stack{};
+            return screens::Client(client, local, shared) && screens::Stack(local, stack, count) &&
+                count && count < entries.size() &&
+                screens::Read(stack.begin, entries.data(), count * sizeof(entries[0])) &&
+                screens::ReadStack(local, false) == screens::State::Gameplay && ReadHud(hud) && !hud.transitioning &&
+                screens::ReadStack(shared, true) == screens::State::Gameplay;
+        }
+
+        enum class State { Blocked, Gameplay, Covering, Pushing, Settling, Published };
+        enum class Step { Stack, Prefix, Gameplay, Form, Stability };
+        Step step = Step::Stack;
+
+        State Observe(uintptr_t client, screens::SceneState& scene, bool presenting = false)
+        {
+            using namespace screens;
+            step = Step::Stack;
+            uintptr_t player = 0, common = 0;
+            StackHeader stack{}, after{};
+            uint32_t published = 0, again = 0;
+            if (!count || count >= entries.size() || !Client(client, player, common) ||
+                player != local || common != shared || ReadStack(shared, true) != screens::State::Gameplay ||
+                !StackIdentity(local, stack) || !Read(local + kStackCountOffset, published) ||
+                (published != count && published != count + 1) ||
+                !stack.begin || (stack.begin & 7) || stack.end < stack.begin || stack.end > stack.capacity ||
+                stack.capacity - stack.begin > kMaxScenes * sizeof(SceneEntry)) return State::Blocked;
+            const auto bytes = count * sizeof(SceneEntry);
+            const auto length = stack.end - stack.begin;
+            const bool pushed = length == bytes + sizeof(SceneEntry);
+            if (!pushed && (length != bytes || published != count || form)) return State::Blocked;
+            std::array<SceneEntry, kMaxScenes> current{}, confirmed{};
+            if (!Read(stack.begin, current.data(), length)) return State::Blocked;
+            step = Step::Prefix;
+            for (size_t i = 0; i < count; ++i)
+                if (current[i].scene != entries[i].scene || current[i].owner != entries[i].owner ||
+                    current[i].control != entries[i].control) return State::Blocked;
+
+            step = Step::Gameplay;
+            SceneState under{};
+            if (!ReadHud(under) || under.scene != hud.scene || under.view != hud.view ||
+                under.tree != hud.tree || under.root != hud.root || under.text != hud.text)
+                return State::Blocked;
+            // The identical HUD starts transitioning just before the append
+            // and can still be settling after publication. Only wait for it
+            // while opening. Never dispatch against a transitioning scene.
+            if (under.transitioning && (!presenting || std::string_view(under.text.data()) != "hud_screen"))
+                return State::Blocked;
+            step = Step::Form;
+            if (pushed && (!Scene(current[count].scene, scene) || scene.transitioning ||
+                std::string_view(scene.text.data()) != "third_party_server_screen" ||
+                (form && (form != scene.scene || view != scene.view)))) return State::Blocked;
+            step = Step::Stability;
+            if (!StackIdentity(local, after) || std::memcmp(&stack, &after, sizeof(stack)) ||
+                !Read(local + kStackCountOffset, again) || again != published ||
+                !Read(stack.begin, confirmed.data(), length) || std::memcmp(current.data(), confirmed.data(), length))
+                return State::Blocked;
+            if (!pushed) return under.transitioning ? State::Covering : State::Gameplay;
+            form = scene.scene;
+            view = scene.view;
+            if (published == count) return State::Pushing;
+            return under.transitioning ? State::Settling : State::Published;
+        }
+    };
+
     enum class Phase { Idle, Subtitle, Pair, Opening, Waiting, Retired };
     struct Round
     {
         Phase phase = Phase::Idle;
         Session session{};
         Result result{};
+        Presentation presentation{};
         unsigned revision = 0, delay = 0;
         uint64_t generation = 0, subtitle = 0, received = 0, last = 0;
         uintptr_t controller = 0;
 
         bool Pending() const { return phase != Phase::Idle && phase != Phase::Retired; }
-        void Retire() { phase = Phase::Retired; result = {}; controller = 0; session = {}; }
+        void Retire() { phase = Phase::Retired; result = {}; controller = 0; session = {}; presentation = {}; }
         void Transition()
         {
             const auto next = generation + 1;
@@ -215,34 +306,22 @@ namespace autoreq::overview
         // count and initializing the form. Only observe that exact pending
         // push. Never select until the ordinary stable stack check passes.
         bool opening = false;
-        enum class Check { Stack, Scene, Controller, Model, State, Template, Identity, Ready };
+        enum class Check { Stack, Awaiting, Controller, Model, State, Template, Identity, Ready };
         Check check = Check::Stack;
 
-        bool Read(uintptr_t client, const Result& expected, bool allowPush = false)
+        bool Read(uintptr_t client, const Result& expected, Presentation& presentation, bool allowPush = false)
         {
-            uintptr_t local = 0, shared = 0;
-            screens::StackHeader stack{};
-            screens::SceneEntry top{};
             screens::SceneState scene;
-            uint32_t count = 0;
             uint8_t present = 0, closing = 1;
             uint16_t flags = 0;
             uintptr_t sender = 0, model = 0;
             Result current;
             using profile::Field;
             check = Check::Stack;
-            if (!screens::Client(client, local, shared) ||
-                screens::ReadStack(shared, true) != screens::State::Gameplay) return false;
-            opening = !screens::Stack(local, stack, count);
-            if (opening && (!allowPush || !screens::StackIdentity(local, stack) ||
-                !Field(local, screens::kStackCountOffset, count) || count >= screens::kMaxScenes ||
-                !stack.begin || (stack.begin & 7) || stack.end < stack.begin || stack.end > stack.capacity ||
-                stack.capacity - stack.begin > screens::kMaxScenes * sizeof(top) ||
-                stack.end - stack.begin != (count + 1) * sizeof(top))) return false;
-            check = Check::Scene;
-            if (!count || !screens::Read(stack.end - sizeof(top), top) ||
-                !screens::Scene(top.scene, scene) || scene.transitioning ||
-                std::string_view(scene.text.data()) != "third_party_server_screen") return false;
+            const auto state = presentation.Observe(client, scene, allowPush);
+            if (state == Presentation::State::Gameplay) check = Check::Awaiting;
+            opening = state == Presentation::State::Pushing || state == Presentation::State::Settling;
+            if (state != Presentation::State::Published && !(opening && allowPush)) return false;
             check = Check::Controller;
             if (!Field(scene.view, 0x40, controller) || !Field(scene.view, 0x48, owner) ||
                 !screens::Type(controller, 0x1055AF50) || owner != controller - 16 ||
@@ -252,7 +331,7 @@ namespace autoreq::overview
                 !Field(controller, 0xDA0, model) || !screens::Type(model, 0x1055CD70)) return false;
             check = Check::State;
             if (!Field(controller, 0xD84, present) || present != 1 ||
-                !Field(controller, 0xD90, flags) || (flags != 1 && (!opening || flags)) ||
+                !Field(controller, 0xD90, flags) || (flags != 1 && (state != Presentation::State::Pushing || flags)) ||
                 !Field(controller, 0xC90, closing) || closing) return false;
             check = Check::Template;
             if (!ReadResult(controller, 0xD80, 0xD60, current)) return false;

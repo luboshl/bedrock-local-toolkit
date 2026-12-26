@@ -603,6 +603,7 @@ namespace
                 file.close();
                 ZoomConfig loaded;
                 hiveevents::SavedOptIn saved;
+                saved.baseline = hiveevents::FileGeneration::Sample(temp.Path());
                 saved.request.store(1);
                 saved.Service(temp.Path());
                 const auto permission = saved.Take(1, test.seconds);

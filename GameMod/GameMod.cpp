@@ -123,6 +123,7 @@ namespace
     };
     ZoomConfig g_zoomConfig;
     std::atomic<int> g_liveZoomKey{'T'};
+    std::atomic<int> g_liveDetachKey{VK_F10};
     std::atomic<float> g_liveSmoothingStrength{0};
     std::atomic<float> g_cameraTurnScale{1.0f};
 
@@ -1684,6 +1685,7 @@ namespace
     {
         if (!ReadZoomConfig(configPath, g_zoomConfig)) return false;
         g_liveZoomKey.store(g_zoomConfig.zoomKey);
+        g_liveDetachKey.store(g_zoomConfig.exitKey);
         g_liveSmoothingStrength.store(g_zoomConfig.cameraSmoothingEnabled ? g_zoomConfig.cameraSmoothingStrength : 0);
         return true;
     }
@@ -2939,14 +2941,14 @@ namespace
             }
         };
 
-        // A due offer requests a fresh read on the worker. Deny writes and
+        // A due offer requests a fresh read on the settings thread. Deny writes and
         // replacement until the UI thread finishes the synchronous action.
         // It never waits for the file or a contended worker lock.
         struct SavedOptIn
         {
-            std::atomic<uint64_t> request{0};
+            std::atomic<uint64_t> request{0}, deadline{0};
             std::mutex mutex;
-            uint64_t checked = 0, opened = 0;
+            uint64_t checked = 0;
             using File = std::unique_ptr<void, decltype(&CloseHandle)>;
             File file{nullptr, CloseHandle};
             std::optional<FileGeneration> baseline;
@@ -2991,47 +2993,61 @@ namespace
                 if (lock) file.reset();
             }
 
-            void Service(const std::wstring& path)
+            // Called by the same reader before a general settings refresh.
+            // Drop an unclaimed handle and recheck the original ticket after
+            // the poll, without extending its deadline or changing its epoch.
+            void BeforePoll()
+            {
+                std::lock_guard lock(mutex);
+                if (!file) return;
+                file.reset();
+                checked = 0;
+            }
+
+            void Service(const std::wstring& path, autoreq::Settings (*read)(HANDLE) = ReadSaved)
             {
                 std::unique_lock lock(mutex, std::try_to_lock);
                 if (!lock) return;
                 const auto ticket = request.load();
                 if (checked == ticket)
                 {
-                    if (file && GetTickCount64() - opened > autoreq::kDispatchWindowMs) file.reset();
+                    if (file && GetTickCount64() > deadline.load()) file.reset();
                     return;
                 }
                 file.reset();
                 checked = ticket;
-                if (!ticket) return;
-                opened = GetTickCount64();
+                const auto until = deadline.load();
+                if (!ticket || GetTickCount64() > until) return;
                 const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                     FILE_ATTRIBUTE_NORMAL, nullptr);
                 if (handle == INVALID_HANDLE_VALUE) return;
                 file.reset(handle);
-                if (!baseline || !(FileGeneration::Read(handle) == baseline))
+                if (ticket != request.load() || GetTickCount64() > until ||
+                    !baseline || !(FileGeneration::Read(handle) == baseline) ||
+                    ticket != request.load() || GetTickCount64() > until)
                 {
                     file.reset();
                     return;
                 }
-                settings = ReadSaved(handle);
+                settings = read(handle);
                 if (!settings.enabled || settings.invalidDelay || ticket != request.load() ||
-                    GetTickCount64() - opened > autoreq::kDispatchWindowMs) file.reset();
+                    GetTickCount64() > until) file.reset();
             }
 
             // No result yet, a completed refusal (empty handle), or an
             // owned read handle kept alive through the synchronous reply.
-            std::optional<File> Take(uint64_t ticket, unsigned seconds)
+            std::optional<File> Take(uint64_t ticket, unsigned seconds, uint64_t until)
             {
-                if (request.exchange(ticket) != ticket)
+                if (request.load() != ticket)
                 {
-                    WakeZoomWorker();
+                    deadline.store(until);
+                    request.store(ticket);
                     return std::nullopt;
                 }
                 std::unique_lock lock(mutex, std::try_to_lock);
                 if (!lock || checked != ticket) return std::nullopt;
                 if (request.exchange(0) != ticket || settings.delaySeconds != seconds ||
-                    GetTickCount64() - opened > autoreq::kDispatchWindowMs) file.reset();
+                    GetTickCount64() > deadline.load()) file.reset();
                 return std::move(file);
             }
         } saved;
@@ -3092,7 +3108,7 @@ namespace
             return window && (!ready.load() || watched.load() == window) &&
                 GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId() &&
                 g_menuInputReady.load() && !g_menuOpen.load() && MenuFocused(window) &&
-                !(GetAsyncKeyState(VK_ESCAPE) & 0x8000) && !(GetAsyncKeyState(VK_F10) & 0x8000);
+                !(GetAsyncKeyState(VK_ESCAPE) & 0x8000) && !(GetAsyncKeyState(g_liveDetachKey.load()) & 0x8000);
         }
 
         void Record(Signal signal, ULONGLONG elapsed)
@@ -3319,7 +3335,8 @@ namespace
             }
             if (!round.Due(screen.controller, now)) return;
 
-            const auto permission = saved.Take(round.generation + 1, round.delay);
+            const auto permission = saved.Take(round.generation + 1, round.delay,
+                round.received + round.delay * 1000ULL + autoreq::kDispatchWindowMs);
             if (!permission) return;
             if (!*permission) { Cancel("stage=selection decision=refused"); return; }
             Pin pin;
@@ -4789,6 +4806,13 @@ namespace
             const bool keyDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             const bool keyUp = message == WM_KEYUP || message == WM_SYSKEYUP;
             const bool exitKey = keyboard->vkCode == static_cast<DWORD>(g_zoomConfig.exitKey);
+            // A whole press can occur between game updates. Revoke the
+            // offer without consuming input or queuing a gameplay detach.
+            if (exitKey && keyDown && hiveevents::ready.load())
+            {
+                hiveevents::epoch.fetch_add(1);
+                hiveevents::saved.request.store(0);
+            }
             const bool newExitPress = exitKey && keyDown && !g_menuKeysDown[g_zoomConfig.exitKey];
             const bool menuCaptured = CaptureMenuKey(*keyboard, keyDown, keyUp);
             if (keyboard->vkCode == VK_ESCAPE && keyDown) g_pendingZoomPress = {};
@@ -5360,6 +5384,7 @@ namespace
 
     void PollLiveSettings(const std::wstring& path)
     {
+        hiveevents::saved.BeforePoll();
         PollPacks();
         // Native bindings can change independently of the toolkit INI.
         PollSneakBinding([] { return sneak::LoadBinding(); });
@@ -5430,7 +5455,11 @@ namespace
             g_menuHookMonitor = {};
             ReconcileMenuShortcut(next.menuKey, (GetAsyncKeyState(next.menuKey) & 0x8000) != 0);
         }
-        if (next.exitKey != g_zoomConfig.exitKey) g_pendingDetach = false;
+        if (next.exitKey != g_zoomConfig.exitKey)
+        {
+            g_pendingDetach = false;
+            hiveevents::RevokeOffer();
+        }
         for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
             {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
             {g_zoomConfig.alwaysDayKey, next.alwaysDayKey}, {g_zoomConfig.fullBrightKey, next.fullBrightKey}})
@@ -5451,6 +5480,7 @@ namespace
                 ZoomFovForPerspective(next, perspective, target) && target != previous;
         }
         g_zoomConfig = next;
+        g_liveDetachKey.store(next.exitKey);
         g_liveSmoothingStrength.store(next.cameraSmoothingEnabled ? next.cameraSmoothingStrength : 0);
         InterlockedExchange(&nametag::showWhenHudHidden, next.showNametagWhenHudHidden);
         if (changedKey)
@@ -7256,7 +7286,8 @@ namespace
         g_diagnosticWriter.Start();
         SetAutoReqLogging(g_zoomConfig.autoReq);
         const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
-            LogZoomStatus, PollLiveSettings) && InstallMinecraftGameUpdateHook();
+            LogZoomStatus, PollLiveSettings,
+            [](const std::wstring& path) { hiveevents::saved.Service(path); }) && InstallMinecraftGameUpdateHook();
         g_fpsCounter.Publish(GetGameWindow(), false, fpsFrameSourceReady);
         toolkitfont::LoadGameFont(g_menuFontPath);
         const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);
@@ -7663,7 +7694,6 @@ namespace
             // Process Zoom input and start its transition before optional hook maintenance.
             if (!stopWhenRestored)
             {
-                hiveevents::saved.Service(g_toolkitConfigPath);
                 hiveevents::Maintain(hiveevents::Install, [&] { hiveevents::Restore(g_module, moduleSize); });
             }
             if (!cameraRotationReady && g_cameraRelay && GetTickCount64() >= nextCameraRollbackAt)
@@ -7836,6 +7866,7 @@ namespace
             }
             if (graphicsReady) LogZoomStatus("client-menu-dxgi-hooks-restored");
             while (!g_fpsCounter.FinishShutdown()) waitForRestoration();
+            hiveevents::saved.Cancel();
         }, waitOnce);
         if (g_minHookInitializedByUs)
         {
@@ -7918,6 +7949,7 @@ static DWORD InitializeGameMod()
     {
         g_zoomConfig = {};
         g_liveZoomKey.store(g_zoomConfig.zoomKey);
+        g_liveDetachKey.store(g_zoomConfig.exitKey);
         g_liveSmoothingStrength.store(0);
         LogZoomStatus("zoom-config-invalid-using-defaults", true);
     }

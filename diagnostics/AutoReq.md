@@ -22,7 +22,7 @@ At `0x7A1553B` the game passes the form ID and JSON to its server-screen factory
 
 The registered action at `0x65E5075` uses callback `0x6646BA0`. The client checks the four parsed buttons, their unsigned `option_index` mapping and the unique formatted New Game label at index one. On the UI thread it pins the current view's inline shared controller for the call, creates a temporary collection argument with Minecraft's own JSON operations and invokes that single registered action. Minecraft selects the option, owns response construction, sets its answered flag and schedules dismissal. The module releases the temporary argument and reference synchronously. It never simulates input or edits packets.
 
-The delay starts at the confirmed form. A changed settings generation, stale readback, missed update window, owner change, menu, loss of focus, dismissal, new result, transition or busy queue cancels pending work. A dimension event discards the old generation. It alone cannot start a request. Retirement precedes invocation, including an unconfirmed attempt. F10 stops work before hook restoration and callback drain.
+The delay starts at the confirmed form. A changed settings generation, stale readback, missed update window, owner change, menu, loss of focus, dismissal, new result, transition or busy queue cancels pending work. A dimension event discards the old generation. It alone cannot start a request. Retirement precedes invocation, including an unconfirmed attempt. Pressing the configured Safe Detach key (default F10) cancels the offer on key-down, including a press and release between game updates. On a form the key passes through to Minecraft. A separate fresh press in gameplay is required to unload the module.
 
 The presenting window's thread reports deactivation, focus loss, hiding, minimization and destruction through a local sent-message hook. A loss invalidates the offer even if the foreground returns between two updates. The hook observes only the relevant window and message metadata. It forwards every message unchanged.
 
@@ -30,7 +30,7 @@ Before accepting the form, Auto RQ records the local gameplay entries and both s
 
 While opted in, Auto RQ checks the launcher INI's file identity and per-file update sequence number (USN) at settings refresh and again on the held file at dispatch. This requires a filesystem supporting file IDs and `FSCTL_READ_FILE_USN_DATA` with a nonzero version 2 USN record, as on the tested NTFS volume. An unavailable or changed generation prevents selection even if two saves restore the same values and timestamps. Only this file is queried. No identity or sequence values are logged.
 
-When the delay expires, the worker reads the current launcher INI directly, including ANSI, UTF-8 BOM and UTF-16LE BOM files up to 1 MiB. A disabled switch, changed delay, conflicting writer, unreadable file or expired result prevents selection. The game update never waits for the read. The worker holds a read handle that excludes writes and replacement until cancellation, expiry or handoff to the synchronous action. The original 250 ms dispatch window still applies.
+When the delay expires, the game update requests a fresh INI read on the background settings thread. This thread checks requests after ordinary settings work, including on ticks without a full reload. Neither the keyboard hook nor the game update waits for the read. The reader accepts ANSI, UTF-8 BOM and UTF-16LE BOM files up to 1 MiB. A disabled switch, changed delay, conflicting writer, unreadable file or expired result prevents selection. The reader excludes writes and replacement until cancellation, expiry or handoff to the synchronous action. Before a general poll it releases any unclaimed handle. A new read must still meet the original 250 ms deadline measured from the due time. Shutdown restores independent hooks while a blocked read finishes and retains the module until the settings thread exits.
 
 ## Detailed logging
 
@@ -68,7 +68,13 @@ The first prints `source=offline prefix=matched digits=3 code=SKY-DUOS decision=
 
 ## Authorized Hive observations
 
-### Native New Game verification
+### Safe Detach and background read verification
+
+On Bedrock 1.26.7101.0, the loaded module matched the isolated build with key-down cancellation and the background INI check. SkyWars Solo produced one New Game selection and one confirmed answer 2,172 ms after the overview appeared at the two-second setting. Staging and another round followed.
+
+On the next verified overview, a short F10 press canceled the offer. The form stayed open beyond the 20-second delay, with no second selection. The module remained loaded both on the form and after returning to the HUD. A fresh F10 in gameplay unloaded it. All eight dispatch entries matched the executable. Save & Quit and normal exit completed and the INI matched the backup. The precise between-update timing, rebinding and a deliberately blocked settings read were exercised offline.
+
+### Earlier native New Game verification
 
 The installed Minecraft package was `1.26.7101.0` x64. The loaded module matched the isolated build. The tester used the featured Hive entry and Minecraft's normal command UI to start Solo (`/q SKY`) or Duos (`/q SKY-DUOS`). No tester action selected New Game in the automatic cases. A separate read-only sample checked the active controller's answered and pending-close flags in the two Solo runs. The account displayed the four-button English offer.
 
@@ -81,7 +87,7 @@ The installed Minecraft package was `1.26.7101.0` x64. The loaded module matched
 | Disabled from Home | The INI showed disabled. The next overview stayed open beyond the configured delay and produced no new receive or selection records. |
 | Detach | F10 in gameplay unloaded GameMod. All eight 26-byte dispatch entries matched the executable. Save & Quit and normal exit completed. The launcher INI matched the backup. |
 
-After adding queue-owner continuity and callback drain checks, the final build was retested. With Auto RQ enabled in a local Creative world, all eight entry points still matched the original image, including after toggling the switch off and on. In the same process, joining Hive installed the observer. The Solo warmup return caused no selection. A subsequent final elimination produced one answer 2,109 ms after the verified form. A read-only check independently observed the controller switch to answered and closing, then the HUD and staging. During the next ten-second delay, disabling and re-enabling through the INI canceled the pending offer. The form stayed open past the deadline. After F10 in gameplay, reloading with logging off installed all eight hooks again without acting on the earlier match. A second F10 restored all eight sites again.
+An earlier build was retested after adding queue-owner continuity and callback drain checks. With Auto RQ enabled in a local Creative world, all eight entry points still matched the original image, including after toggling the switch off and on. In the same process, joining Hive installed the observer. The Solo warmup return caused no selection. A subsequent final elimination produced one answer 2,109 ms after the verified form. A read-only check independently observed the controller switch to answered and closing, then the HUD and staging. During the next ten-second delay, disabling and re-enabling through the INI canceled the pending offer. The form stayed open past the deadline. After F10 in gameplay, reloading with logging off installed all eight hooks again without acting on the earlier match. A second F10 restored all eight sites again.
 
 HUD observations support the tested transitions. They do not authenticate an exact destination code. The module delegates matchmaking to Hive. A new round by itself is insufficient evidence of an automatic action.
 
@@ -246,7 +252,7 @@ The text probe requires an accepted request, exclusive observation and a nonzero
 
 ## Offline checks
 
-The screen tests install real MinHook trampolines on synthetic sites. They exercise a late installation failure, entry restoration while a callback holds its trampoline, a changed first patch and cleanup retries during independent shutdown. Separate fixtures check rapid focus loss and return, two immediate same-size saves between polls, competing writes, cancellation and expired readback. The settings cases exercise all three supported encodings. Synthetic gameplay stacks cover the pending and published overview, local and shared blockers, duplicate forms and dismissal.
+The screen tests install real MinHook trampolines on synthetic sites. They exercise a late installation failure, entry restoration while a callback holds its trampoline, a changed first patch and cleanup retries during independent shutdown. Separate fixtures check rapid focus loss and return, two immediate same-size saves between polls, competing writes, cancellation and expired readback. The settings cases exercise all three supported encodings. Tests drive the low-level keyboard callback with complete default and rebound key presses between updates. A controlled blocked read checks cancellation, late completion and safe thread lifetime during shutdown. Synthetic gameplay stacks cover the pending and published overview, local and shared blockers, duplicate forms and dismissal.
 
 Run `python tests/visual/isolated.py build` for the native tests and `.\visual-test.ps1 -Scene Auto-Req -Frames 3` for the settings page. The latter uses the production Home registry. The editor test saves both settings to a temporary INI, reloads them and checks that the controller uses the persisted delay.
 

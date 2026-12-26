@@ -381,9 +381,10 @@ namespace
         check.baseline = hiveevents::FileGeneration::Sample(temp.Path());
         auto validate = [&](uint64_t ticket, unsigned seconds)
         {
-            Check(!check.Take(ticket, seconds), "the first due frame never relies on cached settings");
+            const auto deadline = GetTickCount64() + autoreq::kDispatchWindowMs;
+            Check(!check.Take(ticket, seconds, deadline), "the first due frame never relies on cached settings");
             check.Service(temp.Path());
-            auto permission = check.Take(ticket, seconds);
+            auto permission = check.Take(ticket, seconds, deadline);
             Check(permission.has_value(), "the worker completed its read");
             return bool(*permission);
         };
@@ -393,15 +394,17 @@ namespace
         temp.Set(L"AutoReq", L"Enabled", L"true");
         check.baseline = hiveevents::FileGeneration::Sample(temp.Path());
         Check(!validate(3, 1), "changed delay cannot authorize an old offer");
-        Check(!check.Take(4, 2), "request a fresh file for the next offer");
+        Check(!check.Take(4, 2, GetTickCount64() + 250), "request a fresh file for the next offer");
         check.Service(temp.Path());
         check.Cancel();
         temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"0");
         check.baseline = hiveevents::FileGeneration::Sample(temp.Path());
-        Check(!check.Take(5, 0), "cancellation releases the INI and discards permission");
+        Check(!check.Take(5, 0, GetTickCount64() + 250), "cancellation releases the INI and discards permission");
         check.Service(temp.Path());
-        check.opened -= autoreq::kDispatchWindowMs + 1;
-        auto stale = check.Take(5, 0);
+        check.deadline.store(GetTickCount64() - 1);
+        check.Service(temp.Path());
+        Check(!check.file, "the reader releases unclaimed expired permissions without another game update");
+        auto stale = check.Take(5, 0, GetTickCount64() + 250);
         Check(stale && !*stale, "an expired worker result cannot authorize selection");
         temp.Set(L"AutoReq", L"Enabled", L"true");
         check.baseline = hiveevents::FileGeneration::Sample(temp.Path());
@@ -426,9 +429,10 @@ namespace
         const auto authorize = [&](uint64_t ticket)
         {
             auto& permission = hiveevents::saved;
-            Check(!permission.Take(ticket, 2), "wait for the worker generation check");
+            const auto deadline = GetTickCount64() + autoreq::kDispatchWindowMs;
+            Check(!permission.Take(ticket, 2, deadline), "wait for the worker generation check");
             permission.Service(rapid.Path());
-            auto answer = permission.Take(ticket, 2);
+            auto answer = permission.Take(ticket, 2, deadline);
             Check(answer.has_value(), "completed dispatch check");
             return bool(*answer);
         };
@@ -439,10 +443,134 @@ namespace
             "two immediate saves before any poll revoke the original dispatch permission");
         std::filesystem::last_write_time(rapid.Path(), stamp);
         Check(!authorize(13), "restoring size, contents and timestamp cannot revive a previous offer");
+        const auto until = GetTickCount64() + autoreq::kDispatchWindowMs;
+        auto& pending = hiveevents::saved;
+        Check(!pending.Take(16, 2, until), "request pending before a general refresh");
+        pending.BeforePoll();
         refresh();
+        pending.Service(rapid.Path());
+        Check(!pending.request.load() && !pending.file, "general refresh cannot bless an old request with a new generation");
         Check(hiveevents::epoch.load() != version && authorize(14), "a new offer requires a new epoch");
+        Check(!pending.Take(17, 2, until), "request a handle before an unrelated settings poll");
+        pending.Service(rapid.Path());
+        Check(bool(pending.file), "a ready result pins the saved generation");
+        pending.BeforePoll();
+        Check(!pending.file && pending.request.load() == 17 && pending.deadline.load() == until,
+            "release the handle through unrelated polling without extending permission");
+        refresh();
+        pending.Service(rapid.Path());
+        Check(bool(pending.file), "unchanged settings can complete a fresh read before the original deadline");
+        pending.Cancel();
         hiveevents::saved.baseline.reset();
         Check(!authorize(15), "unavailable file generation fails closed");
+    }
+
+    void TestAutoReqDetachInput()
+    {
+        ScreenFixture fixture;
+        fixture.SetName("third_party_server_screen");
+        const auto previous = g_zoomConfig;
+        const auto oldReady = hiveevents::ready.exchange(true);
+        const auto oldDetach = std::exchange(g_pendingDetach, false);
+        TemporaryToolkitConfig config;
+        config.Set(L"Shortcuts", L"SafeDetach", L"F11");
+        Check(LoadZoomConfigFromPath(config.Path()) && g_liveDetachKey.load() == VK_F11,
+            "publish the configured detach key at startup");
+        auto press = [](int vk, bool system)
+        {
+            KBDLLHOOKSTRUCT input{};
+            input.vkCode = vk;
+            const auto down = ZoomKeyboardHookProc(HC_ACTION, system ? WM_SYSKEYDOWN : WM_KEYDOWN,
+                reinterpret_cast<LPARAM>(&input));
+            const auto up = ZoomKeyboardHookProc(HC_ACTION, system ? WM_SYSKEYUP : WM_KEYUP,
+                reinterpret_cast<LPARAM>(&input));
+            Check(!down && !up && input.vkCode == DWORD(vk) && !g_pendingDetach && !ShortcutNeedsRelease(vk),
+                "a complete form press passes through and cannot queue a later gameplay detach");
+        };
+        for (const int key : {VK_F11, VK_F10})
+        {
+            auto next = g_zoomConfig;
+            next.exitKey = key;
+            ApplyLiveZoomConfig(next);
+            Check(g_liveDetachKey.load() == key, "held-key checks follow a live detach rebind");
+            autoreq::overview::Round offer;
+            offer.phase = autoreq::overview::Phase::Waiting;
+            offer.revision = hiveevents::epoch.load();
+            offer.last = offer.received = 100;
+            offer.delay = 2;
+            press(key == VK_F10 ? VK_F11 : VK_F10, key != VK_F10);
+            Check(offer.Continue({}, hiveevents::epoch.load(), 115), "the previous binding is not a cancel key");
+            press(key, key == VK_F10);
+            Check(!offer.Continue({}, hiveevents::epoch.load(), 130) && !offer.Pending() &&
+                g_workerState == WorkerActive, "a complete press between updates cancels without unloading");
+        }
+        ApplyLiveZoomConfig(previous);
+        g_pendingDetach = oldDetach;
+        hiveevents::ready.store(oldReady);
+    }
+
+    void TestAutoReqBlockedReader()
+    {
+        TemporaryToolkitConfig config;
+        config.Set(L"AutoReq", L"Enabled", L"true");
+        auto& saved = hiveevents::saved;
+        saved.baseline = hiveevents::FileGeneration::Sample(config.Path());
+        static HANDLE entered, release;
+        static DWORD owner;
+        entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        Check(entered && release, "create a controlled settings read");
+        auto tick = [](const std::wstring& path)
+        {
+            hiveevents::saved.Service(path, [](HANDLE file)
+            {
+                owner = GetCurrentThreadId();
+                SetEvent(entered);
+                WaitForSingleObject(release, 3000);
+                return hiveevents::SavedOptIn::ReadSaved(file);
+            });
+        };
+        for (const bool cancel : {true, false})
+        {
+            ResetEvent(entered);
+            ResetEvent(release);
+            fpscounter::Counter reader;
+            const uint64_t ticket = cancel ? 21 : 22;
+            const auto until = GetTickCount64() + autoreq::kDispatchWindowMs;
+            Check(!saved.Take(ticket, 2, until) && reader.Start(nullptr, config.Path(), nullptr, nullptr, tick),
+                "start a settings reader with a pending offer");
+            const bool reading = WaitForSingleObject(entered, 2000) == WAIT_OBJECT_0 && owner != GetCurrentThreadId();
+            const bool nonblocking = !saved.Take(ticket, 2, until);
+            if (cancel)
+            {
+                const auto oldReady = hiveevents::ready.exchange(true);
+                const auto version = hiveevents::epoch.load();
+                KBDLLHOOKSTRUCT key{};
+                key.vkCode = g_zoomConfig.exitKey;
+                ZoomKeyboardHookProc(HC_ACTION, WM_KEYDOWN, reinterpret_cast<LPARAM>(&key));
+                ZoomKeyboardHookProc(HC_ACTION, WM_KEYUP, reinterpret_cast<LPARAM>(&key));
+                hiveevents::ready.store(oldReady);
+                Check(!saved.request.load() && version != hiveevents::epoch.load(),
+                    "the keyboard hook cancels while the reader is still blocked");
+            }
+            reader.BeginShutdown();
+            bool independent = false;
+            hiveevents::Drain([] { return true; }, [&](auto) { independent = !reader.FinishShutdown(); }, [] {});
+            if (!cancel) Sleep(autoreq::kDispatchWindowMs + 1);
+            SetEvent(release);
+            while (!reader.FinishShutdown()) Sleep(1);
+            Check(reading && nonblocking && independent && !saved.file,
+                "independent shutdown proceeds but unload waits for the canceled or late read");
+            if (!cancel)
+            {
+                auto result = saved.Take(ticket, 2, GetTickCount64() + 250);
+                Check(result && !*result, "a late completion cannot restart the dispatch deadline");
+            }
+        }
+        CloseHandle(entered);
+        CloseHandle(release);
+        saved.Cancel();
+        saved.baseline.reset();
     }
 
     void TestAutoReqRollback()
@@ -559,6 +687,8 @@ namespace
             hiveevents::Refresh(73, {true, 2, false}, now, true, config.Path());
             Check(hiveevents::Active(73), "a saved opt-in works without diagnostics");
             TestAutoReqSavedOptIn();
+            TestAutoReqDetachInput();
+            TestAutoReqBlockedReader();
             TestAutoReqRollback();
             const auto version = hiveevents::epoch.load();
             hiveevents::Refresh(73, {}, now, false, config.Path());

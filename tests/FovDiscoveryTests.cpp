@@ -604,9 +604,10 @@ namespace
                 ZoomConfig loaded;
                 hiveevents::SavedOptIn saved;
                 saved.baseline = hiveevents::FileGeneration::Sample(temp.Path());
-                saved.request.store(1);
+                const auto deadline = GetTickCount64() + autoreq::kDispatchWindowMs;
+                Check(!saved.Take(1, test.seconds, deadline), "request a fresh settings read");
                 saved.Service(temp.Path());
-                const auto permission = saved.Take(1, test.seconds);
+                const auto permission = saved.Take(1, test.seconds, deadline);
                 Check(permission && bool(*permission) == test.enabled,
                     ("unexpected dispatch permission for " + name + " " + test.entries).c_str());
                 Check(file && ReadZoomConfig(temp.Path(), loaded) && loaded.firstPersonFov == 19 &&

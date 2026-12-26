@@ -391,12 +391,13 @@ namespace fpscounter
             : foregroundWindow_(foregroundWindow), createFont_(createFont) {}
 
         bool Start(HMODULE module, const std::wstring& configPath, StatusLogger logger = nullptr,
-            SettingsPoll settingsPoll = nullptr)
+            SettingsPoll settingsPoll = nullptr, SettingsPoll settingsTick = nullptr)
         {
             module_ = module;
             configPath_ = configPath;
             logger_ = logger;
             settingsPoll_ = settingsPoll;
+            settingsTick_ = settingsTick;
             stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (stop_ == nullptr)
             {
@@ -475,6 +476,7 @@ namespace fpscounter
             do
             {
                 if (settingsPoll_) settingsPoll_(configPath_);
+                if (settingsTick_) settingsTick_(configPath_);
                 const HWND game = gameWindow_.load();
                 if (IsWindow(game)) RunOverlay(game);
             } while (WaitForSingleObject(stop_, 100) == WAIT_TIMEOUT);
@@ -594,6 +596,9 @@ namespace fpscounter
                     }
                     lastConfigRead = now;
                 }
+                // Service time-sensitive reads after the ordinary settings
+                // work, even on ticks that don't need a full reload.
+                if (settingsTick_) settingsTick_(configPath_);
                 const HWND game = initialGameWindow;
                 const BYTE alpha = alpha_.load();
                 const bool showFps = frameSource_.load() && enabled_.load();
@@ -709,6 +714,7 @@ namespace fpscounter
         std::wstring fontPath_;
         StatusLogger logger_ = nullptr;
         SettingsPoll settingsPoll_ = nullptr;
+        SettingsPoll settingsTick_ = nullptr;
         std::atomic<bool> pollRequested_{false};
         std::atomic<bool> enabled_{false};
         std::atomic<bool> frameSource_{false};

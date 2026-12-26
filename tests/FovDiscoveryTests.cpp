@@ -619,13 +619,13 @@ namespace
         auto home = Controls(Page::Home);
         g_menuNavigation.Show(Page::Home);
         const auto tile = std::find(home.begin(), home.end(), MenuAutoReq);
-        Check(tile != home.end() && MenuView().values[MenuAutoReq] == L"Offline only",
-            "production Home exposes the saved preference with an explicit live restriction");
+        Check(tile != home.end() && MenuView().values[MenuAutoReq] == L"Hive SkyWars",
+            "production Home identifies the supported game");
         g_menuNavigation.index = int(tile - home.begin());
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
             g_zoomConfig.autoReq.delaySeconds == 2, "Auto Req is opt-in with a two-second delay");
         ActivateMenuControl(MenuAutoReq);
-        Check(!g_autoReq.Requested() && MenuView().enabled[MenuAutoReq] && g_menuNavigation.OpenSettings() &&
+        Check(!hiveevents::revision.load() && MenuView().enabled[MenuAutoReq] && g_menuNavigation.OpenSettings() &&
             g_menuNavigation.Selected() == AutoReqEnabled && MenuView().enabled[AutoReqEnabled],
             "tile and settings switch share the saved Auto Req value");
         ActivateMenuControl(AutoReqEnabled);
@@ -636,14 +636,14 @@ namespace
         const auto verified = std::exchange(g_minecraftGameUpdateReplacementVerified, true);
         const auto worker = InterlockedExchange(&g_workerState, WorkerActive);
         ActivateMenuControl(AutoReqEnabled);
-        Check(g_autoReq.Requested() && g_autoReq.Requested() == g_settingsRevision.load(),
-            "explicit activation requests a detailed check without global diagnostics");
+        Check(g_autoReqLogging.load() && !hiveevents::revision.load(),
+            "enable waits for stable readback even with diagnostics");
         temp.Set(L"AutoReq", L"DetailedLogging", L"false");
         ActivateMenuControl(AutoReqEnabled);
-        Check(!g_autoReqLogging.load() && !g_autoReq.Requested(), "saving a disabled opt-in stops detailed checks");
+        Check(!g_autoReqLogging.load() && !hiveevents::revision.load(), "saving a disabled opt-in stops detailed checks");
         g_verboseDiagnostics = true;
         ActivateMenuControl(AutoReqEnabled);
-        Check(g_autoReq.Requested() && !g_autoReqLogging.load(), "global diagnostics retain the legacy check only");
+        Check(g_zoomConfig.autoReq.enabled && !g_autoReqLogging.load(), "global diagnostics do not enable detailed logging");
         InterlockedExchange(&g_workerState, worker);
         g_minecraftGameUpdateReplacementVerified = verified;
         g_autoReqExactBuild = exact;
@@ -652,7 +652,7 @@ namespace
         Check(g_menuNavigation.Selected() == RequeueDelay &&
             SettingForRow(RequeueDelay).SliderValue(.5f) == 15 &&
             !SaveMenuNumber(RequeueDelay, -1) && !SaveMenuNumber(RequeueDelay, 1.25) &&
-            !SaveMenuNumber(RequeueDelay, 31) && SaveMenuNumber(RequeueDelay, 0) && !g_autoReq.Requested(),
+            !SaveMenuNumber(RequeueDelay, 31) && SaveMenuNumber(RequeueDelay, 0) && !hiveevents::revision.load(),
             "Auto Req slider and editor use whole seconds in range");
         ActivateMenuControl(RequeueDelay);
         for (const int key : {int('3'), int('0'), int(VK_RETURN)}) EditMenuValue(RequeueDelay, key);

@@ -678,27 +678,9 @@ namespace autoreq::profile
         0xC0, 0xFE, 0x83, 0xF8, 0x02, 0x0F, 0x87, 0xD5, 0x01, 0x00, 0x00,
     };
 
-    constexpr uintptr_t kEnvelopeKindRva = 0x79F6D46;
-    constexpr unsigned char kEnvelopeKindBytes[] = {
-        0x41,0x0F,0xB6,0x80,0xE8,0,0,0,0x3C,0xFF,0x0F,0x84,0xA9,0x10,0,0,
-        0x4C,0x89,0xC6,0x48,0x89,0xCF,0x4D,0x8D,0xA8,0xA0,0,0,0,0x41,0x80,0xB8,0xA0,0,0,0,1
-    };
-    constexpr uintptr_t kEnvelopeFlagsRva = 0x79F6DB8;
-    constexpr unsigned char kEnvelopeFlagsBytes[] = {
-        0x22,0x96,0x98,0,0,0,0x0F,0x85,0x4A,0x0F,0,0,0xC6,0x46,0x11,1,0x80,0x7E,0x30,0
-    };
-    constexpr uintptr_t kEnvelopeMetadataRva = 0x79F71A8;
-    constexpr unsigned char kEnvelopeMetadataBytes[] = {0x4C,0x8D,0x76,0x58,0x48,0x8D,0x5E,0x38};
-
-    // Only the two profiled dispatch entries can be replaced by the passive
-    // observer. All other code and table checks remain mandatory.
-    template<typename Entry>
-    inline bool MatchProfile(uintptr_t base, Entry entry)
+    inline bool Matches(uintptr_t base)
     {
         return base && base == screens::moduleBase && screens::profileValid &&
-            screens::Code(base, kEnvelopeKindRva, kEnvelopeKindBytes) &&
-            screens::Code(base, kEnvelopeFlagsRva, kEnvelopeFlagsBytes) &&
-            screens::Code(base, kEnvelopeMetadataRva, kEnvelopeMetadataBytes) &&
             screens::Code(base, kReceivePeerRva, kReceivePeerBytes) &&
             screens::Code(base, kReceiveOwnerRva, kReceiveOwnerBytes) &&
             screens::Code(base, kReceiveFactoryRva, kReceiveFactoryBytes) &&
@@ -714,14 +696,14 @@ namespace autoreq::profile
             screens::Slot(base, kHandlerTableRva, 0x98, kHandlerEventRva) &&
             screens::Slot(base, kHandlerTableRva, 0x7C8, 0x79F6D20) &&
             screens::Slot(base, 0x103E4990, 8, kTextDispatchRva) &&
-            entry(base, kTextDispatchRva, kTextDispatchBytes) &&
+            screens::Code(base, kTextDispatchRva, kTextDispatchBytes) &&
             screens::Slot(base, screens::kClientVtableRva, 0x468, 0x1241270) &&
             screens::Code(base, kInstanceGetterRva, kInstanceGetterBytes) &&
             screens::Code(base, kCommandOwnerRva, kCommandOwnerBytes) &&
             screens::Slot(base, 0x103E4E30, 8, kOutputDispatchRva) &&
             screens::Slot(base, kHandlerTableRva, 0x530, 0x79F6A80) &&
             screens::Code(base, kOutputRegistrationRva, kOutputRegistrationBytes) &&
-            entry(base, kOutputDispatchRva, kOutputDispatchBytes) &&
+            screens::Code(base, kOutputDispatchRva, kOutputDispatchBytes) &&
             screens::Code(base, kOutputLevelRva, kOutputLevelBytes) &&
             screens::Code(base, kOutputOriginRva, kOutputOriginBytes) &&
             screens::Code(base, kOutputServiceRva, kOutputServiceBytes) &&
@@ -857,14 +839,6 @@ namespace autoreq::profile
             screens::ImageBytes(base, 0x1084CD6D, "onConnectingResultSuccess", PAGE_READONLY) &&
             screens::ImageBytes(base, 0x10926ACE, "onConnectingResultCanceled", PAGE_READONLY) &&
             screens::ImageBytes(base, 0x1091F845, "onDisconnected", PAGE_READONLY);
-    }
-
-    inline bool Matches(uintptr_t base)
-    {
-        return MatchProfile(base, [](uintptr_t image, uintptr_t offset, const auto& expected)
-        {
-            return screens::Code(image, offset, expected);
-        });
     }
 
     struct Connection

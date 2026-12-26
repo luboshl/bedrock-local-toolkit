@@ -127,8 +127,20 @@ def auto_req_evidence(check, image_base, client_table, constants, arrays):
     """Compare lifecycle and request-path evidence. Never enable a live binding."""
     header = (Path(__file__).resolve().parents[1] / "GameMod" / "AutoReqEvents.h").read_text()
     routes = re.findall(r"\{Kind::(\w+), ((?:0x[0-9A-F]+, ){7})(\d+)\}", header)
-    if [int(row[2]) for row in routes] != [61, 62, 107, 88, 45, 189, 85, 100, 79, 9]:
+    if [int(row[2]) for row in routes] != [61, 62, 107, 88, 45, 189, 85, 100]:
         raise ValueError("Incomplete Auto RQ receive profile")
+    form = (Path(__file__).resolve().parents[1] / "GameMod" / "AutoReqFormProfile.h").read_text()
+    sites = re.findall(r"constexpr uintptr_t k(\w+)Rva = (0x\w+);\s*constexpr unsigned char k\1Bytes\[\] = \{(.*?)\};", form, re.S)
+    bindings = re.findall(r"screens::Slot\(base, (0x\w+), 0, (0x\w+)\)", form)
+    labels = re.findall(r'screens::ImageBytes\(base, (0x\w+), "([^"]+)", PAGE_READONLY\)', form)
+    if len(sites) != 15 or len(bindings) != 6 or len(labels) != 3:
+        raise ValueError("Incomplete Auto RQ form profile")
+    for name, site, body in sites:
+        check("Auto RQ form " + name, int(site, 16), bytes(int(x, 16) for x in body.split(",") if x.strip()))
+    for site, target in bindings:
+        check("Auto RQ form binding", int(site, 16), struct.pack("<Q", image_base + int(target, 16)))
+    for site, label in labels:
+        check("Auto RQ form key", int(site, 16), label.encode("ascii") + b"\0")
     for kind, fields, packet_id in routes:
         dispatcher, table, entry, slot, handler, packet, getter = (int(value, 16) for value in fields.split(", ")[:-1])
         for site, target in ((dispatcher, table), (table + 8, entry),

@@ -89,8 +89,124 @@ namespace
         }
     };
 
+    void TestAutoReqOverview()
+    {
+        using namespace autoreq::overview;
+        // Fabricated counters. Only the exact English final spectator template is actionable.
+        const std::string raw = u8"{\"buttons\":[{\"text\":\"\u00a7i\u00a7lEarn 25%% more XP with Hive+!\\n"
+            u8"\u00a7r\u00a78View offer\"},{\"text\":\"\u00a72\u00a7lNew Game\"},{\"text\":\"\u00a78\u00a7lClose Overview\"},"
+            u8"{\"text\":\"\u00a7c\u00a7lExit to Hub\"}],\"content\":\"\u00a7f\u00a7lYour game overview:\u00a7r\\n\\n"
+            u8"\u00a7b   \u00a7l\u00bb \u00a7r\u00a7b10 Experience\\n   \u00a7l\u00bb \u00a7r\u00a7b1 Kills\\n"
+            u8"   \u00a7l\u00bb \u00a7r\u00a7b0 Final Kills\\n   \u00a7l\u00bb \u00a7r\u00a7b1 Deaths\\n"
+            u8"   \u00a7l\u00bb \u00a7r\u00a7b0 Mystery Chests\\n   \u00a7l\u00bb \u00a7r\u00a7b17 Ores Mined\\n\\n"
+            u8"\u00a7fYou are now spectating the game.\",\"title\":\"\u00a75\u00a7lGame Overview\",\"type\":\"form\"}";
+        Result offer{71}, rejected;
+        Check(Parse(raw, offer) && offer.counters[5] == 17, "exact SkyWars overview");
+        for (size_t i = 0; i < raw.size(); ++i)
+        {
+            auto bad = raw;
+            bad[i] = '\0';
+            Check(!Parse(bad, rejected) && !Parse(std::string_view(raw).substr(0, i), rejected),
+                "embedded NUL and every truncation fail closed");
+        }
+        for (auto edit : {std::pair{"1 Deaths", "0 Deaths"}, {"New Game", "New Game "},
+            {"Close Overview", "New Game"}, {"25%%", "025%%"}, {"10 Experience", "1000000 Experience"},
+            {"spectating", "playing"}, {"Game Overview", "Game Over"}, {"\"type\"", "\"type\":\"form\",\"type\""}})
+        {
+            auto bad = raw;
+            bad.replace(bad.find(edit.first), std::strlen(edit.first), edit.second);
+            Check(!Parse(bad, rejected), "unrecognized or ambiguous offer");
+        }
+        Check(!Parse(raw + " ", rejected), "no trailing content");
+
+        ScreenFixture fixture;
+        fixture.SetName("third_party_server_screen");
+        alignas(8) std::array<unsigned char, 0xDC0> block{};
+        const auto owner = reinterpret_cast<uintptr_t>(block.data()), controller = owner + 16;
+        uintptr_t sender = screens::moduleBase + 0x103EE650, model = screens::moduleBase + 0x1055CD70;
+        ScreenFixture::Store(fixture.view, 0x40, controller);
+        ScreenFixture::Store(fixture.view, 0x48, owner);
+        ScreenFixture::Store(block, 0, screens::moduleBase + 0x10339A40);
+        ScreenFixture::Store(block, 8, LONG{1});
+        ScreenFixture::Store(block, 16, screens::moduleBase + 0x1055AF50);
+        ScreenFixture::Store(block, 16 + 0xBF0, reinterpret_cast<uintptr_t>(&sender));
+        ScreenFixture::Store(block, 16 + 0xDA0, reinterpret_cast<uintptr_t>(&model));
+        ScreenFixture::Store(block, 16 + 0xD60, reinterpret_cast<uintptr_t>(raw.data()));
+        ScreenFixture::Store(block, 16 + 0xD70, raw.size());
+        ScreenFixture::Store(block, 16 + 0xD78, raw.capacity());
+        ScreenFixture::Store(block, 16 + 0xD80, offer.id);
+        block[16 + 0xD84] = block[16 + 0xD90] = 1;
+        Screen screen;
+        const auto valid = [&] { return screen.Read(screens::client.load(), offer); };
+        Check(valid(), "live view owns a matching unhandled result");
+        {
+            Pin pin;
+            Check(pin.Acquire(screen.owner) && block[8] == 2, "pin during native callback");
+        }
+        Check(block[8] == 1, "release the temporary owner");
+        for (auto byte : {&block[0], &block[16], &block[16 + 0xD80], &block[16 + 0xD84],
+            &block[16 + 0xD90], &block[16 + 0xD91], &block[16 + 0xC90], &block[16 + 0xD70],
+            &fixture.view[0x48], &fixture.view[screens::kViewTransitionOffset]})
+        {
+            *byte ^= 1;
+            Check(!valid(), "changed owner, identifier, response flag, close or transition");
+            *byte ^= 1;
+        }
+        fixture.entries[1] = fixture.entries[0];
+        fixture.SetStack(fixture.local, fixture.entries.data(), 2, 4);
+        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{1});
+        block[16 + 0xD90] = 0;
+        Check(!valid() && screen.Read(screens::client.load(), offer, true) && screen.opening,
+            "a pending push can be observed but cannot dispatch");
+        block[16 + 0xD90] = 1;
+        Check(!valid(), "initialization alone cannot settle the stack");
+        ScreenFixture::Store(fixture.local, screens::kStackCountOffset, uint32_t{2});
+        Check(valid() && !screen.opening, "the stack must publish the new count");
+        fixture.SetName("chat_screen");
+        Check(!valid(), "another screen cannot answer the offer");
+
+        Session session{1, 2, 3, 4, 5, autoreq::Host::Europe};
+        Round round;
+        round.Start(session, 1, 2, 100);
+        Check(!round.Offer(offer, 3100), "subtitle alone cannot authorize an offer");
+        round.Transition();
+        round.Start(session, 1, 2, 100);
+        round.phase = Phase::Pair;
+        Check(!round.Offer(offer, 5101), "late form");
+        round.Transition();
+        round.Start(session, 1, 2, 100);
+        round.phase = Phase::Pair;
+        for (unsigned t = 200; t <= 3100; t += 100) Check(round.Continue(session, 1, t), "continuous observation");
+        Check(round.Offer(offer, 3100) && !round.Due(controller, 3100), "delay starts on the confirmed offer");
+        for (unsigned t = 3200; t < 5100; t += 100)
+            Check(round.Continue(session, 1, t) && !round.Due(controller, t), "no premature answer");
+        auto changed = session;
+        changed.attempt++;
+        auto copy = round;
+        Check(!copy.Continue(changed, 1, 5100), "a new connection invalidates the response");
+        copy = round;
+        changed = session;
+        changed.queueGuard++;
+        Check(!copy.Continue(changed, 1, 5100), "replacing an idle queue owner also cancels");
+        copy = round;
+        Check(!copy.Continue(session, 2, 5100), "disable and re-enable cannot revive a pending response");
+        copy = round;
+        Check(!copy.Continue(session, 1, 5351), "late update misses the dispatch window");
+        copy = round;
+        Check(!copy.Due(controller + 8, 5100), "the form cannot migrate to a new controller");
+        Check(round.Continue(session, 1, 5100) && round.Due(controller, 5100), "exact delay");
+        round.Retire();
+        round.Start(session, 1, 0, 5200);
+        Check(!round.Pending() && !round.Offer(offer, 8200), "no retry until a new round");
+        round.Transition();
+        round.Start(session, 1, 0, 9000);
+        Check(round.Pending() && round.generation == 3, "new dimension separates rounds");
+    }
+
+
     void TestAutoReqUpdate()
     {
+        TestAutoReqOverview();
         using Status = autoreq::RuntimeStatus;
         using namespace autoreq;
         {
@@ -105,11 +221,13 @@ namespace
             hiveevents::refreshed.store(now - 1001);
             Check(!hiveevents::Active(73), "expired settings stop observation");
             hiveevents::refreshed.store(now);
-            hiveevents::started.store(now - 300001);
-            Check(!hiveevents::Active(73), "passive observation expires");
-            hiveevents::started.store(now);
             g_autoReqLogging.store(false);
-            Check(!hiveevents::Active(73), "no sampling with detailed logging off");
+            hiveevents::Refresh(73, {true, 2, false}, now, true);
+            Check(hiveevents::Active(73), "a saved opt-in works without diagnostics");
+            const auto version = hiveevents::epoch.load();
+            hiveevents::Refresh(73, {}, now, false);
+            Check(!hiveevents::Active(73) && version != hiveevents::epoch.load(), "disable revokes pending work");
+            hiveevents::Refresh(73, {true, 2, false}, now, false);
             g_autoReqLogging.store(true);
             InterlockedExchange(&g_workerState, WorkerClosing);
             Check(!hiveevents::Active(73), "no sampling after detach starts");
@@ -272,29 +390,36 @@ namespace
             session[0x70] = 2;
             Check(detailed() == Evidence::SessionMatched, "matching registered peer and singleton session");
             using namespace autoreq::profile;
+            Readiness result;
+            const auto inspectOwner = [&] { return Inspect(client, game, true, &result); };
+            Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Unknown &&
+                result.request == RequestState::Unknown, "no queue or command owner inferred from host");
+
+            std::array<unsigned char, 0x1A4> model{};
+            std::array<unsigned char, 0x10> service{}, provider{};
+            std::array<unsigned char, 0x239> level{};
+            std::array<unsigned char, 17> levelLifetime{};
+            levelLifetime[16] = 1;
+            const auto guard = [&](auto& object, size_t offset, auto& control)
+            {
+                ScreenFixture::Store(object, offset, pointer(control) + 16);
+                ScreenFixture::Store(object, offset + 8, pointer(control));
+            };
+            ScreenFixture::Store(fixture.game, kQueueOwnerOffset, pointer(model));
+            ScreenFixture::Store(model, 0, screens::moduleBase + kQueueOwnerTableRva);
+            ScreenFixture::Store(model, kQueueOffset, screens::moduleBase + kQueueTableRva);
+            guard(model, 8, lifetime);
+            guard(model, kQueueOffset + 8, lifetime);
+            Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Clear &&
+                result.request == RequestState::Unknown, "idle is not sufficient for a request");
             {
                 using namespace autoreq::events;
-                std::array<unsigned char, 0xE9> metadata{};
-                metadata[0xA0] = 6;
-                ScreenFixture::Store(metadata, 0xA8, UINTPTR_MAX);
-                Check(Envelope(pointer(metadata)) == Signal::SystemEnvelope, "never follow the body address");
-                for (const auto offset : {0x30, 0x48, 0x68, 0x98, 0xE8})
-                {
-                    metadata[offset] = 1;
-                    Check(Envelope(pointer(metadata)) == Signal::Ignored, "reject ambiguous system envelopes");
-                    metadata[offset] = 0;
-                }
-                for (unsigned type = 0; type <= 255; ++type)
-                {
-                    metadata[0xA0] = static_cast<uint8_t>(type);
-                    Check((Envelope(pointer(metadata)) == Signal::SystemEnvelope) == (type == 6),
-                        "chat and unknown discriminators are excluded");
-                }
                 Delivery delivery{screens::moduleBase + 0x2B932ED, 0, pointer(handler) + 0x320, pointer(handler), 0};
                 unsigned reads = 0;
+                Identity source;
                 const auto observe = [&]
                 {
-                    return Observe(client, game, delivery, [&] { ++reads; return Signal::Dimension; });
+                    return Observe(client, game, delivery, source, [&] { ++reads; return Signal::Dimension; });
                 };
                 Check(observe() == Signal::Dimension && reads == 1, "current remote peer and receive call");
                 delivery.caller = screens::moduleBase + 0x275F279;
@@ -318,9 +443,16 @@ namespace
                 url[8] = 'x';
                 Check(observe() == Signal::Rejected && reads == 1, "unverified host never exposes payload");
                 url[8] = 'e';
-                Check(Observe(client, game, delivery, [&] { session[0x70] = 3; return Signal::Death; }) ==
+                Check(Observe(client, game, delivery, source, [&] { session[0x70] = 3; return Signal::Death; }) ==
                     Signal::Rejected, "discard an event when the session changes mid-read");
                 session[0x70] = 2;
+
+                Check(Observe(client, game, delivery, source, [&]
+                {
+                    model[kQueueOffset + 0x18] = 1;
+                    return Signal::Form;
+                }) == Signal::Rejected, "drop the offer when matchmaking starts during the callback");
+                model[kQueueOffset + 0x18] = 0;
 
                 std::array<unsigned char, 0x34> packet{};
                 auto object = pointer(packet);
@@ -343,28 +475,6 @@ namespace
                 delivery.shared = 0;
                 Check(Decode(type, delivery) == Signal::Rejected, "missing owner");
             }
-            Readiness result;
-            const auto inspectOwner = [&] { return Inspect(client, game, true, &result); };
-            Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Unknown &&
-                result.request == RequestState::Unknown, "no queue or command owner inferred from host");
-
-            std::array<unsigned char, 0x1A4> model{};
-            std::array<unsigned char, 0x10> service{}, provider{};
-            std::array<unsigned char, 0x239> level{};
-            std::array<unsigned char, 17> levelLifetime{};
-            levelLifetime[16] = 1;
-            const auto guard = [&](auto& object, size_t offset, auto& control)
-            {
-                ScreenFixture::Store(object, offset, pointer(control) + 16);
-                ScreenFixture::Store(object, offset + 8, pointer(control));
-            };
-            ScreenFixture::Store(fixture.game, kQueueOwnerOffset, pointer(model));
-            ScreenFixture::Store(model, 0, screens::moduleBase + kQueueOwnerTableRva);
-            ScreenFixture::Store(model, kQueueOffset, screens::moduleBase + kQueueTableRva);
-            guard(model, 8, lifetime);
-            guard(model, kQueueOffset + 8, lifetime);
-            Check(inspectOwner() == Evidence::SessionMatched && result.queue == QueueState::Clear &&
-                result.request == RequestState::Unknown, "idle is not sufficient for a request");
             guard(fixture.client, 8, lifetime);
             guard(instance, 8, lifetime);
             ScreenFixture::Store(instance, 0xD8, uintptr_t{1});

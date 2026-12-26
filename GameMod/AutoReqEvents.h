@@ -1,12 +1,11 @@
 #pragma once
 
-#include "AutoReqProfile.h"
+#include "AutoReqOverview.h"
 
 namespace autoreq::events
 {
-    // Private to the opt-in Hive observer. No strings or
-    // callbacks that expose a packet to another feature.
-    enum class Kind { Dimension, GameType, Objective, Title, Respawn, Death, Transfer, Form, Output, Envelope };
+    // Private to Auto RQ. No packet or string is exposed to another feature.
+    enum class Kind { Dimension, GameType, Objective, Title, Respawn, Death, Transfer, Form };
     struct Route
     {
         Kind kind;
@@ -22,8 +21,6 @@ namespace autoreq::events
         {Kind::Death, 0x13922368, 0x103E53D0, 0x2BBCD90, 0x230, 0x7A1EAB0, 0x10450AA0, 0x436A7E0, 189},
         {Kind::Transfer, 0x13922138, 0x103E4F70, 0x2BBC470, 0x478, 0x7A0F870, 0x1052B280, 0x60ABB10, 85},
         {Kind::Form, 0x139221D0, 0x103E50A0, 0x2BBC730, 0x420, 0x7A15410, 0x103E6FF0, 0x136A5B0, 100},
-        {Kind::Output, 0x13922098, 0x103E4E30, 0x2BBC1F0, 0x530, 0x79F6A80, 0x103CBAA0, 0x89B0150, 79},
-        {Kind::Envelope, 0x13921E58, 0x103E4990, 0x2BBB620, 0x7C8, 0x79F6D20, 0x10372B90, 0x787A10, 9},
     };
 
     inline bool Matches(uintptr_t base, const Route& route)
@@ -60,23 +57,8 @@ namespace autoreq::events
     enum class Signal
     {
         Rejected, Dimension, Survival, Creative, Adventure, Spectator, OtherType,
-        Objective, Title, Subtitle, Respawn, Death, Transfer, Form, Output, SystemEnvelope, Ignored
+        Objective, Title, Subtitle, Respawn, Death, Transfer, Form, Ignored
     };
-
-    // Inspect only the discriminator, presence bits and lengths. No pointer
-    // to a string is loaded, even for an apparently clean system envelope.
-    inline Signal Envelope(uintptr_t packet)
-    {
-        uint8_t type = 0, shape = 0, translated = 0, filtered = 0;
-        size_t sender = 0, platform = 0;
-        if (!profile::Field(packet, 0xA0, type)) return Signal::Rejected;
-        if (type != 6) return Signal::Ignored;
-        if (!profile::Field(packet, 0xE8, shape) || !profile::Field(packet, 0x30, translated) ||
-            !profile::Field(packet, 0x98, filtered) || !profile::Field(packet, 0x48, sender) ||
-            !profile::Field(packet, 0x68, platform)) return Signal::Rejected;
-        return !shape && !sender && !platform && !translated && !filtered ?
-            Signal::SystemEnvelope : Signal::Ignored;
-    }
 
     // The receive call passes the shared owner by reference. Inspect its
     // pointee synchronously and never retain it or acquire a game reference.
@@ -110,24 +92,44 @@ namespace autoreq::events
         case Kind::Death: return Signal::Death;
         case Kind::Transfer: return Signal::Transfer;
         case Kind::Form: return Signal::Form;
-        case Kind::Output: return Signal::Output;
-        case Kind::Envelope: return Envelope(packet);
         }
         return Signal::Rejected;
     }
 
-    template<typename Read>
-    Signal Observe(uintptr_t client, uintptr_t game, const Delivery& delivery, Read read)
+    struct Identity
     {
-        using namespace profile;
-        Connection before, after;
-        Handler first, second;
-        if (!Connected(client, game, before) || before.local ||
-            Sample(client, first, true) != Evidence::SessionMatched || !delivery.From(first))
+        autoreq::profile::Connection connection;
+        autoreq::profile::Handler handler;
+        autoreq::profile::QueueSample queue;
+
+        bool Read(uintptr_t client, uintptr_t game)
+        {
+            using namespace autoreq::profile;
+            return Connected(client, game, connection) && !connection.local &&
+                Sample(client, handler, true) == Evidence::SessionMatched;
+        }
+
+        autoreq::overview::Session Token() const
+        {
+            return {handler.handler, handler.sessionGuard, handler.session, handler.registration,
+                connection.attempt, handler.signalling, queue.ownerGuard, queue.guard};
+        }
+
+        bool Same(uintptr_t client, uintptr_t game) const
+        {
+            Identity after;
+            return after.Read(client, game) && handler.Same(after.handler) &&
+                connection.attempt == after.connection.attempt &&
+                after.queue.Read(game) && queue.Same(after.queue);
+        }
+    };
+
+    template<typename Read>
+    Signal Observe(uintptr_t client, uintptr_t game, const Delivery& delivery, Identity& source, Read read)
+    {
+        if (!source.Read(client, game) || !delivery.From(source.handler) || !source.queue.Read(game))
             return Signal::Rejected;
         const auto signal = read();
-        return Sample(client, second, true) == Evidence::SessionMatched && first.Same(second) &&
-            delivery.From(second) && Connected(client, game, after) && !after.local &&
-            before.attempt == after.attempt ? signal : Signal::Rejected;
+        return source.Same(client, game) && delivery.From(source.handler) ? signal : Signal::Rejected;
     }
 }

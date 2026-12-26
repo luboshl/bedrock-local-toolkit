@@ -24,6 +24,10 @@ The registered action at `0x65E5075` uses callback `0x6646BA0`. The client check
 
 The delay starts at the confirmed form. A changed settings generation, stale readback, missed update window, owner change, menu, loss of focus, dismissal, new result, transition or busy queue cancels pending work. A dimension event discards the old generation. It alone cannot start a request. Retirement precedes invocation, including an unconfirmed attempt. F10 stops work before hook restoration and callback drain.
 
+The presenting window's thread reports deactivation, focus loss, hiding, minimization and destruction through a local sent-message hook. A loss invalidates the offer even if the foreground returns between two updates. The hook observes only the relevant window and message metadata. It forwards every message unchanged.
+
+When the delay expires, the worker reads the current launcher INI directly, including ANSI, UTF-8 BOM and UTF-16LE BOM files up to 1 MiB. A disabled switch, changed delay, conflicting writer, unreadable file or expired result prevents selection. The game update never waits for the read. The worker holds a read handle that excludes writes and replacement until cancellation, expiry or handoff to the synchronous action. The original 250 ms dispatch window still applies.
+
 ## Detailed logging
 
 Use the existing section in the launcher's `bedrock-toolkit.ini`. Both logging options can remain off during normal operation.
@@ -76,6 +80,8 @@ The installed Minecraft package was `1.26.7101.0` x64. The loaded module matched
 After adding queue-owner continuity and callback drain checks, the final build was retested. With Auto RQ enabled in a local Creative world, all eight entry points still matched the original image, including after toggling the switch off and on. In the same process, joining Hive installed the observer. The Solo warmup return caused no selection. A subsequent final elimination produced one answer 2,109 ms after the verified form. A read-only check independently observed the controller switch to answered and closing, then the HUD and staging. During the next ten-second delay, disabling and re-enabling through the INI canceled the pending offer. The form stayed open past the deadline. After F10 in gameplay, reloading with logging off installed all eight hooks again without acting on the earlier match. A second F10 restored all eight sites again.
 
 HUD observations support the tested transitions. They do not authenticate an exact destination code. The module delegates matchmaking to Hive. A new round by itself is insufficient evidence of an automatic action.
+
+With the sent-message observer and dispatch-time INI check active, a SkyWars spectator overview produced one confirmed answer after 2,125 ms at the two-second setting. Staging and a new round followed. Disabling and re-enabling the saved switch during the next 15-second delay left the overview open beyond its deadline. F10 in gameplay unloaded the module and all eight entries matched the executable. Rapid focus changes and partial rollback failures were tested offline only.
 
 ### Additional game modes
 
@@ -214,6 +220,8 @@ The [Hive observer](../GameMod/AutoReqEvents.h) uses the inbound path before the
 
 The observer uses the existing bundled MinHook source. The worker verifies every route before installation. It enables observation only after checking all installed jumps and relay destinations. Each callback forwards the original arguments once and stays counted until the original returns. During detach, it stops sampling, checks patch ownership, disables each hook, verifies restored instructions, drains callbacks and checks thread positions in both the module and trampoline regions before removal.
 
+An incomplete installation starts the same checked rollback immediately. The worker retries blocked cleanup in the current session and requires fresh eligibility before reinstalling. An unsafe route stays owned and inactive while other routes and independent toolkit features shut down. MinHook and the module stay loaded until every remaining hook, including the window notification, can be removed safely.
+
 The live path has no text or command-output hook. It reads no chat, title or scoreboard strings. Only the dedicated form route can compare a bounded result template after the expected server event pair. On that same authenticated route a fixed suffix check can veto a reply without inspecting the counters or determining the winner. The podium appears after dimension changes, so this check does not require an earlier pair. It requires the exact English announcement of server matchmaking and the Game Over! form ending. An unknown layout cannot authorize a reply. The earlier passive measurements included two additional metadata-only routes that were removed from the live path.
 
 ### Structured command output
@@ -231,6 +239,8 @@ The controller accepts decoded server system messages (`MessageOnly`, type 6) or
 The text probe requires an accepted request, exclusive observation and a nonzero event sequence at submission. Accept the first exact subsequent system reply immediately in the same verified match before the five-second deadline. A second reply or conflicting observation before submission retires the match. A title cannot supply the reply. A separate CommandOutput fixture requires the exact Player invocation UUID and a single successful AllOutput message without optional identifiers, parameters, raw JSON or a data set. Mixed receipts fail. Neither fixture establishes the native sender's ownership, safe invocation on the current thread or receipt of the actual Hive reply.
 
 ## Offline checks
+
+The screen tests install real MinHook trampolines on synthetic sites. They exercise a late installation failure, callback-blocked rollback, a changed first patch, independent shutdown and recovery. Separate fixtures check rapid focus loss and return, a saved disable between polls, competing writes, cancellation and expired readback. The settings cases exercise all three supported encodings.
 
 Run `python tests/visual/isolated.py build` for the native tests and `.\visual-test.ps1 -Scene Auto-Req -Frames 3` for the settings page. The latter uses the production Home registry. The editor test saves both settings to a temporary INI, reloads them and checks that the controller uses the persisted delay.
 

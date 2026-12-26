@@ -602,6 +602,12 @@ namespace
                 }
                 file.close();
                 ZoomConfig loaded;
+                hiveevents::SavedOptIn saved;
+                saved.request.store(1);
+                saved.Service(temp.Path());
+                const auto permission = saved.Take(1, test.seconds);
+                Check(permission && bool(*permission) == test.enabled,
+                    ("unexpected dispatch permission for " + name + " " + test.entries).c_str());
                 Check(file && ReadZoomConfig(temp.Path(), loaded) && loaded.firstPersonFov == 19 &&
                     loaded.autoReq.enabled == test.enabled && loaded.autoReq.delaySeconds == test.seconds &&
                     loaded.autoReq.detailedLogging == test.logging,

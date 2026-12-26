@@ -261,6 +261,17 @@ namespace
         Check(!copy.Continue(changed, 1, 5100), "replacing an idle queue owner also cancels");
         copy = round;
         Check(!copy.Continue(session, 2, 5100), "disable and re-enable cannot revive a pending response");
+        const auto host = reinterpret_cast<HWND>(1);
+        const auto previousHost = hiveevents::watched.exchange(host);
+        copy = round;
+        copy.revision = hiveevents::epoch.load();
+        hiveevents::ObserveFocus({0, WA_INACTIVE, WM_ACTIVATE, reinterpret_cast<HWND>(2)});
+        Check(copy.revision == hiveevents::epoch.load(), "ignore activation of an unrelated window");
+        hiveevents::ObserveFocus({0, WA_INACTIVE, WM_ACTIVATE, host});
+        hiveevents::ObserveFocus({0, WA_ACTIVE, WM_ACTIVATE, host});
+        Check(!copy.Continue(session, hiveevents::epoch.load(), 5100) && !copy.Pending(),
+            "deactivation and return between adjacent updates invalidate a due offer");
+        hiveevents::watched.store(previousHost);
         copy = round;
         Check(!copy.Continue(session, 1, 5351), "late update misses the dispatch window");
         copy = round;
@@ -274,6 +285,121 @@ namespace
         Check(round.Pending() && round.generation == 3, "new dimension separates rounds");
     }
 
+
+    void TestAutoReqSavedOptIn()
+    {
+        TemporaryToolkitConfig temp;
+        temp.Set(L"AutoReq", L"Enabled", L"true");
+        temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"2");
+        hiveevents::SavedOptIn check;
+        auto validate = [&](uint64_t ticket, unsigned seconds)
+        {
+            Check(!check.Take(ticket, seconds), "the first due frame never relies on cached settings");
+            check.Service(temp.Path());
+            auto permission = check.Take(ticket, seconds);
+            Check(permission.has_value(), "the worker completed its read");
+            return bool(*permission);
+        };
+        Check(validate(1, 2), "confirm a saved opt-in with a matching delay");
+        temp.Set(L"AutoReq", L"Enabled", L"false");
+        Check(hiveevents::Active(73) && !validate(2, 2), "disable between poll and dispatch vetoes selection");
+        temp.Set(L"AutoReq", L"Enabled", L"true");
+        Check(!validate(3, 1), "changed delay cannot authorize an old offer");
+        Check(!check.Take(4, 2), "request a fresh file for the next offer");
+        check.Service(temp.Path());
+        check.Cancel();
+        temp.Set(L"AutoReq", L"RequeueDelaySeconds", L"0");
+        Check(!check.Take(5, 0), "cancellation releases the INI and discards permission");
+        check.Service(temp.Path());
+        check.opened -= autoreq::kDispatchWindowMs + 1;
+        auto stale = check.Take(5, 0);
+        Check(stale && !*stale, "an expired worker result cannot authorize selection");
+        temp.Set(L"AutoReq", L"Enabled", L"true");
+        const auto writer = CreateFileW(temp.path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(writer != INVALID_HANDLE_VALUE && !validate(6, 0), "refuse an INI open for editing");
+        CloseHandle(writer);
+    }
+
+    void TestAutoReqRollback()
+    {
+        using namespace hiveevents;
+        constexpr auto count = std::size(routes);
+        const auto first = std::min_element(std::begin(routes), std::end(routes),
+            [](const Route& a, const Route& b) { return a.entry < b.entry; })->entry;
+        constexpr size_t size = 0x3000;
+        auto* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, size,
+            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        Check(memory && MH_Initialize() == MH_OK, "allocate synthetic receive sites");
+        std::memset(memory, 0x90, size);
+        DWORD previous = 0;
+        Check(VirtualProtect(memory, size, PAGE_EXECUTE_READ, &previous), "protect synthetic sites");
+        const auto base = reinterpret_cast<uintptr_t>(memory) - first;
+        auto original = [&](size_t i)
+        {
+            const auto offset = routes[i].entry - first;
+            return offset + 26 <= size && std::all_of(memory + offset, memory + offset + 26,
+                [](unsigned char byte) { return byte == 0x90; });
+        };
+        auto restore = [&] { return Restore(nullptr, 0, original); };
+        const auto host = reinterpret_cast<HWND>(1);
+        const auto requestInstall = [host]
+        {
+            refreshed.store(GetTickCount64());
+            requested.store(host);
+        };
+        requestInstall();
+        size_t checks = 0;
+        Maintain([&](HWND)
+        {
+            return InstallRoutes(base, [&](size_t i)
+            {
+                if (++checks == 2 * count)
+                {
+                    Check(hooks[0].enabled && hooks[count - 2].enabled, "failure follows several enables");
+                    return false;
+                }
+                return original(i);
+            });
+        }, restore);
+        Check(checks == 2 * count && !ready.load() && !attempted && !requested.load(),
+            "late route failure rolls back immediately and requires a fresh request");
+        for (size_t i = 0; i < count; ++i)
+            Check(original(i) && !hooks[i].target, "all synthetic sites restored after failure");
+        requestInstall();
+        auto interrupted = [&](HWND)
+        {
+            Check(InstallRoutes(base, original), "prepare a rollback with an active callback");
+            callbacks.fetch_add(1);
+            return false;
+        };
+        Maintain(interrupted, restore);
+        Check(attempted && !ready.load() && hooks[0].enabled, "retain a blocked rollback for the next pass");
+        callbacks.fetch_sub(1);
+        Maintain(interrupted, restore);
+        Check(!attempted && !requested.load() && original(0), "retry rollback in-session before any reinstall");
+        requestInstall();
+        Maintain([&](HWND) { return InstallRoutes(base, original); }, restore);
+        Check(ready.load(), "fresh eligibility can install again without detaching");
+        // Model a foreign change by invalidating our recorded first patch.
+        hooks[0].patch[1] ^= 1;
+        bool independent = false, retried = false;
+        Drain(restore, [&]
+        {
+            independent = true;
+            Check(attempted && hooks[0].enabled && !ready.load(), "unsafe route stays owned and inactive");
+            for (size_t i = 1; i < count; ++i)
+                Check(original(i) && !hooks[i].target, "a blocked first route does not strand later routes");
+        }, [&]
+        {
+            Check(independent && !retried && hooks[0].enabled, "independent shutdown precedes blocked retry");
+            retried = true;
+            hooks[0].patch[1] ^= 1;
+        });
+        Check(retried && !attempted && !hooks[0].target && original(0) && MH_Uninitialize() == MH_OK,
+            "cleanup completes only after ownership returns");
+        VirtualFree(memory, 0, MEM_RELEASE);
+    }
 
     void TestAutoReqUpdate()
     {
@@ -295,6 +421,8 @@ namespace
             g_autoReqLogging.store(false);
             hiveevents::Refresh(73, {true, 2, false}, now, true);
             Check(hiveevents::Active(73), "a saved opt-in works without diagnostics");
+            TestAutoReqSavedOptIn();
+            TestAutoReqRollback();
             const auto version = hiveevents::epoch.load();
             hiveevents::Refresh(73, {}, now, false);
             Check(!hiveevents::Active(73) && version != hiveevents::epoch.load(), "disable revokes pending work");

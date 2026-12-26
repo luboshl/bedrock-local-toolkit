@@ -103,7 +103,8 @@ class BuildComparisonTests(unittest.TestCase):
         self.assertEqual(memory[0x1AB0], struct.pack("<Q", 0x140000200))
         self.assertEqual(memory[0x270641B], bytes.fromhex("e8 b0 00 2b 06"))
         self.assertEqual(memory[0x608], struct.pack("<Q", 0x140000700))
-        for site in (0x400, 0x1AB0, 0x1018, 0x608, 0x810, 0x828, 0x878, 0x898, 0xC88, 0xD18, 0xD58, 0x10804A60,
+        for site in (0x6646BA0, 0x1055CE20, 0x1081A888, 0x3A14C20, 0x7A1553B, 0x13922000, 0x103E4D08, 0x2BBBF30, 0xDD0, 0x10597968, 0x6F158D0,
+                     0x400, 0x1AB0, 0x1018, 0x608, 0x810, 0x828, 0x878, 0x898, 0xC88, 0xD18, 0xD58, 0x10804A60,
                      0x2020, 0x2038, 0x2040, 0x2108,
                      0x11C8, 0x103473C0, 0x8B8, 0x103E5788, 0x103DD7E0, 0x103DE3F0,
                      0x103CB018, 0x103CB030, 0x10483C58, 0x10483CB0, 0x103E4F98, 0xC60,
@@ -118,10 +119,10 @@ class BuildComparisonTests(unittest.TestCase):
             memory[site] = bytes([original[0] ^ 1]) + original[1:]
             failures = []
             def compare(name, address, expected):
-                if memory.get(address) != expected:
+                if memory.get(address, b"")[:len(expected)] != expected:
                     failures.append(address)
             auto_req_evidence(compare, *args)
-            self.assertEqual(failures, [site])
+            self.assertEqual(set(failures), {site})
             memory[site] = original
 
     def test_reference_comparison_keeps_unknown_build_unsupported(self):

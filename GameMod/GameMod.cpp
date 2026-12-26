@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <winioctl.h>
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,8 @@
 #include <sstream>
 #include <intrin.h>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -36,8 +39,7 @@
 #include "FullBright.h"
 #include "ScreenInput.h"
 #include "SneakBinding.h"
-#include "AutoReqProfile.h"
-#include "AutoReqRuntime.h"
+#include "AutoReqEvents.h"
 #include "PackSelection.h"
 #include "PackSwitcher.h"
 #include "DiagnosticWriter.h"
@@ -121,6 +123,7 @@ namespace
     };
     ZoomConfig g_zoomConfig;
     std::atomic<int> g_liveZoomKey{'T'};
+    std::atomic<int> g_liveDetachKey{VK_F10};
     std::atomic<float> g_liveSmoothingStrength{0};
     std::atomic<float> g_cameraTurnScale{1.0f};
 
@@ -950,11 +953,10 @@ namespace
     bool g_autoReqExactBuild = false;
     void WriteAutoReqTrace(std::string_view line) noexcept;
     constexpr autoreq::Trace kAutoReqTrace{WriteAutoReqTrace};
-    autoreq::Runtime g_autoReq(nullptr, kAutoReqTrace);
     std::wstring g_autoReqLogPath;
     std::atomic<bool> g_autoReqLogging{false};
     std::atomic<unsigned> g_autoReqLines{0};
-    std::atomic<unsigned int> g_settingsRevision{0};
+    std::atomic<unsigned int> g_settingsRevision{1};
     bool g_versionMismatchBypassed = false;
     volatile LONG g_zoomReadiness = 0; // 0 starting, 1 searching, 2 ready, 3 refused
     std::wstring g_statusLogPath;
@@ -1231,9 +1233,9 @@ namespace
     {
         if (g_autoReqLogging.exchange(settings.detailedLogging) || !settings.detailedLogging) return;
         if (!g_autoReqExactBuild) kAutoReqTrace.Note("stage=startup decision=unsupported-build");
-        else if (settings.invalidDelay) kAutoReqTrace.Note("stage=startup decision=invalid-delay adapter=unavailable");
-        else if (settings.enabled) kAutoReqTrace.Note("stage=startup decision=toggle-off-then-on adapter=unavailable");
-        else kAutoReqTrace.Note("stage=startup decision=disabled adapter=unavailable");
+        else if (settings.invalidDelay) kAutoReqTrace.Note("stage=startup decision=invalid-delay");
+        else if (settings.enabled) kAutoReqTrace.Note("stage=startup decision=enabled");
+        else kAutoReqTrace.Note("stage=startup decision=disabled");
     }
 
     bool g_verboseDiagnostics = false; // Set before starting workers and callbacks.
@@ -1683,6 +1685,7 @@ namespace
     {
         if (!ReadZoomConfig(configPath, g_zoomConfig)) return false;
         g_liveZoomKey.store(g_zoomConfig.zoomKey);
+        g_liveDetachKey.store(g_zoomConfig.exitKey);
         g_liveSmoothingStrength.store(g_zoomConfig.cameraSmoothingEnabled ? g_zoomConfig.cameraSmoothingStrength : 0);
         return true;
     }
@@ -2853,95 +2856,688 @@ namespace
         return !local;
     }
 
-    void CheckAutoReqUpdate(void* game, uintptr_t caller)
+    namespace hiveevents
     {
-        if (g_menuOpen.load()) return;
-        const auto host = menupresent::window.load();
-        bool local = false;
-        using autoreq::profile::Evidence;
-        using autoreq::profile::QueueState;
-        using autoreq::profile::RequestState;
-        autoreq::profile::Readiness readiness;
-        bool inspected = false;
-        Evidence evidence = Evidence::MissingHandler;
-        const auto owner = [&](uintptr_t client)
+        using namespace autoreq::events;
+        using Dispatch = void (__fastcall*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        struct Hook
         {
-            const auto instance = reinterpret_cast<uintptr_t>(game);
-            const bool valid = g_autoReqExactBuild && g_workerState == WorkerActive &&
-                g_menuInputReady.load() && !g_menuOpen.load() && host && host == menupresent::window.load() &&
-                GetWindowThreadProcessId(host, nullptr) == GetCurrentThreadId() && MenuFocused(host) &&
-                caller == g_gameModuleBase + fpsprofile::kUpdateCallerRva +
-                    fpsprofile::kUpdateCallOffset + fpsprofile::kUpdateCallLength &&
-                nametag::Matches(g_gameModuleBase + fpsprofile::kMinecraftGameUpdateRva,
-                    g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size()) &&
-                nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
-                    fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
-                autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, instance, local);
-            if (!valid) return false;
-            evidence = autoreq::profile::Inspect(client, instance, g_autoReqLogging.load(), &readiness);
-            // A stable idle value does not establish a match or permit a request.
-            inspected = true;
-            return readiness.PrerequisitesMatch(evidence);
+            void* target = nullptr;
+            Dispatch original = nullptr;
+            std::array<unsigned char, 5> patch{};
+            bool enabled = false, verified = false;
         };
-        const auto status = g_autoReq.Update(g_settingsRevision.load(), screens::client.load(), owner, GetTickCount64);
-        if (status == autoreq::RuntimeStatus::Refused || status == autoreq::RuntimeStatus::NoBinding)
+        Hook hooks[std::size(routes)];
+        std::atomic<unsigned> revision{0}, delay{0}, epoch{1};
+        std::atomic<ULONGLONG> refreshed{0}, started{0};
+        std::atomic<bool> ready{false};
+        std::atomic<HWND> requested{nullptr}, watched{nullptr};
+        HHOOK focusHook = nullptr;
+        std::atomic<unsigned> callbacks{0};
+        std::mutex routeCheck;
+        bool attempted = false;
+        // Only the window thread touches the round. Other threads revoke
+        // pending work by advancing the epoch, even on an off/on cycle.
+        autoreq::overview::Round round;
+
+        void RevokeOffer();
+
+        void ObserveFocus(const CWPSTRUCT& event)
         {
-            // Only a fixed readiness reason. Never log the connection or any event data.
-            const char* text = local ? "auto-rq-offline-local-server\r\n" :
-                "auto-rq-offline-prerequisite-failed\r\n";
-            if (inspected)
+            if (!event.hwnd || event.hwnd != watched.load()) return;
+            if (event.message == WM_KILLFOCUS || event.message == WM_NCDESTROY ||
+                (event.message == WM_ACTIVATE && LOWORD(event.wParam) == WA_INACTIVE) ||
+                (event.message == WM_ACTIVATEAPP && !event.wParam) ||
+                (event.message == WM_SIZE && event.wParam == SIZE_MINIMIZED) ||
+                (event.message == WM_SHOWWINDOW && !event.wParam))
+                RevokeOffer();
+        }
+
+        LRESULT CALLBACK WatchFocus(int code, WPARAM parameter, LPARAM data)
+        {
+            callbacks.fetch_add(1);
+            if (code == HC_ACTION && data) ObserveFocus(*reinterpret_cast<const CWPSTRUCT*>(data));
+            const auto result = CallNextHookEx(nullptr, code, parameter, data);
+            callbacks.fetch_sub(1);
+            return result;
+        }
+
+        struct FileGeneration
+        {
+            FILE_ID_INFO id{};
+            USN sequence = 0;
+
+            bool operator==(const FileGeneration& other) const
             {
-                switch (evidence)
-                {
-                case Evidence::MissingHandler: text = "auto-rq-offline-handler-unverified\r\n"; break;
-                case Evidence::MissingPeer: text = "auto-rq-offline-peer-unverified\r\n"; break;
-                case Evidence::MissingConnector: text = "auto-rq-offline-connector-unverified\r\n"; break;
-                case Evidence::MissingSignal:
-                case Evidence::SignalMismatch:
-                case Evidence::PeerMismatch:
-                case Evidence::SessionUnverified:
-                case Evidence::HostUnverified: text = "auto-rq-offline-host-unverified\r\n"; break;
-                case Evidence::SessionMatched: text = "auto-rq-offline-binding-unavailable\r\n"; break;
-                }
+                return sequence == other.sequence && id.VolumeSerialNumber == other.id.VolumeSerialNumber &&
+                    !std::memcmp(&id.FileId, &other.id.FileId, sizeof(id.FileId));
             }
-            if (local) kAutoReqTrace.Note("stage=identity decision=local-server");
-            else if (!inspected)
-                kAutoReqTrace.Note("stage=identity decision=prerequisite-failed");
-            else switch (evidence)
+
+            // Only query the open INI itself. Size, contents and timestamps
+            // can all match after two saves between successive polls.
+            static std::optional<FileGeneration> Read(HANDLE handle)
             {
-            case Evidence::MissingHandler: kAutoReqTrace.Note("stage=identity decision=handler-unverified"); break;
-            case Evidence::MissingPeer: kAutoReqTrace.Note("stage=identity decision=peer-unverified"); break;
-            case Evidence::MissingConnector: kAutoReqTrace.Note("stage=identity decision=connector-unverified"); break;
-            case Evidence::HostUnverified: kAutoReqTrace.Note("stage=identity decision=host-unverified"); break;
-            case Evidence::MissingSignal: kAutoReqTrace.Note("stage=identity decision=signal-unverified"); break;
-            case Evidence::SignalMismatch: kAutoReqTrace.Note("stage=identity decision=signal-mismatch"); break;
-            case Evidence::PeerMismatch: kAutoReqTrace.Note("stage=identity decision=peer-mismatch"); break;
-            case Evidence::SessionUnverified: kAutoReqTrace.Note("stage=identity decision=session-unverified"); break;
-            case Evidence::SessionMatched:
-                kAutoReqTrace.Note("stage=identity host=official session=matched decision=binding-unavailable");
-                if (readiness.queue == QueueState::Unknown)
-                    kAutoReqTrace.Note("stage=queue decision=state-unverified");
-                else if (readiness.queue == QueueState::Active)
-                    kAutoReqTrace.Note("stage=queue decision=matchmaking-active");
-                else if (readiness.queue == QueueState::Advancing)
-                    kAutoReqTrace.Note("stage=queue decision=match-found");
+                FileGeneration value;
+                alignas(USN_RECORD_V2) unsigned char record[1024]{};
+                DWORD returned = 0;
+                if (!GetFileInformationByHandleEx(handle, FileIdInfo, &value.id, sizeof(value.id)) ||
+                    !DeviceIoControl(handle, FSCTL_READ_FILE_USN_DATA, nullptr, 0,
+                        record, sizeof(record), &returned, nullptr) || returned < sizeof(USN_RECORD_V2)) return {};
+                const auto* change = reinterpret_cast<const USN_RECORD_V2*>(record);
+                if (change->MajorVersion != 2 || change->RecordLength != returned || change->Usn <= 0) return {};
+                value.sequence = change->Usn;
+                return value;
+            }
+
+            static std::optional<FileGeneration> Sample(const std::wstring& path)
+            {
+                const auto handle = CreateFileW(path.c_str(), GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (handle == INVALID_HANDLE_VALUE) return {};
+                const auto generation = Read(handle);
+                CloseHandle(handle);
+                return generation;
+            }
+        };
+
+        // A due offer requests a fresh read on the settings thread. Deny writes and
+        // replacement until the UI thread finishes the synchronous action.
+        // It never waits for the file or a contended worker lock.
+        struct SavedOptIn
+        {
+            std::atomic<uint64_t> request{0}, deadline{0};
+            std::mutex mutex;
+            uint64_t checked = 0;
+            using File = std::unique_ptr<void, decltype(&CloseHandle)>;
+            File file{nullptr, CloseHandle};
+            std::optional<FileGeneration> baseline;
+            autoreq::Settings settings{};
+
+            // Read the held file itself. A cached profile value or a second
+            // open by pathname cannot establish the saved opt-in.
+            static autoreq::Settings ReadSaved(HANDLE handle)
+            {
+                LARGE_INTEGER size{};
+                if (!GetFileSizeEx(handle, &size) || size.QuadPart <= 0 || size.QuadPart > 1024 * 1024)
+                    return {};
+                std::string bytes(size.LowPart, '\0');
+                DWORD read = 0;
+                if (!ReadFile(handle, bytes.data(), size.LowPart, &read, nullptr) || read != size.LowPart)
+                    return {};
+                std::wstring decoded;
+                if (bytes.compare(0, 2, "\xFF\xFE") == 0)
+                {
+                    if (read % 2 || read == 2) return {};
+                    decoded.resize((read - 2) / 2);
+                    std::memcpy(decoded.data(), bytes.data() + 2, read - 2);
+                }
                 else
                 {
-                    kAutoReqTrace.Note("stage=queue state=idle decision=eligibility-unverified");
-                    kAutoReqTrace.Note("stage=receiver decision=origin-unverified");
-                    switch (readiness.request)
+                    const bool utf8 = bytes.compare(0, 3, "\xEF\xBB\xBF") == 0;
+                    const int start = utf8 ? 3 : 0;
+                    decoded.resize(read);
+                    const int length = MultiByteToWideChar(utf8 ? CP_UTF8 : CP_ACP, MB_ERR_INVALID_CHARS,
+                        bytes.data() + start, static_cast<int>(read) - start, decoded.data(), static_cast<int>(read));
+                    if (!length) return {};
+                    decoded.resize(length);
+                }
+                if (decoded.find(L'\0') != std::wstring::npos) return {};
+                return ReadAutoReqSettings({}, decoded);
+            }
+
+            void Cancel()
+            {
+                request.store(0);
+                std::unique_lock lock(mutex, std::try_to_lock);
+                if (lock) file.reset();
+            }
+
+            // Called by the same reader before a general settings refresh.
+            // Drop an unclaimed handle and recheck the original ticket after
+            // the poll, without extending its deadline or changing its epoch.
+            void BeforePoll()
+            {
+                std::lock_guard lock(mutex);
+                if (!file) return;
+                file.reset();
+                checked = 0;
+            }
+
+            void Service(const std::wstring& path, autoreq::Settings (*read)(HANDLE) = ReadSaved)
+            {
+                std::unique_lock lock(mutex, std::try_to_lock);
+                if (!lock) return;
+                const auto ticket = request.load();
+                if (checked == ticket)
+                {
+                    if (file && GetTickCount64() > deadline.load()) file.reset();
+                    return;
+                }
+                file.reset();
+                checked = ticket;
+                const auto until = deadline.load();
+                if (!ticket || GetTickCount64() > until) return;
+                const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (handle == INVALID_HANDLE_VALUE) return;
+                file.reset(handle);
+                if (ticket != request.load() || GetTickCount64() > until ||
+                    !baseline || !(FileGeneration::Read(handle) == baseline) ||
+                    ticket != request.load() || GetTickCount64() > until)
+                {
+                    file.reset();
+                    return;
+                }
+                settings = read(handle);
+                if (!settings.enabled || settings.invalidDelay || ticket != request.load() ||
+                    GetTickCount64() > until) file.reset();
+            }
+
+            // No result yet, a completed refusal (empty handle), or an
+            // owned read handle kept alive through the synchronous reply.
+            std::optional<File> Take(uint64_t ticket, unsigned seconds, uint64_t until)
+            {
+                if (request.load() != ticket)
+                {
+                    deadline.store(until);
+                    request.store(ticket);
+                    return std::nullopt;
+                }
+                std::unique_lock lock(mutex, std::try_to_lock);
+                if (!lock || checked != ticket) return std::nullopt;
+                if (request.exchange(0) != ticket || settings.delaySeconds != seconds ||
+                    GetTickCount64() > deadline.load()) file.reset();
+                return std::move(file);
+            }
+        } saved;
+
+        void RevokeOffer()
+        {
+            epoch.fetch_add(1);
+            saved.Cancel();
+        }
+
+        void Stop()
+        {
+            revision.store(0);
+            RevokeOffer();
+            requested.store(nullptr);
+        }
+
+        void Refresh(unsigned key, autoreq::Settings settings, ULONGLONG now, bool unchanged,
+            const std::wstring& path)
+        {
+            if (!key || !settings.enabled || settings.invalidDelay || settings.delaySeconds > autoreq::kMaxDelaySeconds ||
+                key != g_settingsRevision.load() || g_workerState == WorkerClosing)
+            {
+                if (revision.load()) Stop();
+                return;
+            }
+            const auto generation = FileGeneration::Sample(path);
+            if (!generation)
+            {
+                Stop();
+                return;
+            }
+            // Only this settings poller publishes a new baseline. Invalidate
+            // the old offer before the worker can see the new generation.
+            if (!unchanged || !(saved.baseline == generation) ||
+                key != revision.load() || delay.load() != settings.delaySeconds ||
+                now - refreshed.load() > 1000)
+            {
+                Stop();
+                std::lock_guard lock(saved.mutex);
+                saved.baseline = generation;
+                started.store(now);
+                delay.store(settings.delaySeconds);
+            }
+            refreshed.store(now);
+            revision.store(key);
+        }
+
+        bool Active(unsigned key)
+        {
+            return key && key == g_settingsRevision.load() && key == revision.load() &&
+                g_workerState == WorkerActive && GetTickCount64() - refreshed.load() <= 1000;
+        }
+
+        bool Focused()
+        {
+            const auto window = menupresent::window.load();
+            return window && (!ready.load() || watched.load() == window) &&
+                GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId() &&
+                g_menuInputReady.load() && !g_menuOpen.load() && MenuFocused(window) &&
+                !(GetAsyncKeyState(VK_ESCAPE) & 0x8000) && !(GetAsyncKeyState(g_liveDetachKey.load()) & 0x8000);
+        }
+
+        void Record(Signal signal, ULONGLONG elapsed)
+        {
+            switch (signal)
+            {
+            case Signal::Dimension: kAutoReqTrace.Note("stage=receive event=dimension", elapsed); break;
+            case Signal::Survival: kAutoReqTrace.Note("stage=receive event=survival", elapsed); break;
+            case Signal::Creative: kAutoReqTrace.Note("stage=receive event=creative", elapsed); break;
+            case Signal::Adventure: kAutoReqTrace.Note("stage=receive event=adventure", elapsed); break;
+            case Signal::Spectator: kAutoReqTrace.Note("stage=receive event=spectator", elapsed); break;
+            case Signal::OtherType: kAutoReqTrace.Note("stage=receive event=other-type", elapsed); break;
+            case Signal::Objective: kAutoReqTrace.Note("stage=receive event=objective", elapsed); break;
+            case Signal::Form: kAutoReqTrace.Note("stage=receive event=form", elapsed); break;
+            case Signal::Subtitle: kAutoReqTrace.Note("stage=receive event=subtitle", elapsed); break;
+            case Signal::Title: kAutoReqTrace.Note("stage=receive event=title", elapsed); break;
+            case Signal::Respawn: kAutoReqTrace.Note("stage=receive event=respawn", elapsed); break;
+            case Signal::Death: kAutoReqTrace.Note("stage=receive event=death-info", elapsed); break;
+            case Signal::Transfer: kAutoReqTrace.Note("stage=receive event=transfer", elapsed); break;
+            case Signal::Rejected: kAutoReqTrace.Note("stage=receive decision=rejected", elapsed); break;
+            case Signal::Ignored: break;
+            }
+        }
+
+        template<size_t N>
+        void Cancel(const char (&reason)[N])
+        {
+            saved.Cancel();
+            if (round.Pending()) kAutoReqTrace.Note(reason, GetTickCount64() - round.last);
+            round.Retire();
+        }
+
+        void Inspect(size_t index, const Delivery& delivery)
+        {
+            using namespace autoreq::overview;
+            const auto key = revision.load(), version = epoch.load();
+            if (!ready.load() || !Active(key)) return;
+            const auto client = screens::client.load();
+            uintptr_t game = 0;
+            const auto window = menupresent::window.load();
+            if (!window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId() ||
+                !autoreq::profile::Field(client, screens::kClientGameOffset, game))
+            {
+                epoch.fetch_add(1);
+                return;
+            }
+            Identity source;
+            const auto now = GetTickCount64();
+            Result offer;
+            bool candidate = false, advancing = false;
+            const auto signal = Observe(client, game, delivery, source, [&]
+            {
+                const auto kind = Decode(routes[index], delivery);
+                uintptr_t packet = 0;
+                if (kind == Signal::Form && round.phase != Phase::Retired && screens::Read(delivery.shared, packet))
+                {
+                    advancing = ServerAdvancing(packet);
+                    candidate = !advancing && !source.queue.state && round.phase == Phase::Pair &&
+                        round.Continue(source.Token(), version, now) && Focused() && screens::AllowsShortcuts() &&
+                        ReadResult(packet, 0x30, 0x38, offer);
+                }
+                return kind;
+            });
+            if (signal == Signal::Rejected || !Active(key) || version != epoch.load())
+            {
+                Cancel("stage=receive decision=unstable");
+                return;
+            }
+            Record(signal, now - started.load());
+            if (signal == Signal::Dimension)
+            {
+                saved.Cancel();
+                round.Transition();
+                return;
+            }
+            if (signal == Signal::Ignored || round.phase == Phase::Retired) return;
+            if (advancing)
+            {
+                round.Retire();
+                kAutoReqTrace.Note("stage=result decision=server-advancing", now - started.load());
+                return;
+            }
+            if (signal == Signal::Transfer)
+            {
+                Cancel("stage=receive decision=invalidated");
+                return;
+            }
+            if (round.phase == Phase::Idle && signal != Signal::Subtitle) return;
+            if (source.queue.state || !Focused() || !screens::AllowsShortcuts() ||
+                (round.Pending() && !round.Continue(source.Token(), version, now)))
+            {
+                Cancel("stage=receive decision=not-eligible");
+                return;
+            }
+            round.ExpireHint(now);
+            if (signal == Signal::Subtitle)
+                round.Start(source.Token(), version, delay.load(), now);
+            else if (signal == Signal::Title && round.phase == Phase::Subtitle)
+                round.phase = Phase::Pair;
+            else if (candidate && round.presentation.Capture(client) && round.Offer(offer, now))
+            {
+                const auto elapsed = now - round.subtitle;
+                switch (offer.game)
+                {
+                case Game::SkyWars: kAutoReqTrace.Note("stage=result decision=skywars-spectator", elapsed); break;
+                case Game::BedWars: kAutoReqTrace.Note("stage=result decision=bedwars-spectator", elapsed); break;
+                case Game::SurvivalGames: kAutoReqTrace.Note("stage=result decision=survival-games-spectator", elapsed); break;
+                default: round.Retire(); break;
+                }
+            }
+            else Cancel("stage=receive decision=unexpected");
+        }
+
+        bool Intact()
+        {
+            std::unique_lock lock(routeCheck, std::try_to_lock);
+            if (!lock || !ready.load()) return false;
+            for (const auto& hook : hooks)
+                if (!hook.verified || !nametag::Matches(reinterpret_cast<uintptr_t>(hook.target),
+                    hook.patch.data(), hook.patch.size())) return false;
+            return autoreq::profile::Matches(g_gameModuleBase) && autoreq::overview::Matches(g_gameModuleBase);
+        }
+
+        void Update(uintptr_t game, uintptr_t caller)
+        {
+            using namespace autoreq::overview;
+            const auto key = revision.load(), version = epoch.load();
+            if (!key && !ready.load()) return;
+            // Keep the installed receive profile alive through final validation
+            // and the synchronous action, including a reentrant update.
+            callbacks.fetch_add(1);
+            struct Exit { ~Exit() { callbacks.fetch_sub(1); } } exit;
+            const auto host = menupresent::window.load();
+            if (!host || GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId())
+            {
+                epoch.fetch_add(1);
+                return;
+            }
+            if (ready.load() && !round.Pending()) return;
+            if (!g_autoReqExactBuild || !g_minecraftGameUpdateReplacementVerified || !Active(key) || !Focused() ||
+                caller != g_gameModuleBase + fpsprofile::kUpdateCallerRva +
+                    fpsprofile::kUpdateCallOffset + fpsprofile::kUpdateCallLength ||
+                !nametag::Matches(g_gameModuleBase + fpsprofile::kMinecraftGameUpdateRva,
+                    g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size()) ||
+                !nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
+                    fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()))
+            {
+                if (round.Pending()) Cancel("stage=update decision=inactive");
+                return;
+            }
+            const auto client = screens::client.load();
+            const auto now = GetTickCount64();
+            Identity source;
+            if (!ready.load())
+            {
+                static ULONGLONG next = 0;
+                if (requested.load() || now < next) return;
+                next = now + 1000;
+                bool local = false;
+                if (autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, game, local) &&
+                    source.Read(client, game) && source.queue.Read(game) && !source.queue.state &&
+                    source.Same(client, game) && Active(key))
+                    requested.store(host);
+                return;
+            }
+            if (!source.Read(client, game) || !source.queue.Read(game) || source.queue.state ||
+                !round.Continue(source.Token(), version, now))
+            {
+                Cancel("stage=update decision=expired-or-busy");
+                return;
+            }
+            if (round.phase == Phase::Subtitle || round.phase == Phase::Pair)
+            {
+                if (!screens::AllowsShortcuts() || !source.Same(client, game))
+                    Cancel("stage=update decision=controls");
+                else round.ExpireHint(now);
+                return;
+            }
+            // Defer controller access during initialization, never the checks
+            // on the underlying gameplay stack and single expected push.
+            if (round.phase == Phase::Opening && now - round.received < kPresentationMs)
+            {
+                screens::SceneState scene;
+                if (round.presentation.Observe(client, scene, true) == Presentation::State::Blocked)
+                {
+                    switch (round.presentation.step)
                     {
-                    case RequestState::Unknown: kAutoReqTrace.Note("stage=request decision=owner-unverified"); break;
-                    case RequestState::Service: kAutoReqTrace.Note("stage=request decision=provider-unverified"); break;
-                    case RequestState::Provider: kAutoReqTrace.Note("stage=request decision=level-unverified"); break;
-                    case RequestState::Level: kAutoReqTrace.Note("stage=request decision=sender-unverified"); break;
-                    case RequestState::Sender: kAutoReqTrace.Note("stage=request owner=matched decision=lifetime-unverified"); break;
+                    case Presentation::Step::Stack: Cancel("stage=update decision=stack"); break;
+                    case Presentation::Step::Prefix: Cancel("stage=update decision=stack-changed"); break;
+                    case Presentation::Step::Gameplay: Cancel("stage=update decision=controls"); break;
+                    case Presentation::Step::Form: Cancel("stage=update decision=screen-changed"); break;
+                    case Presentation::Step::Stability: Cancel("stage=update decision=unstable"); break;
                     }
                 }
-                break;
+                else if (!source.Same(client, game)) Cancel("stage=update decision=changed");
+                return;
             }
-            if (g_verboseDiagnostics && !g_statusLogPath.empty())
-                g_diagnosticWriter.Submit(g_statusLogPath.c_str(), text, std::strlen(text));
+            Screen screen;
+            if (!screen.Read(client, round.result, round.presentation, round.phase == Phase::Opening))
+            {
+                if (round.phase != Phase::Opening || round.controller ||
+                    screen.check != Screen::Check::Awaiting || !source.Same(client, game))
+                {
+                    switch (screen.check)
+                    {
+                    case Screen::Check::Stack: Cancel("stage=update decision=stack"); break;
+                    case Screen::Check::Awaiting: Cancel("stage=update decision=screen-changed"); break;
+                    case Screen::Check::Controller: Cancel("stage=update decision=controller"); break;
+                    case Screen::Check::Model: Cancel("stage=update decision=model"); break;
+                    case Screen::Check::State: Cancel("stage=update decision=answered-or-closing"); break;
+                    case Screen::Check::Template: Cancel("stage=update decision=template"); break;
+                    default: Cancel("stage=update decision=form-changed"); break;
+                    }
+                }
+                return;
+            }
+            if (!source.Same(client, game)) { Cancel("stage=update decision=changed"); return; }
+            if (screen.opening)
+            {
+                if (round.controller && round.controller != screen.controller)
+                    Cancel("stage=update decision=controller-changed");
+                else round.controller = screen.controller;
+                return;
+            }
+            if (!round.Due(screen.controller, now)) return;
+
+            const auto permission = saved.Take(round.generation + 1, round.delay,
+                round.received + round.delay * 1000ULL + autoreq::kDispatchWindowMs);
+            if (!permission) return;
+            if (!*permission) { Cancel("stage=selection decision=refused"); return; }
+            Pin pin;
+            Screen current;
+            if (!Intact() || !pin.Acquire(screen.owner) || !screen.Mapped(g_gameModuleBase))
+            {
+                Cancel("stage=selection decision=mapping-refused");
+                return;
+            }
+            if (!current.Read(client, round.result, round.presentation) || current.controller != screen.controller ||
+                !source.Same(client, game) || !Focused() || !ready.load() || !Active(key) || version != epoch.load() ||
+                !round.Continue(source.Token(), version, GetTickCount64()))
+            {
+                Cancel("stage=selection decision=refused");
+                return;
+            }
+            const auto elapsed = GetTickCount64() - round.received;
+            round.Retire();
+            kAutoReqTrace.Note("stage=selection decision=new-game", elapsed);
+            const bool selected = SelectNewGame(g_gameModuleBase, screen);
+            const bool same = source.Same(client, game);
+            if (selected && same) kAutoReqTrace.Note("stage=selection decision=answered", elapsed);
+            else kAutoReqTrace.Note("stage=selection decision=unconfirmed", elapsed);
+        }
+
+        template<size_t Index>
+        void __fastcall Receive(uintptr_t dispatcher, uintptr_t peer, uintptr_t handler, uintptr_t shared)
+        {
+            callbacks.fetch_add(1);
+            struct Exit { ~Exit() { callbacks.fetch_sub(1); } } exit;
+            Inspect(Index, {reinterpret_cast<uintptr_t>(_ReturnAddress()), dispatcher, peer, handler, shared});
+            hooks[Index].original(dispatcher, peer, handler, shared);
+        }
+
+        constexpr Dispatch receivers[] = {Receive<0>, Receive<1>, Receive<2>, Receive<3>,
+            Receive<4>, Receive<5>, Receive<6>, Receive<7>};
+        static_assert(std::size(receivers) == std::size(routes));
+
+        bool Verify(size_t index)
+        {
+            auto& hook = hooks[index];
+            const auto address = reinterpret_cast<uintptr_t>(hook.target);
+            std::array<unsigned char, 5> patch{};
+            if (!screens::Read(address, patch) || patch[0] != 0xE9 ||
+                (hook.verified && hook.patch != patch)) return false;
+            int32_t delta = 0;
+            std::memcpy(&delta, patch.data() + 1, sizeof(delta));
+            const uintptr_t relay = address + 5 + delta;
+            constexpr unsigned char jump[] = {0xFF, 0x25, 0, 0, 0, 0};
+            Dispatch destination = nullptr;
+            if (!nametag::Matches(relay, jump, sizeof(jump)) ||
+                !screens::Read(relay + sizeof(jump), destination) || destination != receivers[index]) return false;
+            if (!hook.verified)
+            {
+                hook.patch = patch;
+                hook.verified = true;
+            }
+            return true;
+        }
+
+        template<class MatchesOriginal>
+        bool InstallRoutes(uintptr_t base, MatchesOriginal matches)
+        {
+            for (size_t i = 0; i < std::size(routes); ++i)
+                if (!matches(i)) return false;
+            for (size_t i = 0; i < std::size(routes); ++i)
+            {
+                auto& hook = hooks[i];
+                auto target = reinterpret_cast<void*>(base + routes[i].entry);
+                if (MH_CreateHook(target, reinterpret_cast<void*>(receivers[i]),
+                    reinterpret_cast<void**>(&hook.original)) != MH_OK) return false;
+                hook.target = target;
+            }
+            for (size_t i = 0; i < std::size(routes); ++i)
+            {
+                auto& hook = hooks[i];
+                if (!matches(i) || MH_EnableHook(hook.target) != MH_OK) return false;
+                hook.enabled = true;
+                if (!Verify(i)) return false;
+            }
+            return true;
+        }
+
+        bool Original(size_t i) { return Matches(g_gameModuleBase, routes[i]); }
+
+        bool Install(HWND window)
+        {
+            const auto base = g_gameModuleBase;
+            DWORD process = 0;
+            const auto thread = GetWindowThreadProcessId(window, &process);
+            if (!thread || process != GetCurrentProcessId() || window != menupresent::window.load() ||
+                !g_autoReqExactBuild || !autoreq::profile::Matches(base) || !autoreq::overview::Matches(base))
+                return false;
+            // Activation and focus notifications are sent, not queued.
+            focusHook = SetWindowsHookExW(WH_CALLWNDPROC, WatchFocus, g_module, thread);
+            if (!focusHook) return false;
+            watched.store(window);
+            return InstallRoutes(base, Original);
+        }
+
+        template<class MatchesOriginal>
+        bool RestoreRoutes(HMODULE module, SIZE_T size, MatchesOriginal matches)
+        {
+            // Stop new entries even when the original dispatcher has not
+            // returned. Only the short Intact check can be reading patches.
+            std::lock_guard lock(routeCheck);
+            MEMORY_BASIC_INFORMATION regions[std::size(routes)]{};
+            bool clean = true;
+            for (size_t i = 0; i < std::size(routes); ++i)
+            {
+                auto& hook = hooks[i];
+                if (!hook.target) continue;
+                if (hook.enabled)
+                {
+                    if (!Verify(i) || MH_DisableHook(hook.target) != MH_OK)
+                    {
+                        clean = false;
+                        continue;
+                    }
+                    hook.enabled = false;
+                }
+                if (!matches(i) ||
+                    !VirtualQuery(reinterpret_cast<void*>(hook.original), &regions[i], sizeof(regions[i])) ||
+                    regions[i].State != MEM_COMMIT)
+                {
+                    regions[i] = {};
+                    clean = false;
+                }
+            }
+            // In-flight callbacks still own the original functions. Neither
+            // remove trampolines nor clear hook records until they drain.
+            if (callbacks.load()) return false;
+            {
+                nametag::FrozenThreads frozen;
+                if (!frozen.Freeze() || !frozen.Outside(reinterpret_cast<uintptr_t>(module), size) ||
+                    callbacks.load()) return false;
+                for (auto& region : regions)
+                    if (region.RegionSize && !frozen.Outside(reinterpret_cast<uintptr_t>(region.BaseAddress),
+                        region.RegionSize))
+                    {
+                        region = {};
+                        clean = false;
+                    }
+            }
+            for (size_t i = 0; i < std::size(routes); ++i)
+            {
+                if (!regions[i].RegionSize) continue;
+                auto& hook = hooks[i];
+                if (!matches(i) || MH_RemoveHook(hook.target) != MH_OK) clean = false;
+                else hook = {};
+            }
+            return clean;
+        }
+
+        template<class MatchesOriginal = decltype(&Original)>
+        bool Restore(HMODULE module, SIZE_T size, MatchesOriginal matches = Original)
+        {
+            ready.store(false);
+            if (!attempted) return true;
+            watched.store(nullptr);
+            if (focusHook && (UnhookWindowsHookEx(focusHook) || GetLastError() == ERROR_INVALID_HOOK_HANDLE))
+                focusHook = nullptr;
+            if (!RestoreRoutes(module, size, matches) || focusHook) return false;
+            attempted = false;
+            requested.store(nullptr);
+            return true;
+        }
+
+        template<class InstallHooks, class RestoreHooks>
+        void Maintain(InstallHooks install, RestoreHooks restore)
+        {
+            if (ready.load() && watched.load() == menupresent::window.load()) return;
+            if (!attempted)
+            {
+                const auto window = requested.load();
+                if (!window || !Active(revision.load())) return;
+                attempted = true;
+                if (install(window))
+                {
+                    ready.store(true);
+                    kAutoReqTrace.Note("stage=receive decision=ready");
+                    return;
+                }
+                kAutoReqTrace.Note("stage=receive decision=profile-refused");
+            }
+            if (ready.exchange(false)) RevokeOffer();
+            // Never install over an incomplete rollback. A clean rollback
+            // requires another verified request from a later game update.
+            restore();
+        }
+
+        template<class RestoreHooks, class Shutdown, class Wait>
+        void Drain(RestoreHooks restore, Shutdown independentShutdown, Wait wait)
+        {
+            bool pending = !restore();
+            independentShutdown([&]
+            {
+                if (pending) pending = !restore();
+                wait();
+            });
+            while (pending && !restore()) wait();
         }
     }
 
@@ -2991,7 +3587,7 @@ namespace
         {
             original(game);
             if (g_packApplying.load()) UpdatePacks(reinterpret_cast<uintptr_t>(game), reinterpret_cast<uintptr_t>(_ReturnAddress()));
-            if (g_autoReq.Requested()) CheckAutoReqUpdate(game, reinterpret_cast<uintptr_t>(_ReturnAddress()));
+            hiveevents::Update(reinterpret_cast<uintptr_t>(game), reinterpret_cast<uintptr_t>(_ReturnAddress()));
         }
         InterlockedDecrement(&g_fpsHookCallbacks);
     }
@@ -4210,6 +4806,13 @@ namespace
             const bool keyDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             const bool keyUp = message == WM_KEYUP || message == WM_SYSKEYUP;
             const bool exitKey = keyboard->vkCode == static_cast<DWORD>(g_zoomConfig.exitKey);
+            // A whole press can occur between game updates. Revoke the
+            // offer without consuming input or queuing a gameplay detach.
+            if (exitKey && keyDown && hiveevents::ready.load())
+            {
+                hiveevents::epoch.fetch_add(1);
+                hiveevents::saved.request.store(0);
+            }
             const bool newExitPress = exitKey && keyDown && !g_menuKeysDown[g_zoomConfig.exitKey];
             const bool menuCaptured = CaptureMenuKey(*keyboard, keyDown, keyUp);
             if (keyboard->vkCode == VK_ESCAPE && keyDown) g_pendingZoomPress = {};
@@ -4278,7 +4881,7 @@ namespace
 
     void MarkWorkerClosing()
     {
-        g_autoReq.Stop(true);
+        hiveevents::Stop();
         if (g_workerActive) ResetEvent(g_workerActive);
         InterlockedExchange(&g_workerState, WorkerClosing);
         ResetSneak();
@@ -4781,6 +5384,7 @@ namespace
 
     void PollLiveSettings(const std::wstring& path)
     {
+        hiveevents::saved.BeforePoll();
         PollPacks();
         // Native bindings can change independently of the toolkit INI.
         PollSneakBinding([] { return sneak::LoadBinding(); });
@@ -4799,22 +5403,23 @@ namespace
         };
         WIN32_FILE_ATTRIBUTE_DATA current{};
         const auto revision = g_settingsRevision.load();
-        const auto check = g_autoReq.Requested();
+        static bool previouslyEnabled = false;
+        const auto observing = hiveevents::revision.load();
         if (!readStamp(current))
         {
             g_autoReqLogging.store(false);
             initialized = false;
-            if (check) g_autoReq.Refresh(check, {}, 0);
+            hiveevents::Stop();
             return;
         }
         const bool unchanged = initialized && revision == previousRevision && sameStamp(current, previous);
-        if (unchanged && !check) return;
+        if (unchanged && !observing && !previouslyEnabled) return;
         ZoomConfig config;
         LiveSettings settings{std::nullopt, fpscounter::LoadSettings(path), LoadMenuBlur(path), revision, LoadMainColor(path)};
         if (ReadZoomConfig(path, config)) settings.zoom = config;
         WIN32_FILE_ATTRIBUTE_DATA latest{};
         const bool stable = readStamp(latest) && sameStamp(current, latest) && revision == g_settingsRevision.load();
-        // Revoke the detailed sink before refreshing a pending diagnostic.
+        // Revoke the detailed sink before refreshing the live settings.
         // A stale or unreadable configuration never extends an opt-in.
         if (!stable || !settings.zoom || !settings.zoom->autoReq.detailedLogging)
         {
@@ -4822,10 +5427,9 @@ namespace
             if (!stable) initialized = false;
         }
         else SetAutoReqLogging(settings.zoom->autoReq);
-        if (check)
-            g_autoReq.Refresh(check, stable && revision == check && settings.zoom &&
-                (g_verboseDiagnostics || settings.zoom->autoReq.detailedLogging) ?
-                settings.zoom->autoReq : autoreq::Settings{}, GetTickCount64());
+        previouslyEnabled = stable && settings.zoom && settings.zoom->autoReq.enabled;
+        hiveevents::Refresh(revision, previouslyEnabled ? settings.zoom->autoReq : autoreq::Settings{},
+            GetTickCount64(), unchanged, path);
         if (!stable || unchanged) return;
         std::lock_guard lock(g_liveSettingsMutex);
         g_pendingSettings = settings;
@@ -4851,7 +5455,11 @@ namespace
             g_menuHookMonitor = {};
             ReconcileMenuShortcut(next.menuKey, (GetAsyncKeyState(next.menuKey) & 0x8000) != 0);
         }
-        if (next.exitKey != g_zoomConfig.exitKey) g_pendingDetach = false;
+        if (next.exitKey != g_zoomConfig.exitKey)
+        {
+            g_pendingDetach = false;
+            hiveevents::RevokeOffer();
+        }
         for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
             {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
             {g_zoomConfig.alwaysDayKey, next.alwaysDayKey}, {g_zoomConfig.fullBrightKey, next.fullBrightKey}})
@@ -4872,6 +5480,7 @@ namespace
                 ZoomFovForPerspective(next, perspective, target) && target != previous;
         }
         g_zoomConfig = next;
+        g_liveDetachKey.store(next.exitKey);
         g_liveSmoothingStrength.store(next.cameraSmoothingEnabled ? next.cameraSmoothingStrength : 0);
         InterlockedExchange(&nametag::showWhenHudHidden, next.showNametagWhenHudHidden);
         if (changedKey)
@@ -4989,7 +5598,7 @@ namespace
         std::function<bool(const std::wstring&)> validate;
         if (row == AutoReqEnabled || row == RequeueDelay)
         {
-            g_autoReq.Stop();
+            hiveevents::Stop();
             validate = [&](const std::wstring& candidate)
             {
                 std::wstring decoded;
@@ -5030,22 +5639,15 @@ namespace
         case MenuFpsSize: g_menuFpsSize = static_cast<int>(next); break;
         }
         g_menuEditing = false;
-        g_autoReq.Stop();
-        const auto revision = ++g_settingsRevision;
+        hiveevents::Stop();
+        ++g_settingsRevision;
         ApplyLiveZoomConfig(nextConfig);
-        // A saved preference (including a live reload) never arms a check.
-        if (row == AutoReqEnabled || row == RequeueDelay) SetAutoReqLogging(nextConfig.autoReq);
-        if (row == AutoReqEnabled && !nextConfig.autoReq.enabled)
-            kAutoReqTrace.Note("stage=settings decision=disabled");
-        if (row == AutoReqEnabled && nextConfig.autoReq.enabled &&
-            (g_verboseDiagnostics || nextConfig.autoReq.detailedLogging) &&
-            g_workerState == WorkerActive && g_autoReqExactBuild && g_minecraftGameUpdateReplacementVerified)
+        if (row == AutoReqEnabled || row == RequeueDelay)
         {
-            g_autoReq.Enable(revision, nextConfig.autoReq);
+            SetAutoReqLogging(nextConfig.autoReq);
+            if (!nextConfig.autoReq.enabled) kAutoReqTrace.Note("stage=settings decision=disabled");
             g_fpsCounter.RequestSettingsPoll();
         }
-        else if (row == AutoReqEnabled && nextConfig.autoReq.enabled)
-            kAutoReqTrace.Note("stage=identity decision=update-unavailable");
         LogZoomStatus("client-menu-setting-saved");
         g_menuFeedback.clear();
         return true;
@@ -5123,7 +5725,7 @@ namespace
                 g_menuFeedback = L"Could not save bedrock-toolkit.ini";
             else
             {
-                g_autoReq.Stop();
+                hiveevents::Stop();
                 ++g_settingsRevision;
                 g_mainColor = rgb;
                 g_menuEditing = key != VK_RETURN;
@@ -5156,7 +5758,7 @@ namespace
                 g_menuFeedback = valid ? L"Could not save the shortcut." : L"Check the settings and shortcut conflicts.";
                 return;
             }
-            g_autoReq.Stop();
+            hiveevents::Stop();
             ++g_settingsRevision;
             ApplyLiveZoomConfig(nextConfig);
             g_menuEditing = false;
@@ -5756,7 +6358,7 @@ namespace
         {
             const bool open = IsMenuShortcut(key) && !g_menuOpen.load() && MenuHostReady();
             if (!open) { DismissMenu(true); return; }
-            g_autoReq.Stop();
+            hiveevents::Stop();
             if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                 GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000)
                 return;
@@ -5925,7 +6527,7 @@ namespace
             if (readiness != 2) view.values[control] = L"(unavailable)";
         };
         const auto binding = g_sneakBinding.load();
-        view.values[MenuAutoReq] = L"Offline only";
+        view.values[MenuAutoReq] = L"The Hive";
         view.values[MenuPacks] = L"Global resources";
         if (view.navigation.page == Page::Packs)
         {
@@ -6684,7 +7286,8 @@ namespace
         g_diagnosticWriter.Start();
         SetAutoReqLogging(g_zoomConfig.autoReq);
         const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
-            LogZoomStatus, PollLiveSettings) && InstallMinecraftGameUpdateHook();
+            LogZoomStatus, PollLiveSettings,
+            [](const std::wstring& path) { hiveevents::saved.Service(path); }) && InstallMinecraftGameUpdateHook();
         g_fpsCounter.Publish(GetGameWindow(), false, fpsFrameSourceReady);
         toolkitfont::LoadGameFont(g_menuFontPath);
         const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);
@@ -7089,6 +7692,10 @@ namespace
                 }
             }
             // Process Zoom input and start its transition before optional hook maintenance.
+            if (!stopWhenRestored)
+            {
+                hiveevents::Maintain(hiveevents::Install, [&] { hiveevents::Restore(g_module, moduleSize); });
+            }
             if (!cameraRotationReady && g_cameraRelay && GetTickCount64() >= nextCameraRollbackAt)
             {
                 if (RestoreCameraRotationHook())
@@ -7179,14 +7786,7 @@ namespace
         g_zoomWorkerThread.store(0);
         CloseMenu();
         g_menuInputReady.store(false);
-        if (g_zoomKeyboardHook != nullptr)
-        {
-            while (!UnhookWindowsHookEx(g_zoomKeyboardHook) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
-                WaitForWorkerInput(workerTimer, 16);
-            g_zoomKeyboardHook = nullptr;
-        }
-        g_fpsCounter.BeginShutdown();
-        const auto waitForRestoration = [&]
+        const auto waitOnce = [&]
         {
             notification.AdvanceClosing(GetTickCount64(), IsGameActive(menupresent::window.load()));
             UpdateStandaloneNotice(menupresent::window.load());
@@ -7198,66 +7798,83 @@ namespace
             }
             WaitForWorkerInput(workerTimer, 16);
         };
-        while (!ResetSneak()) waitForRestoration();
-        RestoreDelay menuRestore;
-        while (!g_menuPauseHook.Disable() || !g_menuCrosshairHook.Disable() ||
-            !g_menuButtonDispatchHook.Disable())
+        RestoreDelay fpsRestore, autoReqRestore;
+        hiveevents::saved.Cancel();
+        hiveevents::Drain([&]
         {
-            menuRestore.Report("client-menu-hook-restore-pending");
-            waitForRestoration();
-        }
-        for (const GameInputHook& hook : g_gameInputHooks)
+            if (hiveevents::Restore(g_module, moduleSize)) return true;
+            autoReqRestore.Report("auto-rq-restore-pending");
+            return false;
+        }, [&](auto waitForRestoration)
         {
-            while (!g_menuPointer.ReadyToUnhook(hook.threadId)) waitForRestoration();
-            while (hook.handle && !UnhookWindowsHookEx(hook.handle) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
+            if (g_zoomKeyboardHook != nullptr)
+            {
+                while (!UnhookWindowsHookEx(g_zoomKeyboardHook) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
+                    waitForRestoration();
+                g_zoomKeyboardHook = nullptr;
+            }
+            g_fpsCounter.BeginShutdown();
+            while (!ResetSneak()) waitForRestoration();
+            RestoreDelay menuRestore;
+            while (!g_menuPauseHook.Disable() || !g_menuCrosshairHook.Disable() ||
+                !g_menuButtonDispatchHook.Disable())
+            {
+                menuRestore.Report("client-menu-hook-restore-pending");
                 waitForRestoration();
-        }
-        g_gameInputHooks.clear();
-        RestoreDelay fpsRestore;
-        while (!RestoreMinecraftGameUpdateHook())
-        {
-            fpsRestore.Report("fps-update-restore-pending");
-            SetOverlayMessage(L"FPS hook restore pending; module remains loaded", RGB(255, 170, 110));
-            FlushZoomStatusLogs();
-            waitForRestoration();
-        }
-        const bool hadCameraRelay = g_cameraRelay != nullptr;
-        RestoreDelay inputRestore;
-        while (!RestoreCameraRotationHook() || !RestoreNativeMouseWheelHooks())
-        {
-            inputRestore.Report("native-input-restore-pending");
-            SetOverlayMessage(L"Input hook restore pending; module remains loaded", RGB(255, 170, 110));
-            FlushZoomStatusLogs();
-            waitForRestoration();
-        }
-        while (!removeMenuHooks()) waitForRestoration();
-        if (hadCameraRelay) LogZoomStatus("camera-rotation-hook-restored");
-        while (!RestoreInputHooks(g_module, moduleSize))
-        {
-            inputRestore.Report("gameinput-restore-pending");
-            waitForRestoration();
-        }
-        InterlockedExchange(&g_zoomKeyDown, 0);
-        g_trackedGameWindow = nullptr;
-        ClearZoomWheelInput();
+            }
+            for (const GameInputHook& hook : g_gameInputHooks)
+            {
+                while (!g_menuPointer.ReadyToUnhook(hook.threadId)) waitForRestoration();
+                while (hook.handle && !UnhookWindowsHookEx(hook.handle) && GetLastError() != ERROR_INVALID_HOOK_HANDLE)
+                    waitForRestoration();
+            }
+            g_gameInputHooks.clear();
+            while (!RestoreMinecraftGameUpdateHook())
+            {
+                fpsRestore.Report("fps-update-restore-pending");
+                SetOverlayMessage(L"FPS hook restore pending; module remains loaded", RGB(255, 170, 110));
+                FlushZoomStatusLogs();
+                waitForRestoration();
+            }
+            const bool hadCameraRelay = g_cameraRelay != nullptr;
+            RestoreDelay inputRestore;
+            while (!RestoreCameraRotationHook() || !RestoreNativeMouseWheelHooks())
+            {
+                inputRestore.Report("native-input-restore-pending");
+                SetOverlayMessage(L"Input hook restore pending; module remains loaded", RGB(255, 170, 110));
+                FlushZoomStatusLogs();
+                waitForRestoration();
+            }
+            while (!removeMenuHooks()) waitForRestoration();
+            if (hadCameraRelay) LogZoomStatus("camera-rotation-hook-restored");
+            while (!RestoreInputHooks(g_module, moduleSize))
+            {
+                inputRestore.Report("gameinput-restore-pending");
+                waitForRestoration();
+            }
+            InterlockedExchange(&g_zoomKeyDown, 0);
+            g_trackedGameWindow = nullptr;
+            ClearZoomWheelInput();
 
-        // Only the presenter remains while a healthy foreground can still
-        // show Closing. Gate contention never postpones the restores above.
-        while (notification.pendingClosing || notification.gate) waitForRestoration();
-        g_menuOverlay.Hide();
-        while (!menupresent::Stop(g_module, moduleSize))
-        {
-            menuRestore.Report("client-menu-hook-restore-pending");
-            waitForRestoration();
-        }
-        if (graphicsReady) LogZoomStatus("client-menu-dxgi-hooks-restored");
+            // A healthy foreground can still show Closing before presenter shutdown.
+            while (notification.pendingClosing || notification.gate) waitForRestoration();
+            g_menuOverlay.Hide();
+            while (!menupresent::Stop(g_module, moduleSize))
+            {
+                menuRestore.Report("client-menu-hook-restore-pending");
+                waitForRestoration();
+            }
+            if (graphicsReady) LogZoomStatus("client-menu-dxgi-hooks-restored");
+            while (!g_fpsCounter.FinishShutdown()) waitForRestoration();
+            hiveevents::saved.Cancel();
+        }, waitOnce);
         if (g_minHookInitializedByUs)
         {
             while (true)
             {
                 const auto status = MH_Uninitialize();
                 if (status == MH_OK || status == MH_ERROR_NOT_INITIALIZED) break;
-                waitForRestoration();
+                waitOnce();
             }
             g_minHookInitializedByUs = false;
         }
@@ -7265,7 +7882,6 @@ namespace
         FlushZoomStatusLogs();
         // The game owns queued resume tasks. No toolkit callback is queued.
         // If shutdown won between saving and dispatch, undo only our own file.
-        while (!g_fpsCounter.FinishShutdown()) waitForRestoration();
         RestoreUndispatchedPacks(g_packRequest.phase.load(), g_requestedPacks, g_writtenPacks);
         g_diagnosticWriter.BeginShutdown();
         while (!g_diagnosticWriter.FinishShutdown())
@@ -7333,6 +7949,7 @@ static DWORD InitializeGameMod()
     {
         g_zoomConfig = {};
         g_liveZoomKey.store(g_zoomConfig.zoomKey);
+        g_liveDetachKey.store(g_zoomConfig.exitKey);
         g_liveSmoothingStrength.store(0);
         LogZoomStatus("zoom-config-invalid-using-defaults", true);
     }

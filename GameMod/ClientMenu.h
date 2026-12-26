@@ -329,7 +329,7 @@ namespace clientmenu
             L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
             L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
             L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Main Color", L"Toggle Sneak", L"Custom Key",
-            L"Auto RQ (offline only)", L"Requeue delay (s)", L"Background blur"
+            L"Auto RQ (The Hive)", L"Requeue delay (s)", L"Background blur"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

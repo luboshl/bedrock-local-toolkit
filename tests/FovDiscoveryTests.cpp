@@ -3881,7 +3881,8 @@ namespace
         const auto queue = [](Control control, MenuMouseEvent::Kind kind)
         {
             const auto input = presentedMenu.Read();
-            const auto rect = control == Settings ? input.geometry->layout.tabs[2] : input.geometry->layout.Find(control)->rect;
+            auto rect = control == Settings ? input.geometry->layout.tabs[2] : input.geometry->layout.Find(control)->rect;
+            if (control == MenuZoom && kind == MenuMouseEvent::Left) rect = Layout::Gear(rect, control);
             QueueMenuMouse({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
         };
         const auto open = [&](Page page, int width, float scroll)
@@ -3896,7 +3897,7 @@ namespace
             prepare(0, 100);
             PresentFixtureBitmap();
         };
-        const auto returnHome = [&]
+        const auto returnToGrid = [&]
         {
             queue(Avatar, MenuMouseEvent::Left);
             DrainMenuMouse();
@@ -3914,7 +3915,7 @@ namespace
             for (const auto request : {Request::Mouse, Request::Keyboard, Request::Profile})
             {
                 open(Page::Zoom, width, scroll);
-                returnHome();
+                returnToGrid();
                 if (request == Request::Keyboard) g_menuKeysPending = {VK_DOWN, VK_APPS};
                 else if (request == Request::Profile) queue(Settings, MenuMouseEvent::Left);
                 else queue(MenuZoom, MenuMouseEvent::Right);
@@ -3969,7 +3970,7 @@ namespace
                 g_zoomConfig.showNametagWhenHudHidden = target;
                 prepare(0, 125);
                 PresentFixtureBitmap();
-                returnHome();
+                returnToGrid();
                 queue(MenuNametag, MenuMouseEvent::Right);
                 if (presentedAfterQueue) PresentFixtureBitmap();
                 DrainMenuMouse();
@@ -3982,6 +3983,37 @@ namespace
                     "the restored switch completes only its remaining travel");
             }
             g_zoomConfig.showNametagWhenHudHidden = previous;
+
+            const auto navigation = g_menuNavigation;
+            for (Page grid : {Page::Home, Page::Favorites})
+            {
+                g_menuNavigation.SetFavorites((1u << MenuPacks) | (1u << MenuZoom));
+                g_menuNavigation.Show(grid);
+                g_menuNavigation.packRows = 10;
+                constexpr float scroll = 2 * WHEEL_DELTA;
+                open(Page::Packs, width, scroll);
+                returnToGrid();
+                queue(MenuZoom, MenuMouseEvent::Left);
+                if (presentedAfterQueue) PresentFixtureBitmap();
+                DrainMenuMouse();
+                Check(g_pendingNavigation && g_pendingNavigation->page == Page::Zoom &&
+                    g_menuNavigation.page == grid && g_outgoingPage && g_outgoingPage->scroll == scroll,
+                    "the Zoom gear waits for the originating grid while Pack Switcher leaves");
+                prepare(-.02f, 260);
+                PresentFixtureBitmap();
+                prepare(0, 280);
+                ContinueNavigation();
+                Check(g_pendingNavigation && g_menuNavigation.page == grid,
+                    "the queued gear waits for a presented grid endpoint");
+                PresentFixtureBitmap();
+                ContinueNavigation();
+                Check(!g_pendingNavigation && g_menuNavigation.page == Page::Zoom &&
+                    g_menuNavigation.parent == grid && g_pageSlide.from == 1 &&
+                    g_menuScroll == 0 && g_menuScrollTarget == 0 &&
+                    Layout(width, g_menuSize.cy, g_menuNavigation, g_menuScroll).Find(ActivationKey),
+                    "Zoom opens at the Activation key after Home or Favorites settles");
+            }
+            g_menuNavigation = navigation;
         }
         open(Page::General, 1280, 0);
         g_menuNavigation.index = int(Controls(Page::General).size()) - 1;

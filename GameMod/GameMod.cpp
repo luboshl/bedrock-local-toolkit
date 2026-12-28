@@ -6400,18 +6400,16 @@ namespace
             }
         }
         g_pendingNavigation.reset();
-        // Finish returning to Home before replacing a visible settings page.
-        // Before the first Home paint that page is still the primary layer.
-        const auto& settings = g_displayedPage && g_displayedPage->view.navigation.page != Page::Home
-            ? g_displayedPage : g_outgoingPage;
-        if (g_displayedPage && settings && g_menuNavigation.page != Page::Home &&
-            g_menuNavigation.page != Page::Favorites && settings->view.navigation.page != Page::Favorites &&
+        // A settings page is primary until the first return frame, then
+        // outgoing until the originating grid has been presented at rest.
+        const bool showingGrid = g_displayedPage && Grid(g_displayedPage->view.navigation.page);
+        const auto& settings = showingGrid ? g_outgoingPage : g_displayedPage;
+        if (settings && !Grid(settings->view.navigation.page) && !Grid(g_menuNavigation.page) &&
             g_menuNavigation.page != settings->view.navigation.page)
         {
             g_pendingNavigation = g_menuNavigation;
-            if (g_displayedPage->view.navigation.page == Page::Home)
-                g_menuNavigation = g_displayedPage->view.navigation;
-            else g_menuNavigation.Show(Page::Home);
+            if (showingGrid) g_menuNavigation = g_displayedPage->view.navigation;
+            else g_menuNavigation.Show(settings->view.navigation.parent);
         }
         if (g_menuNavigation.page == Page::Packs)
         {
@@ -6428,7 +6426,7 @@ namespace
         const float offset = ChangingMenuPage() ? direction : g_displayedPage ? g_displayedPage->offset : 0.f;
         g_pageSlide = {offset, 0, now, 150 * std::abs(offset)};
         g_homeMotion = input.geometry && input.geometry->page == Page::Home ? input.geometry->home : HomeMotion{};
-        SetMenuScroll(returning ? returning->scroll : 0.f);
+        SetMenuScroll(returning && returning->view.navigation.page == g_menuNavigation.page ? returning->scroll : 0.f);
     }
 
     void ContinueNavigation()
@@ -6447,7 +6445,7 @@ namespace
                 g_menuDirty = true; // Restore the native-resolution, single-layer endpoint.
             }
         }
-        if (!g_pendingNavigation || !input.geometry->interactive || input.geometry->page != Page::Home || input.Offset() != 0) return;
+        if (!g_pendingNavigation || !input.geometry->interactive || !Grid(input.geometry->page) || input.Offset() != 0) return;
         g_menuNavigation = *g_pendingNavigation;
         AnimatePageChange(input);
         g_menuDirty = true;

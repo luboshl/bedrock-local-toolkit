@@ -312,11 +312,19 @@ namespace
         const std::wstring& scene, float t, int blur)
     {
         const auto [width, height] = size;
+#ifdef VISUAL_ICON_MENU
+        constexpr int openingMs = 340;
+#else
+        constexpr int openingMs = 150;
+#endif
         auto home = SampleView(Page::Home, blur);
 #ifdef VISUAL_SNEAK
         auto overflow = Controls(Page::Home);
 #ifdef VISUAL_TABS
-
+#ifndef VISUAL_ICON_MENU
+        home.values[MenuAutoReq] = L"The Hive";
+        home.values[MenuPacks] = L"Global resources";
+#endif
 #elif defined(VISUAL_AUTO_REQ)
         if (scene == L"auto-req")
         {
@@ -350,7 +358,7 @@ namespace
         {
             HomeMotion motion;
             const int tile = hit(start, MenuZoom);
-            for (int ms = 16; ms <= int(340 * t); ms += 16)
+            for (int ms = 16; ms <= int(openingMs * t); ms += 16)
             {
                 if (ms == 48) motion.Press(MenuZoom, ms);
                 motion.Advance(tile, ms);
@@ -703,7 +711,7 @@ namespace
         if (hud || scene == L"open" || scene == L"open-press" || scene == L"close")
         {
             const bool opening = scene == L"open" || scene == L"open-press" || scene == L"hud-open";
-            Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? 340. : 140.};
+            Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? openingMs : 140.};
             menuOpacity.store(scene == L"fov-only" || scene == L"fps-only" || scene == L"hud-large" || scene == L"hud-dpi" ? 0.f : visibility.At(visibility.duration * t, true));
         }
         if (scene == L"switch")

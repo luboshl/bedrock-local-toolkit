@@ -18,8 +18,9 @@ void TestMotion()
 {
     Motion opening;
     opening.Animate(1, 100, 150, true);
-    Check(MenuScale(opening.At(100, true)) == .9f && opening.At(175, true) == .875f &&
-        opening.At(250, true) == 1, "menu fades from 90 percent scale and eases out");
+    Check(MenuScale(opening.At(100, true)) == .35f && opening.At(175, true) == .875f &&
+        MenuScale(opening.At(178, true)) > 1.199f && std::abs(MenuScale(opening.At(220,true)) - .95f) < .001f &&
+        MenuScale(opening.At(250,true)) == 1, "opening reaches the overshoot, undershoot and settled poses");
     opening.Animate(0, 175, 140, true);
     Check(opening.At(175, true) == .875f && opening.At(320, true) == 0,
         "interrupted opening closes from its current opacity");
@@ -145,7 +146,7 @@ void TestLayout()
             extra.Move(0, -1);
             Check(extra.index == count, "Up from avatar reaches the partial last row");
         }
-        Check(home.bar.GetBottom() < home.panel.Y && home.tabs[0].Width < home.tabs[1].Width &&
+        Check(home.bar.GetBottom() < home.panel.Y && home.tabs[0].Width == home.tabs[1].Width &&
             home.TabAt(home.tabs[1].X + 1, home.tabs[1].Y + 1) == 1, "separate fitted navigation targets");
         Navigation extra;
         extra.index = 4;
@@ -158,16 +159,15 @@ void TestLayout()
         const Layout settings(dimensions.first, dimensions.second, general);
         Check(std::abs(avatar.X * 2 + avatar.Width - dimensions.first) < .01f &&
             !home.Find(Settings) && avatar.Width > 1.3f * settings.Find(Avatar)->rect.Width &&
-            home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == 0 &&
+            home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == -1 &&
             home.Hit(home.items[4].rect.X + 2, home.items[6].rect.Y + 2) == 6,
-            "one shared avatar provides navigation without a separate gear");
+            "the stationary portrait does not navigate");
         for (const auto& item : home.items)
             if (item.control != Avatar)
                 Check(item.rect.Height > 0 && item.rect.GetBottom() <= home.viewport.GetBottom() + .01f,
                     "Home tiles stay within the grid");
-        Check(std::abs(home.items[1].rect.X - home.panel.X -
-            (home.panel.GetBottom() - home.Find(MenuPacks)->rect.GetBottom())) < .01f,
-            "Home grid has equal left and bottom margins");
+        Check(home.panel.Equals(settings.panel) && std::abs(home.rowHeight - settings.rowHeight) < .001f &&
+            std::abs(home.rowPitch - settings.rowPitch) < .001f, "settings reuse the grid row dimensions");
     }
     for (const auto [width, height] : {std::pair{320, 480}, {480, 720}, {720, 1280}, {320, 1280},
         {1080, 1080}, {1280, 720}, {2560, 1080}})
@@ -181,7 +181,7 @@ void TestLayout()
         Check(home.bar.Y > 0 && home.panel.GetBottom() < height &&
             std::abs(avatar.X * 2 + avatar.Width - width) < .001f && avatar.GetBottom() < tile.Y &&
             tile.Width / tile.Height > 8.f && tile.Width / tile.Height < 8.6f &&
-            home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == 0,
+            home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == -1,
             "centered Home portrait fits below navigation without compressing the grid");
         for (auto page : {Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak, Page::AutoReq})
         {
@@ -245,8 +245,8 @@ void TestLayout()
                 Check(compact.Hit(parts.label.X + 1, y) < 0 && compact.Hit(parts.value.X - 1, y) < 0 &&
                     compact.Hit(parts.value.X, parts.value.Y) < 0, "row, label and rounded corners reject editing");
             }
-            if (item.control == CloseKeys)
-                Check(index == -1, "fixed shortcuts are read-only");
+            if (item.control == Avatar && page == Page::Home)
+                Check(index == -1, "Home avatar is decorative");
             else
                 Check(index >= 0 && Controls(page)[index] == item.control, "hit test matches displayed control");
         }
@@ -263,7 +263,9 @@ void TestLayout()
     nav.Move(0, 1);
     Check(nav.Selected() == OpenKey, "keyboard navigation reaches the editable opening shortcut");
     nav.Move(0, 1);
-    Check(nav.Selected() == BlurStrength, "keyboard navigation skips the fixed closing label");
+    Check(nav.Selected() == BlurEnabled, "keyboard navigation reaches the blur switch");
+    nav.Move(0, 1);
+    Check(nav.Selected() == BlurStrength, "keyboard navigation reaches blur intensity");
     const Layout general(640, 360, nav);
     const auto row = general.Find(BlurStrength)->rect;
     const RowParts parts(row, BlurStrength);
@@ -345,7 +347,7 @@ void CheckTitles(const Layout& layout, int width, const std::vector<BYTE>& pixel
         for (int y = int(bounds.Y); y < bounds.GetBottom(); ++y)
         {
             bool visible = false;
-            for (int x = int(bounds.X); x < bounds.GetRight() - bounds.Height; ++x)
+            for (int x = int(bounds.X); x < bounds.GetRight() - bounds.Height * 1.75f; ++x)
             {
                 if (pixels[(y * width + x) * 4 + 3] < 235) continue;
                 visible = true;
@@ -360,7 +362,7 @@ void CheckTitles(const Layout& layout, int width, const std::vector<BYTE>& pixel
         Check(lines == 1, "single-line module title");
         Check(left > bounds.X && right < bounds.GetRight() && top > bounds.Y && bottom < bounds.GetBottom(),
             "Home title fits inside its tile");
-        Check(std::abs(left - bounds.X - bounds.Height * .29f) < 3 &&
+        Check(std::abs(left - bounds.X - bounds.Height * .21f) < 3 &&
             std::abs(top + bottom + 1 - bounds.Y - bounds.GetBottom()) < 3,
             "Home title is left aligned and vertically centered by its ink");
     }
@@ -821,7 +823,10 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                                 if (color == 0xffffffff) firstWhite = (std::min)(firstWhite, i);
                                 if (color == 0xff00baff) firstCyan = (std::min)(firstCyan, i);
                             }
-                        Check(firstWhite < width && firstCyan == width, "inactive settings use white labels");
+                        if (Dependency(item.control) == item.control)
+                            Check(firstWhite < width && firstCyan == width, "independent settings use white labels");
+                        else
+                            Check(firstWhite == width, "disabled labels have reduced opacity");
                     }
                 }
                 const auto& value = parts.value;
@@ -837,7 +842,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 Gdiplus::Color left, right;
                 bitmap.GetPixel(x, y, &left);
                 bitmap.GetPixel(other, y, &right);
-                Check(toggle.Height == toggle.Width && left.GetR() == left.GetB() && left.GetR() < 100, "dark square when off");
+                Check(toggle.Height < toggle.Width && left.GetR() == 255 && right.GetR() < 100, "white knob at left on inactive pill");
                 SwitchMotion switches;
                 View home;
                 switches.Sample(view, 100);
@@ -849,13 +854,13 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 Gdiplus::Color middle;
                 bitmap.GetPixel((x + other) / 2, y, &middle);
                 bitmap.GetPixel(x, y, &left);
-                Check(middle.GetR() < 83 && middle.GetB() > 83 && middle.GetB() < 255, "square blends toward cyan");
+                Check(middle.GetR() == 255 && left.GetB() > 83 && left.GetB() < 255, "knob slides as the track blends toward cyan");
                 switches.Sample(view, 230);
                 Check(painter.Draw(bitmap, layout, view), "draw enabled Nametag switch");
                 bitmap.GetPixel(x, y, &left);
                 bitmap.GetPixel(other, y, &right);
-                Check(left.GetValue() == 0xff00ccff && right.GetValue() == left.GetValue(),
-                    "solid cyan indicator when on");
+                Check(left.GetValue() == 0xff00ccff && right.GetValue() == 0xffffffff,
+                    "white knob at right on cyan track");
             }
             if (page == Page::Home)
             {

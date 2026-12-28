@@ -27,7 +27,7 @@ internal sealed class ToolkitSettings
         AddShortcut("Zoom (hold)", "Zoom", "T");
         var legacySix = new[] { "Zoom", "Nametag", "AlwaysDay", "FullBright", "SafeDetach" }
             .Any(key => document.Get(Shortcuts, key)?.Trim() == "6");
-        AddShortcut("Open Client menu key", "ClientMenu", legacySix ? "K" : "6");
+        AddShortcut("Client Menu Key", "ClientMenu", legacySix ? "K" : "6");
         AddShortcut("Nametag", "Nametag", "F7");
         AddShortcut("Always day", "AlwaysDay", "F6");
         AddShortcut("Full Bright", "FullBright", "F8");

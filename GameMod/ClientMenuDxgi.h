@@ -35,6 +35,21 @@ namespace clientmenu
         std::vector<BYTE> background;
         D2D1_ROUNDED_RECT clip{};
         Motion slide{};
+        ScalePose pose;
+        // The worker freezes the last displayed transform while the presentation
+        // thread can still be sampling the same immutable texture.
+        struct FrozenScale
+        {
+            std::atomic<float> value{0};
+            FrozenScale() = default;
+            FrozenScale(const FrozenScale& other) : value(other.value.load()) {}
+        };
+        mutable FrozenScale frozen;
+        float Scale(float opacity) const
+        {
+            const float scale = frozen.value.load();
+            return scale > 0 ? scale : pose.At(opacity);
+        }
         std::shared_ptr<const MenuGeometry> geometry;
         std::shared_ptr<const MenuState> state;
     };
@@ -261,7 +276,7 @@ namespace clientmenu
         void DrawMenu(ID2D1DeviceContext* canvas, D2D1_SIZE_U size, const MenuPixels* menu,
             float opacity, float offset) const
         {
-            const float margin = (1.f - MenuScale(opacity)) * .5f;
+            const float margin = (1.f - menu->Scale(opacity)) * .5f;
             const auto panel = D2D1::RectF(size.width * margin, size.height * margin,
                 size.width * (1 - margin), size.height * (1 - margin));
             if (menu->background.empty())
@@ -269,7 +284,7 @@ namespace clientmenu
             else
             {
                 canvas->DrawBitmap(background_.Get(), &panel, opacity, D2D1_INTERPOLATION_MODE_LINEAR);
-                const float scale = MenuScale(opacity);
+                const float scale = menu->Scale(opacity);
                 const float sx = scale * size.width / menu->width;
                 const float sy = scale * size.height / menu->height;
                 const auto transform = D2D1::Matrix3x2F::Scale(sx, sy) *
@@ -351,8 +366,29 @@ namespace clientmenu
                 canvas_->BeginDraw();
                 // DrawImage selects its blend operation through its composite mode.
                 if (blur.scene > 0)
+                {
                     canvas_->DrawImage(blur_.Get(), nullptr, &destination, D2D1_INTERPOLATION_MODE_LINEAR,
                         D2D1_COMPOSITE_MODE_SOURCE_COPY);
+                    if (menu->clip.radiusX > 0)
+                    {
+                        const float scale = menu->Scale(opacity);
+                        const auto sx = scale * size.width / menu->width;
+                        const auto sy = scale * size.height / menu->height;
+                        const auto transform = D2D1::Matrix3x2F::Scale(sx, sy) *
+                            D2D1::Matrix3x2F::Translation((1-scale)*size.width/2, (1-scale)*size.height/2);
+                        Ptr<ID2D1Factory> factory;
+                        canvas_->GetFactory(&factory);
+                        Ptr<ID2D1RoundedRectangleGeometry> mask;
+                        if (SUCCEEDED(factory->CreateRoundedRectangleGeometry(menu->clip, mask.GetAddressOf())))
+                        {
+                            const auto layer = D2D1::LayerParameters1(destination, mask.Get(),
+                                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, 1.f);
+                            canvas_->PushLayer(layer, nullptr);
+                            canvas_->DrawImage(panelBlur_.Get(), nullptr, &destination);
+                            canvas_->PopLayer();
+                        }
+                    }
+                }
                 const float progress = notice ? notice->Progress(now) : 0.f;
                 if (drawnProgress) *drawnProgress = progress;
                 // Sample the original scene through the rounded mask before
@@ -389,6 +425,7 @@ namespace clientmenu
             scene_.Reset();
             sceneStrength_ = -1;
             blur_.Reset();
+            panelBlur_.Reset();
             noticeBlur_.Reset();
             canvas_.Reset();
             interop_.Reset();
@@ -438,7 +475,7 @@ namespace clientmenu
                 FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) ||
                 FAILED(factory->CreateDevice(dxgi.Get(), &device2d)) ||
                 FAILED(device2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas_)) ||
-                !CreateBlur(blur_) || !CreateBlur(noticeBlur_) ||
+                !CreateBlur(blur_) || !CreateBlur(panelBlur_) || !CreateBlur(noticeBlur_) ||
                 FAILED(noticeBlur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, .5f * kNoticeBlur)))
             {
                 Reset();
@@ -467,6 +504,7 @@ namespace clientmenu
                     scene_.ReleaseAndGetAddressOf());
                 if (FAILED(result)) return result;
                 blur_->SetInput(0, scene_.Get());
+                panelBlur_->SetInput(0, scene_.Get());
                 noticeBlur_->SetInput(0, scene_.Get());
             }
             const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
@@ -496,6 +534,8 @@ namespace clientmenu
             {
                 const auto result = blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur.scene);
                 if (FAILED(result)) return result;
+                const auto panelResult = panelBlur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 1.65f * blur.scene);
+                if (FAILED(panelResult)) return panelResult;
                 sceneStrength_ = blur.scene;
             }
             return S_OK;
@@ -506,7 +546,7 @@ namespace clientmenu
         Ptr<ID3D11On12Device> interop_;
         Ptr<ID2D1DeviceContext> canvas_;
         float sceneStrength_ = -1;
-        Ptr<ID2D1Effect> blur_;
+        Ptr<ID2D1Effect> blur_, panelBlur_;
         Ptr<ID2D1Effect> noticeBlur_;
         Ptr<ID2D1Bitmap1> scene_;
         MenuArtwork artwork_;

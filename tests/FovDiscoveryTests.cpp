@@ -627,7 +627,7 @@ namespace
         auto home = Controls(Page::Home);
         g_menuNavigation.Show(Page::Home);
         const auto tile = std::find(home.begin(), home.end(), MenuAutoReq);
-        Check(tile != home.end() && MenuView().values[MenuAutoReq] == L"The Hive",
+        Check(tile != home.end() && std::wstring(Label(MenuAutoReq)).find(L"The Hive") != std::wstring::npos,
             "production Home identifies the supported server");
         g_menuNavigation.index = int(tile - home.begin());
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
@@ -733,7 +733,7 @@ namespace
         ZoomConfig reloaded;
         Check(!g_menuEditing && IsMenuShortcut('J') && !IsMenuShortcut('6') &&
             ReadZoomConfig(config.Path(), reloaded) && reloaded.menuKey == 'J' &&
-            MenuView().values[CloseKeys] == L"Esc / J", "menu shortcut applies immediately and persists");
+            MenuView().values[OpenKey] == L"J", "menu shortcut applies immediately and persists");
         g_menuEditing = true;
         g_menuEditValue = L"1.255";
         EditMenuValue(MenuTransition, VK_RETURN);
@@ -2001,7 +2001,7 @@ namespace
             g_homeMotion = {};
             const auto input = FixtureInput(0, .35f);
             const auto& rect = input.geometry->layout.Find(MenuZoom)->rect;
-            const POINT pointer{LONG(std::ceil(rect.X + 1)), LONG(height / 2)};
+            const POINT pointer{LONG(std::ceil(rect.X + 1)), LONG(rect.Y + rect.Height / 2)};
             const POINT hovered{LONG(width / 2 + (rect.X + rect.Width / 2 - width / 2) * MenuScale(input.opacity)),
                 LONG(height / 2 + (rect.Y + rect.Height / 2 - height / 2) * MenuScale(input.opacity))};
             auto future = input;
@@ -3205,6 +3205,86 @@ namespace
         g_menuNavigation = {};
     }
 
+    void TestIconMenu()
+    {
+        TemporaryToolkitConfig config;
+        const auto previous = std::exchange(g_toolkitConfigPath, config.Path());
+        const auto enabled = std::exchange(g_blurEnabled, true);
+        const auto blur = std::exchange(g_menuBlur, 6);
+        const bool zoom = g_zoomEnabled;
+        ClearMenuFrame();
+        g_menuSize = {1280,720};
+        g_menuOpen.store(true);
+        g_menuNavigation = {};
+        menuOpacity.store(1);
+        SetMenuScroll(0);
+        const auto click = [](Gdiplus::RectF rect, MenuMouseEvent::Kind kind = MenuMouseEvent::Left)
+        {
+            UseFixtureMouse({kind, int(rect.X + rect.Width/2), int(rect.Y + rect.Height/2)});
+        };
+        auto settle = [] { CommitMenuPage({MenuView(),0,0}); };
+        settle();
+        const Layout home(1280,720,g_menuNavigation);
+        const auto gear = Layout::Gear(home.Find(MenuZoom)->rect, MenuZoom);
+        click(gear);
+        Check(g_menuNavigation.page == Page::Zoom && zoom == g_zoomEnabled, "gear never toggles the module");
+        settle();
+        const Layout settings(1280,720,g_menuNavigation);
+        click(settings.favorite);
+        Check(g_menuNavigation.Favorite(MenuZoom) && LoadFavorites(config.Path()) == (1u << MenuZoom) &&
+            zoom == g_zoomEnabled && MenuView().toast == L"Added to Favorites", "star saves independently");
+        click(settings.Find(Avatar)->rect);
+        settle();
+        click(home.tabs[1]);
+        settle();
+        Check(g_menuNavigation.Items() == std::vector<Control>{Avatar,MenuZoom}, "favorites filter the registry");
+        click(gear);
+        settle();
+        Check(g_menuNavigation.page == Page::Zoom && g_menuNavigation.Tab() == 1, "preserve Favorites as origin");
+        click(settings.favorite);
+        click(settings.Find(Avatar)->rect);
+        settle();
+        Check(g_menuNavigation.page == Page::Favorites && g_menuNavigation.Items().empty() &&
+            !LoadFavorites(config.Path()), "the last unfavorited item disappears on return");
+        click(gear);
+        UseFixtureMouse({MenuMouseEvent::Wheel,640,390,-WHEEL_DELTA});
+        Check(!g_menuScrollTarget && g_menuNavigation.page == Page::Favorites, "empty favorites have no mouse targets");
+        click(home.tabs[2]);
+        settle();
+        click(settings.Find(Avatar)->rect);
+        settle();
+        Check(g_menuNavigation.page == Page::Favorites, "the Settings arrow returns to the originating grid");
+        click(home.tabs[0]);
+        settle();
+        click(home.Find(MenuDay)->rect, MenuMouseEvent::Right);
+        Check(g_menuNavigation.Favorite(MenuDay), "a module without settings can be pinned");
+        click(home.tabs[2]);
+        settle();
+        const Layout general(1280,720,g_menuNavigation);
+        const auto toggle = RowParts(general.Find(BlurEnabled)->rect, BlurEnabled).toggle;
+        const auto slider = RowParts(general.Find(BlurStrength)->rect, BlurStrength);
+        click(toggle);
+        click(slider.track);
+        click(slider.value);
+        Check(!g_blurEnabled && !LoadBlurEnabled(config.Path()) && !EffectiveBlur() &&
+            g_menuBlur == 6 && !g_menuDrag && !g_menuEditing, "disabled blur keeps its level and rejects input");
+        click(toggle);
+        Check(EffectiveBlur() == 6 && LoadBlurEnabled(config.Path()), "restoring blur restores the saved level");
+        click(slider.track);
+        Check(g_menuDrag && g_menuBlur == 4, "restored slider accepts a track press");
+        FinishSliderDrag();
+        CloseMenu();
+        g_menuNavigation = {};
+        g_toast.clear();
+        g_menuBlur = blur;
+        g_blurEnabled = enabled;
+        g_toolkitConfigPath = previous;
+        Check(skin::Selection("game_skintypefull:unknown\n").empty() &&
+            skin::Selection("game_skintypefull:c18e65aa-7b21-4637-9b63-8ad63622ef01_Steve\n"
+                "game_skintypefull:c18e65aa-7b21-4637-9b63-8ad63622ef01_Alex\n").empty(),
+            "a malformed or ambiguous skin cannot select a player portrait");
+    }
+
     void TestHomeScroll()
     {
         auto overflow = Controls(Page::Home);
@@ -3336,7 +3416,7 @@ namespace
             const float middle = SampleMenuVisibility(start + 25);
             Check(g_menuVisibility.start == start && middle > entry && middle < 1 &&
                 MenuScale(middle) > MenuScale(entry) && MenuScale(middle) < 1 &&
-                SampleMenuVisibility(start + 150) == 1, "only the first successful frame starts the 150 ms opening");
+                SampleMenuVisibility(start + 340) == 1, "only the first successful frame starts the opening");
             menuOpacity.store(middle);
             PresentFixtureBitmap();
             const auto beforeSuspend = presentedMenu.Begin();
@@ -3365,7 +3445,7 @@ namespace
             PrepareFixtureBitmap();
             PresentFixtureBitmap();
             const double reopened = PerformanceTimeMs(presentedMenu.FirstShown().value());
-            Check(SampleMenuVisibility(reopened + 150) == 1, "a confirmed reversal can finish opening");
+            Check(SampleMenuVisibility(reopened + 340) == 1, "a confirmed reversal can finish opening");
             CloseMenu();
             g_menuOpen.store(true);
             BeginMenuOpening(100);
@@ -3436,6 +3516,8 @@ namespace
             const double half = g_menuVisibility.start + g_menuVisibility.duration / 2;
             AdvanceMenuClose(half);
             const auto fade = presentedMenu.Begin();
+            Check(fade.bitmap && fade.bitmap->Scale(fade.opacity) == MenuScale(opacity),
+                "the last displayed scale stays frozen through a partial close");
             if (showFade) presentedMenu.Complete(fade, S_OK, S_OK, true);
             presentedMenu.Complete(stale, S_OK, S_OK, true);
             ReverseMenuClose(half);
@@ -3718,7 +3800,7 @@ namespace
             CommitMenuPage({MenuView(), scroll, 0});
             click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
             CommitMenuPage({MenuView(), 0, homeOffset});
-            click(home.Find(Avatar)->rect, MenuMouseEvent::Left);
+            click(home.tabs[2], MenuMouseEvent::Left);
             Check(g_pendingNavigation && g_outgoingPage && g_outgoingPage->scroll == scroll,
                 "a different settings request preserves the outgoing rows while Home returns");
             CommitMenuPage({MenuView(), 0, 0});
@@ -3748,7 +3830,7 @@ namespace
         const auto queue = [](Control control, MenuMouseEvent::Kind kind)
         {
             const auto input = presentedMenu.Read();
-            const auto rect = input.geometry->layout.Find(control)->rect;
+            const auto rect = control == Settings ? input.geometry->layout.tabs[2] : input.geometry->layout.Find(control)->rect;
             QueueMenuMouse({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
         };
         const auto open = [&](Page page, int width, float scroll)
@@ -3783,7 +3865,7 @@ namespace
                 open(Page::Zoom, width, scroll);
                 returnHome();
                 if (request == Request::Keyboard) g_menuKeysPending = {VK_DOWN, VK_APPS};
-                else if (request == Request::Profile) queue(Avatar, MenuMouseEvent::Left);
+                else if (request == Request::Profile) queue(Settings, MenuMouseEvent::Left);
                 else queue(MenuZoom, MenuMouseEvent::Right);
                 if (presentedAfterQueue) PresentFixtureBitmap();
                 DrainMenuKeys(true);
@@ -3793,7 +3875,7 @@ namespace
                     Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
                         g_menuNavigation.page == Page::Home && g_pageSlide.from == -.03f &&
                         g_outgoingPage && g_outgoingPage->scroll == scroll,
-                        "avatar defers General while the captured Zoom rows leave");
+                        "Settings defers General while the captured Zoom rows leave");
                     prepare(-.02f, 260);
                     PresentFixtureBitmap();
                     prepare(0, 280);
@@ -3871,7 +3953,7 @@ namespace
         const auto queue = [](Control control, MenuMouseEvent::Kind kind)
         {
             auto input = presentedMenu.Read();
-            const auto rect = input.geometry->layout.Find(control)->rect;
+            const auto rect = control == Settings ? input.geometry->layout.tabs[2] : input.geometry->layout.Find(control)->rect;
             QueueMenuMouse({kind, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
         };
         struct Destination { Control target; MenuMouseEvent::Kind button; Page expected; };
@@ -3880,7 +3962,7 @@ namespace
             {MenuNametag, MenuMouseEvent::Right, Page::Nametag},
             {MenuFps, MenuMouseEvent::Right, Page::Fps},
             {MenuSneak, MenuMouseEvent::Right, Page::Sneak},
-            {Avatar, MenuMouseEvent::Left, Page::General},
+            {Settings, MenuMouseEvent::Left, Page::General},
             {MenuPacks, MenuMouseEvent::Left, Page::Packs},
             {MenuPacks, MenuMouseEvent::Right, Page::Packs}
         };
@@ -3901,8 +3983,8 @@ namespace
             PresentFixtureBitmap();
             const auto zoom = g_zoomEnabled.load();
             const auto blur = g_menuBlur;
-            if (target == Avatar || target == MenuPacks) queue(MenuZoom, MenuMouseEvent::Right);
-            else queue(Avatar, MenuMouseEvent::Left);
+            if (target == Settings || target == MenuPacks) queue(MenuZoom, MenuMouseEvent::Right);
+            else queue(Settings, MenuMouseEvent::Left);
             if (timing != Timing::Together) DrainMenuMouse();
             if (timing == Timing::Prepared || timing == Timing::PresentedAfterQueue)
             {
@@ -3921,7 +4003,7 @@ namespace
                 "distinct navigation follows the clicked Home frame without applying stale controls");
             if (target == MenuPacks)
                 Check(g_scanPacks.exchange(false), "the latest Pack Switcher request refreshes the inventory");
-            if (timing != Timing::Prepared || target != Avatar) continue;
+            if (timing != Timing::Prepared || target != Settings) continue;
             const auto clickZoom = [&]
             {
                 queue(MenuZoom, MenuMouseEvent::Right);
@@ -4183,7 +4265,7 @@ namespace
         Check(g_zoomConfig.firstPersonFov == initial, "a stationary grab during slide and scale preserves the exact value");
         menuOpacity.store(.25f);
         g_displayedPage = MenuPage{MenuView(), 0, .1f};
-        g_menuVisibility = {0, 1, 0, 150};
+        g_menuVisibility = {0, 1, 0, 340};
         g_pageSlide = {1, 0, 0, 150};
         UseFixtureMouse({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
         MoveSlider(pressedX + 4);
@@ -4200,8 +4282,10 @@ namespace
             g_zoomConfig.firstPersonFov == SettingForRow(MenuFirstFov).SliderValue(expected),
             "one more pixel changes progress by one pixel after the pause");
         FinishSliderDrag(pressedX + 5);
+        const auto releasedAt = g_menuVisibility.start;
         Check(g_menuVisibility.from == .25f && g_pageSlide.from == .1f &&
-            g_menuVisibility.At(ZoomTimeMs() + 200, true) == 1 && g_pageSlide.At(ZoomTimeMs() + 200) == 0,
+            g_menuVisibility.duration == 255 && g_menuVisibility.At(releasedAt + 200, true) < 1 &&
+            g_menuVisibility.At(releasedAt + 255, true) == 1 && g_pageSlide.At(releasedAt + 15) == 0,
             "release resumes the remaining slide and scale from the displayed position");
         menuOpacity.store(1);
         g_displayedPage.reset();
@@ -4280,7 +4364,10 @@ namespace
         g_displayedPage = MenuPage{MenuView(), 0, 0};
         const auto avatar = Layout(1280, 720, g_menuNavigation).Find(Avatar)->rect;
         UseFixtureMouse({MenuMouseEvent::Left, int(avatar.X + avatar.Width / 2), int(avatar.Y + avatar.Height / 2)});
-        Check(g_menuNavigation.page == Page::General, "clicking the avatar opens General immediately");
+        Check(g_menuNavigation.page == Page::Home, "the portrait does not navigate");
+        const auto generalTab = Layout(1280,720,g_menuNavigation).tabs[2];
+        UseFixtureMouse({MenuMouseEvent::Left, int(generalTab.X + generalTab.Width/2), int(generalTab.Y + generalTab.Height/2)});
+        Check(g_menuNavigation.page == Page::General, "the settings icon opens General immediately");
         Check(OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
             PageOffset(g_pageSlide, g_pageSlide.start + 75) == .125f, "Home yields to the incoming General page");
         g_menuNavigation.Show(Page::Home);
@@ -4293,13 +4380,13 @@ namespace
         AnimatePageChange();
         Check(g_pageSlide.from == -1 && g_pageSlide.to == 0, "return animation starts at the mirrored edge");
         CommitMenuPage({MenuView(), 0, -.3f});
-        const auto shownAvatar = Layout(1280, 720, g_menuNavigation, 0, -.3f).Find(Avatar)->rect;
+        const auto shownTab = Layout(1280, 720, g_menuNavigation, 0, -.3f).tabs[2];
         g_outgoingPage->view.navigation.Show(Page::Zoom);
-        UseFixtureMouse({MenuMouseEvent::Left, int(shownAvatar.X + shownAvatar.Width / 2),
-            int(shownAvatar.Y + shownAvatar.Height / 2)});
+        UseFixtureMouse({MenuMouseEvent::Left, int(shownTab.X + shownTab.Width / 2),
+            int(shownTab.Y + shownTab.Height / 2)});
         Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
             g_menuNavigation.page == Page::Home && g_outgoingPage->view.navigation.page == Page::Zoom,
-            "a visible avatar click keeps the outgoing Zoom page until Home settles");
+            "a visible Settings click keeps the outgoing Zoom page until Home settles");
         CommitMenuPage({MenuView(), 0, 0});
         PrepareFixtureBitmap();
         PresentFixtureBitmap();
@@ -4315,7 +4402,7 @@ namespace
         PresentFixtureBitmap();
         ReverseMenuClose(160);
         Check(g_menuOpen && g_menuNavigation.page == Page::General && menuOpacity.load() == before &&
-            g_displayedPage && g_pageSlide.from == .35f && g_menuVisibility.At(310, true) == 1,
+            g_displayedPage && g_pageSlide.from == .35f && g_menuVisibility.At(500, true) == 1,
             "reopening a closing settings page preserves its content, offset and opacity");
         g_menuOpen.store(false);
         menuOpacity.store(1);
@@ -7047,6 +7134,7 @@ int wmain(int argc, wchar_t** argv)
         TestDeferredPackChecks();
         TestMenuTabsAndPacks();
         std::fputs("Running menu navigation and overlay tests\n", stderr);
+        TestIconMenu();
         TestHomeScroll();
         TestSuspendedMenuScroll();
         TestPresentedMenuOpening();

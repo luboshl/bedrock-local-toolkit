@@ -9,7 +9,7 @@ Run these checks while developing or fixing Client Menu visuals. From the reposi
 
 The script prints the path to a fresh `artifacts/visual/<timestamp>-<id>/index.html`. Each run builds its own renderer in the output directory's `bin` subfolder so concurrent runs can use different source trees. Inspect the PNGs directly or open the gallery locally to choose a scene, play or scrub a sequence, and check actual pixels. No server, desktop capture, input automation or running game is needed. The script never opens the gallery. The frame rate selector controls preview playback only.
 
-Use the same MSVC and Windows SDK prerequisites as the [normal build](../../README.md), with Direct3D 12 WARP available. The script locates the installed Minecraft package for its fonts. If discovery fails, pass `-GameRoot` with the installation directory containing `data/fonts/Mojangles.ttf` and `data/resource_packs/vanilla/font/minecraft-ten.ttf`. Menu text uses installed Proxima Soft Bold, then Arial Rounded MT Bold, then Segoe UI Bold if both are missing. The native tests simulate face availability. The gallery uses the installed fonts and fails to initialize the renderer if none of these faces is available. The Minecraft fonts are for legacy renderers, HUD and notices. No game files are downloaded or bundled.
+Use the same MSVC and Windows SDK prerequisites as the [normal build](../../README.md), with Direct3D 12 WARP available. The script locates the installed Minecraft package for its fonts. If discovery fails, pass `-GameRoot` with the installation directory containing `data/fonts/Mojangles.ttf` and `data/resource_packs/vanilla/font/minecraft-ten.ttf`. Menu text uses installed Proxima Soft Bold, then Arial Rounded MT Bold, then Segoe UI Bold if both are missing. The native tests simulate face availability. The gallery uses the installed fonts and fails to initialize the renderer if none of these faces is available. Minecraft TEN supplies the large menu headings. The Player fixture also needs the installed vanilla skin pack. No game files are downloaded or bundled.
 
 ## Choose a scene
 
@@ -17,14 +17,15 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 
 | Scene | What to inspect |
 | --- | --- |
-| `Home`, `General`, `Main-Color`, `Zoom`, `Zoom-Bottom`, `Fps`, `Nametag` | Menu layout, text, controls and scrolling limits. Main-Color shows an orange accent and HEX preview. Fps shows the settings page. |
+| `Home`, `General`, `Main-Color`, `Zoom`, `Zoom-Bottom`, `Fps`, `Nametag` | Menu layout, text, controls and scrolling limits. Main-Color shows an orange accent, HEX preview and the disabled blur slider over a sharp scene. Fps shows the settings page. |
+| `Player` | Renders the installed vanilla Steve texture using the production skin projection. No user profile is needed. Inspect the face, outer layer and shirt against the cyan circle. |
 | `Home-Scroll` | With three or more frames inspect the top, both clipped edges and the bottom. The fixture extends Home beyond five rows to exercise clipping. The avatar stays fixed. |
 | `Auto-Req` | Three frames show the switch and requeue delay at 0, 15 and 30 seconds. This uses the real registry and edits offline settings only. |
-| `Navigation`, `Module-Toggle`, `Binding`, `Packs` | Use three frames for the traveling outline, synchronized title and square tint, and key feedback. Packs scrolls through ten synthetic rows from Apply through enabled, unavailable and inactive packs to the last row. |
+| `Navigation`, `Module-Toggle`, `Binding`, `Packs` | Use three frames for the traveling outline over three Favorites, synchronized title and square tint, and key feedback with a pinned star. Packs scrolls through ten synthetic rows from Apply through enabled, unavailable and inactive packs to the last row. |
 | `Packs-Invalid` | The saved selection error occupies the first row without an Apply accent or focus outline. |
 | `Sneak` | Use three frames to see the switch off, halfway and on with an orange Main Color and a long key name. |
 | `Hover`, `Press` | Zoom tile scale on the Home page |
-| `Open-Press` | Hover over Zoom during opening, then press at 48 ms and release while the panel is still scaling. Use ten frames for the full motion. |
+| `Open-Press` | Hover over Zoom during opening, then press at 48 ms and release while the panel is still scaling. Use ten frames for the full motion. Opening lasts 340 ms and moves from 35% through 120% and 95% to full size. Closing fades in place. |
 | `Scroll` | Zoom viewport clipping at evenly spaced positions. The fixture skips production scroll easing. |
 | `Drag` | First FOV slider rendering and track hit testing. The fixture supplies display values directly and skips value application and release handling. |
 | `Open`, `Close`, `Slide`, `Return`, `Switch` | Menu visibility, Home to Zoom and back, and the Nametag HUD switch. With `-Frames 10`, Slide and Return sample the 150 ms entrances (5% from the right and 5% from the left) every 1/60 s. |

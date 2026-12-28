@@ -191,4 +191,5 @@ catch {
     throw "The DLL was compiled, but Windows could not replace '$launcherOutput\GameMod.dll'. Save and close Minecraft, then rerun build.ps1. Details: $($_.Exception.Message)"
 }
 Copy-Item -LiteralPath (Join-Path $repoRoot "GameMod/menu-avatar.bmp") -Destination $launcherOutput -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "GameMod/menu-icons.png") -Destination $launcherOutput -Force
 Write-Host "Build complete: $launcherOutput"

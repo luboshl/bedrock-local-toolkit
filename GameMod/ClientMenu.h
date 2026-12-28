@@ -61,12 +61,31 @@ namespace clientmenu
         }
     };
 
-    inline float MenuScale(float opacity) { return .9f + .1f * opacity; }
+    // Opacity follows cubic ease-out. Map its inverse to a three-part
+    // smoothstep so pointer coordinates and the presented pose agree.
+    inline float MenuScale(float opacity)
+    {
+        const float t = 1.f - std::cbrt((std::max)(0.f, 1.f - opacity));
+        if (t <= .52f) return Motion{.35f, 1.2f, 0, .52}.At(t);
+        if (t <= .8f) return Motion{1.2f, .95f, .52, .28}.At(t);
+        return Motion{.95f, 1.f, .8, .2}.At(t);
+    }
 
-    inline float ToMenuCoordinate(int point, int extent, float opacity)
+    struct ScalePose
+    {
+        float from = 0, start = 0;
+        float At(float opacity) const
+        {
+            if (from <= 0) return MenuScale(opacity);
+            if (opacity <= start) return from;
+            return from + (1 - from) * (opacity - start) / (1 - start);
+        }
+    };
+
+    inline float ToMenuCoordinate(int point, int extent, float opacity, ScalePose pose = {})
     {
         const float center = extent * .5f;
-        return center + (point - center) / MenuScale(opacity);
+        return center + (point - center) / pose.At(opacity);
     }
 
     constexpr float kPageTravel = .05f;
@@ -176,7 +195,7 @@ namespace clientmenu
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, MenuPacks, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
         MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize, MenuFpsX, MenuFpsY,
-        OpenKey, CloseKeys, MainColor, SneakEnabled, SneakKey, AutoReqEnabled, RequeueDelay, BlurStrength
+        OpenKey, BlurEnabled, MainColor, SneakEnabled, SneakKey, AutoReqEnabled, RequeueDelay, BlurStrength
     };
 
     inline const std::vector<Control>& Controls(Page page)
@@ -191,7 +210,7 @@ namespace clientmenu
             MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov};
         static const std::vector<Control> nametag{Avatar, MenuNametagHud};
         static const std::vector<Control> fps{Avatar, MenuFpsSize, MenuFpsX, MenuFpsY};
-        static const std::vector<Control> general{Avatar, OpenKey, CloseKeys, BlurStrength, MainColor};
+        static const std::vector<Control> general{Avatar, OpenKey, BlurEnabled, BlurStrength, MainColor};
         switch (page)
         {
         case Page::Home: return home;
@@ -220,7 +239,33 @@ namespace clientmenu
     }
 
     constexpr Page kTabs[] = {Page::Home, Page::Favorites, Page::General};
-    constexpr const wchar_t* kTabLabels[] = {L"HOME", L"FAVORITES", L"SETTINGS"};
+    inline bool Grid(Page page) { return page == Page::Home || page == Page::Favorites; }
+
+    inline Control Module(Page page)
+    {
+        switch (page)
+        {
+        case Page::Zoom: return MenuZoom;
+        case Page::Nametag: return MenuNametag;
+        case Page::Fps: return MenuFps;
+        case Page::Sneak: return MenuSneak;
+        case Page::Packs: return MenuPacks;
+        case Page::AutoReq: return MenuAutoReq;
+        default: return Settings;
+        }
+    }
+
+    inline bool Configurable(Control key)
+    {
+        return key >= MenuZoom && key <= MenuPacks && key != MenuDay && key != MenuBright;
+    }
+
+    inline Control Dependency(Control control)
+    {
+        if (control == BlurStrength) return BlurEnabled;
+        if (control == RequeueDelay) return AutoReqEnabled;
+        return RowSwitch(control);
+    }
 
     inline int ActiveTab(Page page)
     {
@@ -260,7 +305,7 @@ namespace clientmenu
             bool changed = false;
             for (int i = MenuZoom; i <= Settings; ++i)
             {
-                const float target = i == pressed ? -.03f : i == hovered ? .065f : 0;
+                const float target = i == pressed ? -.03f : i == hovered ? .032f : 0;
                 const float delta = target - scale[i];
                 if (!delta) continue;
                 scale[i] = std::abs(delta) < .002f ? target : scale[i] + delta * blend;
@@ -277,18 +322,40 @@ namespace clientmenu
         static constexpr int kHomeColumns = 2;
         std::reference_wrapper<const std::vector<Control>> home = Controls(Page::Home);
         int packRows = 0;
-        const std::vector<Control>& Items() const { return page == Page::Home ? home.get() : Controls(page); }
+        Page parent = Page::Home;
+        unsigned favorites = 0;
+        std::vector<Control> pinned;
+        bool Favorite(Control key) const { return (favorites & (1u << key)) != 0; }
+        void SetFavorites(unsigned mask)
+        {
+            favorites = mask;
+            pinned.clear();
+            for (auto key : home.get())
+                if (key != Avatar && Favorite(key))
+                {
+                    if (pinned.empty()) pinned.push_back(Avatar);
+                    pinned.push_back(key);
+                }
+            if (page == Page::Favorites && index >= int(pinned.size())) index = pinned.empty() ? 0 : 1;
+        }
+        const std::vector<Control>& Items() const
+        {
+            if (page == Page::Favorites) return pinned;
+            return page == Page::Home ? home.get() : Controls(page);
+        }
         Control Selected() const { return Items()[index]; }
+        int Tab() const { return ActiveTab(Module(page) == Settings ? page : parent); }
 
         void Show(Page next)
         {
+            if (Grid(page) && !Grid(next)) parent = page;
             page = next;
             index = next == Page::General || Items().size() <= 1 ? 0 : 1;
         }
 
         bool OpenSettings()
         {
-            if (Items().empty()) return false;
+            if (!Grid(page) || Items().empty()) return false;
             switch (Selected())
             {
             case MenuZoom: Show(Page::Zoom); return true;
@@ -297,7 +364,6 @@ namespace clientmenu
             case MenuSneak: Show(Page::Sneak); return true;
             case MenuPacks: Show(Page::Packs); return true;
             case MenuAutoReq: Show(Page::AutoReq); return true;
-            case Avatar: if (page == Page::Home) { Show(Page::General); return true; } return false;
             default: return false;
             }
         }
@@ -306,17 +372,17 @@ namespace clientmenu
         {
             if (Items().empty()) return;
             const int last = static_cast<int>(Items().size()) - 1;
-            if (page == Page::Home && vertical)
+            if (Grid(page) && vertical)
             {
                 if (index == 0) index = vertical > 0 ? 1 : 1 + (last - 1) / kHomeColumns * kHomeColumns;
-                else if (vertical > 0) index = index + kHomeColumns <= last ? index + kHomeColumns : 0;
-                else index = (std::max)(0, index - kHomeColumns);
+                else if (vertical > 0) index = index + kHomeColumns <= last ? index + kHomeColumns : 1;
+                else index = index > kHomeColumns ? index - kHomeColumns : 1 + (last - 1) / kHomeColumns * kHomeColumns;
             }
             else
             {
                 const int delta = horizontal + vertical;
                 index = (index + delta + last + 1) % (last + 1);
-                if (Selected() == CloseKeys) index = (index + delta + last + 1) % (last + 1);
+                if (Grid(page) && !index && last) index = delta > 0 ? 1 : last;
             }
         }
     };
@@ -324,12 +390,12 @@ namespace clientmenu
     inline const wchar_t* Label(Control control)
     {
         static constexpr const wchar_t* labels[] = {
-            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Toggle Sneak", L"Auto RQ", L"Pack Switcher", L"Settings",
+            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Toggle Sneak", L"Auto RQ (The Hive)", L"Pack Switcher", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV",
             L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
             L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
-            L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Open Client menu key", L"Close Client menu keys", L"Main Color", L"Toggle Sneak", L"Custom Key",
-            L"Auto RQ (The Hive)", L"Requeue delay (s)", L"Background blur"
+            L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Client Menu Key", L"Background Blur", L"Main Color", L"Toggle Sneak", L"Custom Key",
+            L"Auto RQ (The Hive)", L"Requeue delay (s)", L"Blur intensity"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

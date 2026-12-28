@@ -21,7 +21,7 @@ internal static class ModuleStartup
 
     internal static void RequireAssets(string directory)
     {
-        foreach (var name in new[] { "GameMod.dll", "menu-avatar.bmp" })
+        foreach (var name in new[] { "GameMod.dll", "menu-avatar.bmp", "menu-icons.png" })
             if (!File.Exists(Path.Combine(directory, name)))
                 throw new FileNotFoundException($"{name} is missing. Re-extract the complete release ZIP.", name);
     }

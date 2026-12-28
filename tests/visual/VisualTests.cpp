@@ -6,6 +6,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+#ifdef VISUAL_ICON_MENU
+#include <sstream>
+#include "ClientMenuSkin.h"
+#endif
 #include "ClientMenuPainter.h"
 #include "WarpSurface.h"
 #ifdef VISUAL_BACKGROUND_MENU
@@ -103,7 +107,11 @@ namespace
 #endif
 #ifdef VISUAL_PAGE_LAYERS
         view.values[OpenKey] = L"6";
+#ifdef VISUAL_ICON_MENU
+        view.enabled[BlurEnabled] = true;
+#else
         view.values[CloseKeys] = L"Esc / 6";
+#endif
 #else
         view.values[OpenKey] = L"K";
         view.values[CloseKeys] = L"Esc / K";
@@ -308,8 +316,7 @@ namespace
 #ifdef VISUAL_SNEAK
         auto overflow = Controls(Page::Home);
 #ifdef VISUAL_TABS
-        home.values[MenuAutoReq] = L"The Hive";
-        home.values[MenuPacks] = L"Global resources";
+
 #elif defined(VISUAL_AUTO_REQ)
         if (scene == L"auto-req")
         {
@@ -343,7 +350,7 @@ namespace
         {
             HomeMotion motion;
             const int tile = hit(start, MenuZoom);
-            for (int ms = 16; ms <= int(150 * t); ms += 16)
+            for (int ms = 16; ms <= int(340 * t); ms += 16)
             {
                 if (ms == 48) motion.Press(MenuZoom, ms);
                 motion.Advance(tile, ms);
@@ -362,7 +369,7 @@ namespace
                 motion.Advance(tile, ms + (scene == L"press" ? 160 : 0));
             std::copy_n(motion.scale, MenuBright + 1, home.scale);
         }
-        else if (!hud && scene != L"home" && scene != L"home-scroll" && scene != L"open" && scene != L"close")
+        else if (!hud && scene != L"home" && scene != L"player" && scene != L"home-scroll" && scene != L"open" && scene != L"close")
         {
 #ifdef VISUAL_FOV
             const auto general = Avatar;
@@ -382,9 +389,15 @@ namespace
                 scene == L"general" || scene == L"main-color" ? general : scene == L"fps" || scene == L"fps-position" ? MenuFps :
                 scene == L"nametag" || scene == L"switch" ? MenuNametag : MenuZoom;
             auto nav = home.navigation;
-            nav.index = scene == L"auto-req" ?
-                hit(Layout(width, height, nav, float(start.maxScroll)), tile) : hit(start, tile);
-            Require(nav.OpenSettings(), "Cannot navigate to settings");
+#ifdef VISUAL_ICON_MENU
+            if (tile == general) nav.Show(Page::General);
+            else
+#endif
+            {
+                nav.index = scene == L"auto-req" ?
+                    hit(Layout(width, height, nav, float(start.maxScroll)), tile) : hit(start, tile);
+                Require(nav.OpenSettings(), "Cannot navigate to settings");
+            }
             page = nav.page;
         }
 
@@ -395,6 +408,14 @@ namespace
             if (scene != L"binding") view = home;
             SwitchMotion motion;
             motion.Sample(view, 0);
+#ifdef VISUAL_ICON_MENU
+            view.navigation.SetFavorites((1u << MenuZoom) | (1u << MenuFps) | (1u << MenuBright));
+            if (scene == L"binding")
+            {
+                view.toast = L"Press a key";
+                view.toastOpacity = 1;
+            }
+#endif
             if (scene == L"navigation") view.navigation.Show(Page::Favorites);
             else if (scene == L"binding") view.values[ActivationKey] = L"J";
             else view.enabled[MenuZoom] = false;
@@ -419,6 +440,9 @@ namespace
 #ifdef VISUAL_MAIN_COLOR
         if (scene == L"main-color")
         {
+#ifdef VISUAL_ICON_MENU
+            view.enabled[BlurEnabled] = false;
+#endif
             view.mainColor = 0xff8800;
             view.values[MainColor] = ColorLabel(view.mainColor);
         }
@@ -535,6 +559,13 @@ namespace
         menu->width = width;
         menu->height = height;
         menu->blur = float(blur);
+#ifdef VISUAL_ICON_MENU
+        if (scene == L"main-color") menu->blur = 0;
+        if (scene == L"close" || scene == L"hud-close") menu->frozen.value.store(1);
+        const auto bounds = start.panel;
+        menu->clip = D2D1::RoundedRect(D2D1::RectF(bounds.X, bounds.Y, bounds.GetRight(), bounds.GetBottom()),
+            bounds.Height * .052f, bounds.Height * .052f);
+#endif
         menu->bgra = size.Empty();
 #ifdef VISUAL_NOTICES
         menuOpacity.store(1);
@@ -672,7 +703,7 @@ namespace
         if (hud || scene == L"open" || scene == L"open-press" || scene == L"close")
         {
             const bool opening = scene == L"open" || scene == L"open-press" || scene == L"hud-open";
-            Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? 150. : 140.};
+            Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? 340. : 140.};
             menuOpacity.store(scene == L"fov-only" || scene == L"fps-only" || scene == L"hud-large" || scene == L"hud-dpi" ? 0.f : visibility.At(visibility.duration * t, true));
         }
         if (scene == L"switch")
@@ -807,6 +838,9 @@ int wmain(int argc, wchar_t** argv)
 #endif
 #endif
 #endif
+#ifdef VISUAL_ICON_MENU
+        scenes.emplace_back(L"player");
+#endif
         const bool privateFont = AddFontResourceExW(argv[11], FR_PRIVATE, nullptr) != 0;
 #endif
         Require(request == L"all" || std::find(scenes.begin(), scenes.end(), request) != scenes.end(),
@@ -815,6 +849,18 @@ int wmain(int argc, wchar_t** argv)
         for (const auto& scene : scenes)
         {
             if (request != L"all" && request != scene) continue;
+#ifdef VISUAL_ICON_MENU
+            if (scene == L"player")
+            {
+                packs::Apartment apartment;
+                const auto directory = fs::path(argv[11]).parent_path().parent_path() / L"skin_packs" / L"vanilla";
+                const auto key = skin::Selection("game_skintypefull:c18e65aa-7b21-4637-9b63-8ad63622ef01_Steve\n");
+                const auto file = skin::Resolve(directory.wstring(), key);
+                auto texture = skin::DecodeTexture(packs::ReadFileBytes(file, 512 * 1024).value());
+                Require(!texture.pixels.empty(), "Cannot load the installed vanilla skin");
+                session.painter.SetSkin(texture.width, texture.height, texture.pixels.data());
+            }
+#endif
 #ifdef VISUAL_FOV
             const bool zoomMotion = IsZoomMotion(scene);
 #else

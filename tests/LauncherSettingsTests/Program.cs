@@ -21,6 +21,16 @@ try
         Check(ex.FileName == "menu-avatar.bmp", "a missing portrait is a startup error");
     }
     File.WriteAllBytes(Path.Combine(directory.FullName, "menu-avatar.bmp"), []);
+    try
+    {
+        ModuleStartup.RequireAssets(directory.FullName);
+        throw new Exception("incomplete icon menu accepted");
+    }
+    catch (FileNotFoundException ex)
+    {
+        Check(ex.FileName == "menu-icons.png", "a missing icon sheet is a startup error");
+    }
+    File.WriteAllBytes(Path.Combine(directory.FullName, "menu-icons.png"), []);
     ModuleStartup.RequireAssets(directory.FullName);
 
     var polls = 0;

@@ -304,6 +304,10 @@ namespace clientmenu
                 raster->width = size.cx;
                 raster->height = size.cy;
                 raster->blur = float(blur);
+                raster->pose = shown_->pose;
+                const auto panel = Layout(size.cx, size.cy, Navigation{}).panel;
+                raster->clip = D2D1::RoundedRect(D2D1::RectF(panel.X, panel.Y, panel.GetRight(), panel.GetBottom()),
+                    panel.Height * .052f, panel.Height * .052f);
                 raster->bgra.resize(size_t(size.cx) * size.cy * 4);
                 // Match PublishClientMenu: reveal keyboard selection on a
                 // real layout change only. A wheel can scroll it offscreen.

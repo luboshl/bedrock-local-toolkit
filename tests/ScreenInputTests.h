@@ -556,11 +556,18 @@ namespace
             reader.BeginShutdown();
             bool independent = false;
             hiveevents::Drain([] { return true; }, [&](auto) { independent = !reader.FinishShutdown(); }, [] {});
-            if (!cancel) Sleep(autoreq::kDispatchWindowMs + 1);
+            // The deadline is inclusive. A relative sleep can wake on that same clock tick.
+            if (!cancel)
+            {
+                for (auto now = GetTickCount64(); now <= until; now = GetTickCount64())
+                    Sleep(static_cast<DWORD>(until - now + 1));
+            }
             SetEvent(release);
             while (!reader.FinishShutdown()) Sleep(1);
-            Check(reading && nonblocking && independent && !saved.file,
-                "independent shutdown proceeds but unload waits for the canceled or late read");
+            Check(reading, "the settings read started on a separate thread");
+            Check(nonblocking, "a blocked settings read leaves the offer pending");
+            Check(independent, "independent shutdown proceeds but unload waits for the reader");
+            Check(!saved.file, cancel ? "a canceled read releases the file" : "a late read releases the file");
             if (!cancel)
             {
                 auto result = saved.Take(ticket, 2, GetTickCount64() + 250);

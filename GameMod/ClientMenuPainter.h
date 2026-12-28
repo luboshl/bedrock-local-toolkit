@@ -93,6 +93,7 @@ namespace clientmenu
     {
         static constexpr int kVisibleSettingsRows = 6;
         Gdiplus::RectF panel, bar, tabs[3], favorite;
+        float toastHeight;
         static Gdiplus::RectF Gear(const Gdiplus::RectF& rect, Control key)
         {
             const float h = rect.Height;
@@ -124,13 +125,18 @@ namespace clientmenu
             using Gdiplus::RectF;
             // Use reference-pixel proportions. The panel remains stationary
             // across pages, including when a partial row is added to Home.
-            const float u = (std::min)({width * .94f / 1564, height * .92f / 1112,
+            // Reserve the outer tenth for the 120% opening overshoot. Keep
+            // enough room above the pill for a legible prompt at rest.
+            const float topMargin = std::clamp(34.f * rasterScale, height * .10f, height * .20f);
+            const float u = (std::min)({width * .8f / 1564, (height * .9f - topMargin) / 986,
+                height * .4f / 558,
                 (std::max)(.34f * rasterScale, (std::min)(height / 1440.f, width / 2566.f))});
             const float w = 1564 * u;
             const float h = 856 * u;
-            const float center = (std::max)(height / 2.f, 598 * u);
+            const float center = (std::max)(height / 2.f, topMargin + 558 * u);
             panel = RectF((width - w) / 2, center - h / 2, w, h);
             bar = RectF((width - 264 * u) / 2, panel.Y - 130 * u, 264 * u, 94 * u);
+            toastHeight = (std::min)(bar.Y * .72f, (std::max)(24.f * rasterScale, bar.Height * .7f));
             for (int i = 0; i < 3; ++i)
                 tabs[i] = {bar.X + (12 + 82 * i) * u, bar.Y + 10 * u, 74 * u, 74 * u};
             const bool home = Grid(nav.page);
@@ -836,7 +842,7 @@ namespace clientmenu
                 }
                 else graphics.ResetClip();
                 const auto& bar = layout.bar;
-                const float h = (std::min)(bar.Height * .7f, bar.Y * .72f);
+                const float h = layout.toastHeight;
                 const float width = (std::min)(layout.panel.Width, h * (.42f * view.toast.size() + 1.2f));
                 RectF toast(bar.X + (bar.Width - width)/2, (bar.Y-h)/2, width, h);
                 box(toast, h/2, Color(alpha(210 * view.toastOpacity),0,0,0));

@@ -118,9 +118,17 @@ void TestLayout()
     Layout layout(2566, 1440, nav);
     Check(layout.panel.Width == 1564 && std::abs(layout.items[0].rect.Width - 216.f) < 1.f,
         "reference proportions");
-    for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {2566, 1440}})
+    for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {640, 360}, {2566, 1440}})
     {
         Layout home(dimensions.first, dimensions.second, nav);
+        const float peak = MenuScale(Motion{0,1,0,1}.At(.52, true));
+        const float safeTop = dimensions.second * (1 - 1 / peak) / 2;
+        const float safeLeft = dimensions.first * (1 - 1 / peak) / 2;
+        Check(home.bar.Y - home.bar.Height * .03f >= safeTop &&
+            home.panel.GetBottom() <= dimensions.second - safeTop && home.panel.X >= safeLeft &&
+            home.panel.GetRight() <= dimensions.first - safeLeft, "navigation and glass stay visible at peak scale");
+        Check(home.toastHeight >= 24 && home.toastHeight + 8 < home.bar.Y,
+            "compact notification retains readable text and clearance above navigation");
         const auto& tile = home.items[1].rect;
         Check(home.items.size() == Controls(Page::Home).size() && tile.Width / tile.Height > 8.f && tile.Width / tile.Height < 8.6f &&
             std::abs(home.items[2].rect.X - tile.GetRight() - (home.items[4].rect.Y - tile.GetBottom())) < .01f,

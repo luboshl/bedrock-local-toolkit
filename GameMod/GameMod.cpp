@@ -438,6 +438,8 @@ namespace
     ScalePose g_menuPose;
     std::wstring g_toast;
     double g_toastStart = 0;
+    Motion g_toastFade;
+    bool g_toastPending = false;
 
     bool g_menuOpeningPending = false;
     SwitchMotion g_switchMotion;
@@ -5879,11 +5881,56 @@ namespace
         g_menuDirty = true; // Realign with the saved step even on a stationary release.
     }
 
+    void StartToast(double now)
+    {
+        g_toastPending = false;
+        g_toastStart = now;
+        g_toastFade = {1, 0, now + 1100, 200};
+    }
+
     void Toast(const wchar_t* text)
     {
         g_toast = text;
-        g_toastStart = ZoomTimeMs();
+        // A control can be activated during opening. Apply it immediately,
+        // but don't scale its feedback past the top of the client.
+        g_toastPending = menuOpacity.load() < 1;
+        if (!g_toastPending) StartToast(ZoomTimeMs());
         g_menuDirty = true;
+    }
+
+    void AdvanceToast(double now, float opacity)
+    {
+        if (g_toast.empty()) return;
+        if (g_toastPending)
+        {
+            if (opacity < 1) return;
+            StartToast(now);
+        }
+        if (now < g_toastStart + 150 || now >= g_toastFade.start) g_menuDirty |= now - g_menuFrameTime >= 8;
+        if (now >= g_toastFade.start + g_toastFade.duration) { g_toast.clear(); g_menuDirty = true; }
+    }
+
+    float ToastOpacity(double now)
+    {
+        return now >= g_toastFade.start ? g_toastFade.At(now) : Motion{0,1,g_toastStart,110}.At(now);
+    }
+
+    constexpr wchar_t kKeyPrompt[] = L"Press a key";
+
+    void DismissKeyPrompt()
+    {
+        if (g_toast != kKeyPrompt) return;
+        // The worker may have prepared a brighter frame than the player saw.
+        // Fade only the visible prompt, independent of the editor's lifetime.
+        const auto shown = menupresent::presentedMenu.Read();
+        if (g_toastPending || !shown.state || shown.state->sampledAt < g_toastStart ||
+            shown.state->primary.view.toast != g_toast)
+        {
+            g_toast.clear();
+            return;
+        }
+        const auto opacity = shown.state->primary.view.toastOpacity;
+        g_toastFade = {opacity, 0, ZoomTimeMs(), 200};
     }
 
     void ToggleFavorite(Control key)
@@ -5943,7 +5990,7 @@ namespace
             {
                 g_menuEditing = true;
                 if (control == ActivationKey || control == SneakKey || control == OpenKey)
-                    Toast(L"Press a key");
+                    Toast(kKeyPrompt);
                 g_menuEditValue = control == MainColor ? L"#" : L"";
                 g_menuFeedback.clear();
             }
@@ -6461,7 +6508,7 @@ namespace
             }
             else if (Available(g_menuNavigation.Selected())) EditMenuValue(g_menuNavigation.Selected(), key, controlDown, character, readColor);
             else g_menuEditing = false;
-            if (!g_menuEditing) g_toast.clear();
+            if (!g_menuEditing) DismissKeyPrompt();
             g_menuDirty = true;
             return;
         }
@@ -6712,11 +6759,10 @@ namespace
         view.mainColor = g_mainColor;
         view.values[MainColor] = ColorLabel(g_mainColor);
         view.values[OpenKey] = KeyName(g_zoomConfig.menuKey);
-        if (!g_toast.empty() && !g_menuSuspended)
+        if (!g_toast.empty() && !g_toastPending && !g_menuSuspended)
         {
-            const double elapsed = ZoomTimeMs() - g_toastStart;
             view.toast = g_toast;
-            view.toastOpacity = Motion{0,1,0,110}.At(elapsed) * Motion{1,0,1100,200}.At(elapsed);
+            view.toastOpacity = ToastOpacity(ZoomTimeMs());
         }
         if (g_menuEditing) view.values[view.navigation.Selected()] = g_menuEditValue + L"_";
         return view;
@@ -7125,12 +7171,7 @@ namespace
         const bool animate = now - g_menuFrameTime >= 8 && g_switchesMoving;
         g_menuDirty |= animate;
         g_menuDirty |= AdvanceMenuScroll(now);
-        if (!g_toast.empty())
-        {
-            const auto elapsed = now - g_toastStart;
-            if (elapsed < 150 || elapsed > 1100) g_menuDirty |= now - g_menuFrameTime >= 8;
-            if (elapsed >= 1300) { g_toast.clear(); g_menuDirty = true; }
-        }
+        AdvanceToast(now, opacity);
         if (g_menuDrag && !Available(g_menuDrag->control)) FinishSliderDrag();
         if (g_menuDrag || Grid(g_menuNavigation.page))
         {

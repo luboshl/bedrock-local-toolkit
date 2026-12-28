@@ -413,7 +413,7 @@ namespace
             if (scene == L"binding")
             {
                 view.toast = L"Press a key";
-                view.toastOpacity = 1;
+                view.toastOpacity = Motion{1,0,.5,.5}.At(t);
             }
 #endif
             if (scene == L"navigation") view.navigation.Show(Page::Favorites);

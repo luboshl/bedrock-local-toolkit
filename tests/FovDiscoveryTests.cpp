@@ -3216,7 +3216,19 @@ namespace
         g_menuSize = {1280,720};
         g_menuOpen.store(true);
         g_menuNavigation = {};
+        const auto ready = InterlockedExchange(&g_zoomReadiness, 2);
+        menuOpacity.store(.35f);
+        ActivateMenuControl(MenuZoom);
+        AdvanceToast(177, Motion{0,1,0,340}.At(177,true));
+        Check(g_zoomEnabled != zoom && MenuView().toast.empty(),
+            "an early module press applies immediately without clipping feedback during overshoot");
         menuOpacity.store(1);
+        AdvanceToast(340, 1);
+        Check(!MenuView().toast.empty() && ToastOpacity(340) == 0 && ToastOpacity(450) == 1,
+            "early feedback gets its full entrance after the menu settles");
+        g_zoomEnabled.store(zoom);
+        InterlockedExchange(&g_zoomReadiness, ready);
+        g_homeMotion = {};
         SetMenuScroll(0);
         const auto click = [](Gdiplus::RectF rect, MenuMouseEvent::Kind kind = MenuMouseEvent::Left)
         {
@@ -3283,6 +3295,45 @@ namespace
             skin::Selection("game_skintypefull:c18e65aa-7b21-4637-9b63-8ad63622ef01_Steve\n"
                 "game_skintypefull:c18e65aa-7b21-4637-9b63-8ad63622ef01_Alex\n").empty(),
             "a malformed or ambiguous skin cannot select a player portrait");
+    }
+
+    void TestKeyPromptFade()
+    {
+        TemporaryToolkitConfig config;
+        const auto previous = std::exchange(g_toolkitConfigPath, config.Path());
+        const auto original = g_zoomConfig;
+        for (const auto& [key, visible] : {std::pair{VK_ESCAPE, .4f}, {VK_ESCAPE, 1.f},
+            {int('U'), .4f}, {int('J'), 1.f}})
+        {
+            ClearMenuFrame();
+            g_menuSize = {640,360};
+            g_menuOpen.store(true);
+            menuOpacity.store(1);
+            g_menuNavigation.Show(Page::Zoom);
+            ActivateMenuControl(ActivationKey);
+            auto view = MenuView();
+            view.toastOpacity = visible;
+            g_menuFrameTime = g_toastStart + 80;
+            CommitMenuPage({view,0,0});
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
+            // A pending bitmap with a different opacity is not yet visible.
+            view.toastOpacity = .7f;
+            CommitMenuPage({view,0,0});
+            PrepareFixtureBitmap();
+            ApplyMenuKey(key, false);
+            const double start = g_toastFade.start;
+            Check(!g_menuEditing && g_menuOpen && g_zoomConfig.zoomKey == (key == VK_ESCAPE ? original.zoomKey : key),
+                "key capture ends immediately on cancel or successful reassignment");
+            Check(MenuView().toast == L"Press a key" && ToastOpacity(start) == visible &&
+                ToastOpacity(start + 100) == visible * .5f && ToastOpacity(start + 200) == 0,
+                "key feedback fades from the committed opacity instead of the pending bitmap");
+            CloseMenu();
+            g_toast.clear();
+        }
+        g_toolkitConfigPath = previous;
+        ApplyLiveZoomConfig(original);
+        g_menuNavigation = {};
     }
 
     void TestHomeScroll()
@@ -7135,6 +7186,7 @@ int wmain(int argc, wchar_t** argv)
         TestMenuTabsAndPacks();
         std::fputs("Running menu navigation and overlay tests\n", stderr);
         TestIconMenu();
+        TestKeyPromptFade();
         TestHomeScroll();
         TestSuspendedMenuScroll();
         TestPresentedMenuOpening();

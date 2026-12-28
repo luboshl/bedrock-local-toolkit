@@ -21,11 +21,11 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | `Player` | Renders the installed vanilla Steve texture using the production skin projection. No user profile is needed. Inspect the face, outer layer and shirt against the cyan circle. |
 | `Home-Scroll` | With three or more frames inspect the top, both clipped edges and the bottom. The fixture extends Home beyond five rows to exercise clipping. The avatar stays fixed. |
 | `Auto-Req` | Three frames show the switch and requeue delay at 0, 15 and 30 seconds. This uses the real registry and edits offline settings only. |
-| `Navigation`, `Module-Toggle`, `Binding`, `Packs` | Use three frames for the traveling outline over three Favorites, synchronized title and square tint, and key feedback with a pinned star. Packs scrolls through ten synthetic rows from Apply through enabled, unavailable and inactive packs to the last row. |
+| `Navigation`, `Module-Toggle`, `Binding`, `Packs` | Use three frames for the traveling outline over three Favorites and synchronized title and square tint. At 640×360 use five Binding frames to check the visible key prompt, half fade and disappearance above navigation. Packs scrolls through ten synthetic rows from Apply through enabled, unavailable and inactive packs to the last row. |
 | `Packs-Invalid` | The saved selection error occupies the first row without an Apply accent or focus outline. |
 | `Sneak` | Use three frames to see the switch off, halfway and on with an orange Main Color and a long key name. |
 | `Hover`, `Press` | Zoom tile scale on the Home page |
-| `Open-Press` | Hover over Zoom during opening, then press at 48 ms and release while the panel is still scaling. Use ten frames for the full motion. Opening lasts 340 ms and moves from 35% through 120% and 95% to full size. Closing fades in place. |
+| `Open-Press` | Hover over Zoom during opening, then press at 48 ms and release while the panel is still scaling. Opening lasts 340 ms and moves from 35% through 120% and 95% to full size. Closing fades in place. Use 26 frames at 640×360 to inspect all three tabs at peak scale in frame 013. |
 | `Scroll` | Zoom viewport clipping at evenly spaced positions. The fixture skips production scroll easing. |
 | `Drag` | First FOV slider rendering and track hit testing. The fixture supplies display values directly and skips value application and release handling. |
 | `Open`, `Close`, `Slide`, `Return`, `Switch` | Menu visibility, Home to Zoom and back, and the Nametag HUD switch. With `-Frames 10`, Slide and Return sample the 150 ms entrances (5% from the right and 5% from the left) every 1/60 s. |

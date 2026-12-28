@@ -137,6 +137,11 @@ preserving the rest of the text. Verify the published description. GitHub closes
 issue when the maintainer merges the PR into `main`. Standalone reviews must leave
 the PR description unchanged.
 
+For visual changes, have the implementer supply offline screenshots of every affected
+screen without launching Minecraft. Choose settings and states that clearly show each
+change, using simulated values or interactions as needed. Embed the screenshots in
+the PR description, update them after visual fixes and verify the published images load.
+
 Local test permissions do not extend to GitHub runners. From the trusted main checkout run
 `python $wf check-publish 135 <full-commit-sha>`. This compares workflows and local actions
 in the candidate and freshly fetched main against the pinned issue base. Check the trusted

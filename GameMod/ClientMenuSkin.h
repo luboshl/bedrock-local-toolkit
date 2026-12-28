@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <sstream>
 #include "PackSelection.h"
 
@@ -29,17 +30,79 @@ namespace clientmenu::skin
         return std::wstring(packs::Decode(id));
     }
 
-    inline std::wstring Resolve(const std::wstring& directory, const std::wstring& id)
+    // Copies retain the whole verified branch while the scan visits siblings.
+    class Folder
+    {
+        std::wstring path;
+        std::vector<std::shared_ptr<winrt::handle>> held;
+
+        std::wstring ChildPath(const std::wstring& name) const
+        {
+            if (name.empty() || name.back() == L'.' || name.back() == L' ' ||
+                name.find_first_of(L"/\\:") != std::wstring::npos || name.find(L'\0') != std::wstring::npos)
+                throw std::runtime_error("Invalid skin path");
+            return path + L"\\" + name;
+        }
+
+    public:
+        explicit Folder(const std::wstring& root) : path(packs::LocalVolume(root))
+        {
+            held.push_back(std::make_shared<winrt::handle>(packs::HoldDirectory(path)));
+            path.pop_back(); // LocalVolume ends in a backslash.
+            size_t start = 3;
+            for (;;)
+            {
+                const auto end = root.find(L'\\', start);
+                Enter(root.substr(start, end - start));
+                if (end == std::wstring::npos) break;
+                start = end + 1;
+            }
+        }
+
+        bool Enter(const std::wstring& name, bool optional = false)
+        {
+            auto next = ChildPath(name);
+            auto directory = packs::HoldDirectory(next, optional);
+            if (!directory) return false;
+            held.push_back(std::make_shared<winrt::handle>(std::move(directory)));
+            path = std::move(next);
+            return true;
+        }
+
+        template<class Visit>
+        void Enumerate(int& remaining, Visit visit) const
+        {
+            WIN32_FIND_DATAW entry{};
+            const auto search = FindFirstFileW((path + L"\\*").c_str(), &entry);
+            if (search == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot list skin folders");
+            struct Search { HANDLE value; ~Search() { FindClose(value); } } guard{search};
+            do
+            {
+                if (--remaining < 0) throw std::runtime_error("Too many skin folders");
+                if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && entry.cFileName[0] != L'.')
+                    visit(entry.cFileName);
+            } while (FindNextFileW(search, &entry));
+            if (GetLastError() != ERROR_NO_MORE_FILES) throw std::runtime_error("Incomplete skin folder scan");
+        }
+
+        std::optional<std::string> Read(const std::wstring& name, DWORD limit = 256 * 1024) const
+        {
+            packs::FileIdentity identity;
+            return packs::ReadFileBytes(ChildPath(name), limit, &identity);
+        }
+    };
+
+    inline std::optional<std::string> Resolve(const Folder& directory, const std::wstring& id)
     {
         using namespace packs;
-        const auto manifest = ReadFileBytes(directory + L"\\manifest.json");
+        const auto manifest = directory.Read(L"manifest.json");
         if (!manifest) return {};
         const auto pack = json::JsonObject::Parse(Decode(*manifest));
         const auto header = pack.GetNamedObject(L"header");
         if (Identity(Text(header.GetNamedString(L"uuid"))) != Identity(id.substr(0,36))) return {};
         const auto modules = pack.GetNamedArray(L"modules");
         if (modules.Size() != 1 || modules.GetObjectAt(0).GetNamedString(L"type") != L"skin_pack") return {};
-        const auto data = ReadFileBytes(directory + L"\\skins.json");
+        const auto data = directory.Read(L"skins.json");
         if (!data) return {};
         const auto skins = json::JsonObject::Parse(Decode(*data)).GetNamedArray(L"skins");
         if (skins.Size() > 256) return {};
@@ -55,9 +118,10 @@ namespace clientmenu::skin
             if (!result.empty() || file.size() < 5 || file.size() > 100 || file == L"dummy.png" ||
                 file.find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _-.") != Text::npos ||
                 file.find(L'.') != file.size()-4 || _wcsicmp(file.c_str()+file.size()-4, L".png")) return {};
-            result = directory + L"\\" + file;
+            result = file;
         }
-        return result;
+        if (result.empty()) return {};
+        return directory.Read(result, 512 * 1024);
     }
 
     inline Texture DecodeTexture(std::string bytes)
@@ -86,51 +150,67 @@ namespace clientmenu::skin
         return result;
     }
 
-    inline Texture Load(const std::wstring& roaming, const std::wstring& vanilla)
+    inline std::wstring InstalledPack()
+    {
+        // Use the physical process image location, independent of package aliases.
+        wchar_t image[MAX_PATH]{};
+        DWORD length = MAX_PATH;
+        if (!QueryFullProcessImageNameW(GetCurrentProcess(), 0, image, &length)) return {};
+        const std::wstring path(image, length);
+        const auto slash = path.find_last_of(L'\\');
+        if (slash == std::wstring::npos) return {};
+        return path.substr(0, slash) + L"\\data\\skin_packs\\vanilla";
+    }
+
+    inline Texture Load(const std::wstring& roaming, const std::wstring& vanilla) noexcept
+    try
     {
         using namespace packs;
         Apartment apartment;
-        const auto base = roaming + L"\\Minecraft Bedrock";
-        const auto users = base + L"\\Users";
-        if (!Directory(base) || !Directory(users)) return {};
-        const auto profile = ProfileFile(users);
-        if (profile.empty()) return {};
-        ProfileScope scope(profile);
-        const auto path = scope.file.substr(0, scope.file.find_last_of(L'\\') + 1);
-        const auto options = ReadFileBytes(path + L"options.txt");
+        Folder users(roaming + L"\\Minecraft Bedrock\\Users");
+        std::optional<Folder> profile, settings;
+        int profiles = 128;
+        users.Enumerate(profiles, [&](const wchar_t* name) {
+            if (!_wcsicmp(name, L"Shared")) return;
+            auto candidate = users;
+            candidate.Enter(name);
+            if (!candidate.Enter(L"games", true) || !candidate.Enter(L"com.mojang", true)) return;
+            auto config = candidate;
+            if (!config.Enter(L"minecraftpe", true)) return;
+            if (profile) throw std::runtime_error("Ambiguous skin profile");
+            profile = std::move(candidate);
+            settings = std::move(config);
+        });
+        if (!settings) return {};
+        const auto options = settings->Read(L"options.txt");
         if (!options) return {};
         const auto id = Selection(*options);
         if (id.empty()) return {};
-        auto file = Resolve(vanilla, id);
-        if (file.empty())
+        auto bytes = Resolve(Folder(vanilla), id);
+        if (!bytes)
         {
-            const auto shared = users + L"\\Shared";
-            const auto games = shared + L"\\games";
-            const auto root = games + L"\\com.mojang";
-            if (!Directory(shared) || !Directory(games) || !Directory(root)) return {};
             int remaining = 128;
-            for (const auto& folder : {root + L"\\skin_packs", root + L"\\development_skin_packs",
-                path.substr(0, path.size() - std::wstring_view(L"minecraftpe\\").size()) + L"custom_skins"})
+            const auto scan = [&](Folder folder, const wchar_t* name)
             {
-                if (!Directory(folder)) continue;
-                WIN32_FIND_DATAW entry{};
-                auto search = FindFirstFileW((folder + L"\\*").c_str(), &entry);
-                if (search == INVALID_HANDLE_VALUE) continue;
-                struct Search { HANDLE value; ~Search() { FindClose(value); } } guard{search};
-                do
-                {
-                    if (--remaining < 0) return {};
-                    if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-                        (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || entry.cFileName[0] == L'.') continue;
-                    const auto candidate = Resolve(folder + L"\\" + entry.cFileName, id);
-                    if (candidate.empty()) continue;
-                    if (!file.empty()) return {};
-                    file = candidate;
-                } while (FindNextFileW(search, &entry));
-                if (GetLastError() != ERROR_NO_MORE_FILES) return {};
+                if (!folder.Enter(name, true)) return;
+                folder.Enumerate(remaining, [&](const wchar_t* entry) {
+                    auto pack = folder;
+                    pack.Enter(entry);
+                    auto candidate = Resolve(pack, id);
+                    if (!candidate) return;
+                    if (bytes) throw std::runtime_error("Ambiguous skin pack");
+                    bytes = std::move(candidate);
+                });
+            };
+            auto shared = users;
+            if (shared.Enter(L"Shared", true) && shared.Enter(L"games", true) && shared.Enter(L"com.mojang", true))
+            {
+                scan(shared, L"skin_packs");
+                scan(shared, L"development_skin_packs");
             }
+            scan(*profile, L"custom_skins");
         }
-        if (file.empty()) return {};
-        return DecodeTexture(ReadFileBytes(file, 512 * 1024).value_or(""));
+        return bytes ? DecodeTexture(std::move(*bytes)) : Texture{};
     }
+    catch (...) { return {}; } // An unresolved portrait clears any previous skin.
 }

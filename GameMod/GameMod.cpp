@@ -5427,7 +5427,7 @@ namespace
         if (g_refreshSkin.exchange(false))
         {
             skin::Texture texture;
-            try { texture = skin::Load(packs::Roaming(), toolkitfont::GameAssetPath(L"data\\skin_packs\\vanilla")); }
+            try { texture = skin::Load(packs::Roaming(), skin::InstalledPack()); }
             catch (...) {} // Unreadable or ambiguous profiles use the bundled portrait.
             std::lock_guard lock(g_liveSettingsMutex);
             g_pendingSkin = std::move(texture);

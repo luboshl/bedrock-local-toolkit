@@ -19,6 +19,9 @@ if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
 }
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bBlurEnabled\b' -Quiet) {
     $options += '/DVISUAL_ICON_MENU'
+    if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuSkin.h') -Pattern '\bInstalledPack\b' -Quiet) {
+        $options += '/DVISUAL_LOCAL_SKIN'
+    }
 }
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuPacks\b' -Quiet) {
     $options += '/DVISUAL_TABS'

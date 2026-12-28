@@ -863,8 +863,14 @@ int wmain(int argc, wchar_t** argv)
                 packs::Apartment apartment;
                 const auto directory = fs::path(argv[11]).parent_path().parent_path() / L"skin_packs" / L"vanilla";
                 const auto key = skin::Selection("game_skintypefull:c18e65aa-7b21-4637-9b63-8ad63622ef01_Steve\n");
+#ifdef VISUAL_LOCAL_SKIN
+                const auto game = fs::canonical(directory.parent_path().parent_path().parent_path());
+                const skin::Folder pack((game / L"data/skin_packs/vanilla").make_preferred().wstring());
+                auto texture = skin::DecodeTexture(skin::Resolve(pack, key).value());
+#else
                 const auto file = skin::Resolve(directory.wstring(), key);
                 auto texture = skin::DecodeTexture(packs::ReadFileBytes(file, 512 * 1024).value());
+#endif
                 Require(!texture.pixels.empty(), "Cannot load the installed vanilla skin");
                 session.painter.SetSkin(texture.width, texture.height, texture.pixels.data());
             }

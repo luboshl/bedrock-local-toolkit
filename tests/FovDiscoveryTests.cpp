@@ -3297,6 +3297,74 @@ namespace
             "a malformed or ambiguous skin cannot select a player portrait");
     }
 
+    void TestLocalPortrait()
+    {
+        namespace fs = std::filesystem;
+        TemporaryToolkitConfig temp;
+        const fs::path root = temp.Path() + L"-portraits";
+        Check(fs::create_directory(root), "create an isolated portrait fixture");
+        const auto users = root / "Minecraft Bedrock/Users";
+        const auto profile = users / "Test/games/com.mojang";
+        const auto settings = profile / "minecraftpe";
+        const auto shared = users / "Shared/games/com.mojang";
+        const auto installed = root / "vanilla";
+        fs::create_directories(settings);
+        const auto populate = [](const fs::path& directory, const char* uuid) {
+            fs::create_directories(directory);
+            std::ofstream(directory / "manifest.json") << R"({"header":{"uuid":")" << uuid
+                << R"("},"modules":[{"type":"skin_pack"}]})";
+            std::ofstream(directory / "skins.json") << R"({"skins":[{"localization_name":"Test",
+                "geometry":"geometry.humanoid.custom","texture":"test.png"}]})";
+            // A solid black, 64 x 64 monochrome PNG.
+            constexpr char image[] =
+                "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52"
+                "\x00\x00\x00\x40\x00\x00\x00\x40\x01\x00\x00\x00\x00\x82\x12\x4c"
+                "\x73\x00\x00\x00\x10\x49\x44\x41\x54\x78\x9c\x63\x60\x18\x05\xa3"
+                "\x80\x81\x6c\x00\x00\x02\x40\x00\x01\x36\x71\xe0\x5d\x00\x00\x00"
+                "\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+            std::ofstream(directory / "test.png", std::ios::binary).write(image, sizeof(image) - 1);
+        };
+        const auto select = [&](const char* id) {
+            std::ofstream(settings / "options.txt") << "game_skintypefull:" << id << "_Test\n";
+        };
+        const auto load = [&] { return skin::Load(root.wstring(), installed.wstring()); };
+        constexpr auto vanilla = "60e72ed6-ba90-4827-b87c-22705d0c74bb";
+        constexpr auto local = "6a97442b-4151-4fa7-810f-9403797ed3cf";
+        populate(installed, vanilla);
+        select(vanilla);
+        const auto portrait = load();
+        Check(portrait.width == 64 && portrait.height == 64 && portrait.pixels.size() == 64 * 64 * 4 &&
+            portrait.pixels[3] == 255, "the saved installed portrait decodes");
+        select(local);
+        Check(load().pixels.empty(), "missing selection uses the bundled portrait");
+        for (const auto& folder : {shared / "skin_packs", shared / "development_skin_packs", profile / "custom_skins"})
+        {
+            const auto pack = folder / "Local";
+            populate(pack, local);
+            Check(load().pixels == portrait.pixels, "a unique local portrait decodes");
+            {
+                skin::Folder held(fs::path(folder).make_preferred().wstring());
+                held.Enter(L"Local");
+                Check(!MoveFileW(folder.c_str(), (folder.parent_path() / "Moved").c_str()) &&
+                    !MoveFileW(pack.c_str(), (folder / "Moved").c_str()) && held.Read(L"test.png").has_value(),
+                    "the selected folder and its parents remain stable through the read");
+            }
+            populate(folder / "Duplicate", local);
+            Check(load().pixels.empty(), "an ambiguous portrait uses the bundled image");
+            fs::remove_all(folder);
+        }
+        select(vanilla);
+        {
+            winrt::handle busy(CreateFileW(installed.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE |
+                FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+            Check(busy && load().pixels.empty(), "unavailable portrait folders are optional");
+        }
+        Check(load().pixels == portrait.pixels, "a later request can load the portrait again");
+        fs::create_directories(users / "Other/games/com.mojang/minecraftpe");
+        Check(load().pixels.empty(), "an ambiguous profile uses the bundled portrait");
+        fs::remove_all(root);
+    }
+
     void TestKeyPromptFade()
     {
         TemporaryToolkitConfig config;
@@ -7218,6 +7286,7 @@ int wmain(int argc, wchar_t** argv)
         TestMenuTabsAndPacks();
         std::fputs("Running menu navigation and overlay tests\n", stderr);
         TestIconMenu();
+        TestLocalPortrait();
         TestKeyPromptFade();
         TestHomeScroll();
         TestSuspendedMenuScroll();

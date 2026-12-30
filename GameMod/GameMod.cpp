@@ -42,6 +42,7 @@
 #include "AutoReqEvents.h"
 #include "PackSelection.h"
 #include "PackSwitcher.h"
+#include "NativePackSettings.h"
 #include "DiagnosticWriter.h"
 #include "ToolkitIni.h"
 #include "FpsCounter.h"
@@ -97,6 +98,8 @@ namespace
 
     struct ZoomConfig
     {
+        float minimumFov = kZoomMinimumFov;
+        bool useCustomKey = true;
         float firstPersonFov = kDefaultFirstPersonZoomFov;
         float thirdPersonFov = kDefaultThirdPersonZoomFov;
         ULONGLONG transitionDurationMs = zoom::motion::kDefaultInMs;
@@ -181,7 +184,8 @@ namespace
         float originalMaximumValue = fov::kNativeMaximumFov;
         float displayedValue = 0.0f;
         float presetValue = kZoomMaximumFov;
-        bool retainedPresetStop = false;
+        float minimumValue = kZoomMinimumFov;
+        float Maximum() const { return originalValue > 0 ? originalValue : kZoomMaximumFov; }
         float startScale = 1;
         bool easeOut = true;
         float easeOutStrength = zoom::motion::kDefaultStrength;
@@ -214,7 +218,7 @@ namespace
 
     float TurnScaleAtFov(const FovZoomState& zoom, const ZoomConfig& config, float shown)
     {
-        const float native = (std::min)(zoom.originalValue, kZoomMaximumFov);
+        const float native = zoom.originalValue;
         if (!native) return ConfiguredTurnScale(shown, config);
         if (shown >= native) return 1;
 
@@ -271,7 +275,7 @@ namespace
         if (wheel && zoom.transition == ZoomTransition::Wheel && zoom.transitionActive && zoom.transitionDurationMs > 0)
         {
             const double t = std::clamp((startedAt - zoom.transitionStartedAt) / zoom.transitionDurationMs, 0., 1.);
-            velocity = (zoom.transitionTargetProjection - zoom.transitionStartProjection) *
+            velocity = (double(zoom.transitionTargetValue) - zoom.transitionStartValue) *
                 SampleZoomCurve(zoom, t).slope / zoom.transitionDurationMs;
         }
         const bool restoring = transition == ZoomTransition::Restore || transition == ZoomTransition::ForcedRestore;
@@ -285,21 +289,15 @@ namespace
             zoom.startScale = press ? 1.f : g_cameraTurnScale.load();
         if (!wheel && !restoring)
         {
-            // A live edit or re-press can replace the ceiling before the
-            // first successful write away from the previous stop.
-            if (press && !zoom.restoring) zoom.retainedPresetStop = false;
-            else if (zoom.displayedValue == zoom.presetValue && zoom.displayedValue > kZoomMinimumFov)
-                zoom.retainedPresetStop = true;
-            if (zoom.originalValue > 0) target = (std::min)(target, zoom.originalValue);
+            zoom.minimumValue = (std::min)(g_zoomConfig.minimumFov, zoom.Maximum());
+            target = std::clamp(target, zoom.minimumValue, zoom.Maximum());
             zoom.presetValue = target;
         }
         const bool configurable = wheel || transition == ZoomTransition::Restore || press;
         zoom.easeOut = !configurable || g_zoomConfig.easeOut;
         zoom.easeOutStrength = g_zoomConfig.easeOutStrength;
-        // Native settings can extend beyond the responsive camera range.
-        // Keep displayedValue as the exact CAS expectation until the first write.
-        zoom.transitionStartValue = (std::min)(zoom.displayedValue, kZoomMaximumFov);
-        zoom.transitionTargetValue = (std::min)(target, kZoomMaximumFov);
+        zoom.transitionStartValue = zoom.displayedValue;
+        zoom.transitionTargetValue = target;
         zoom.transitionStartProjection = LogFovProjection(zoom.transitionStartValue);
         zoom.transitionTargetProjection = LogFovProjection(zoom.transitionTargetValue);
         // The Out switch still controls restoration, regardless of its depth.
@@ -310,8 +308,8 @@ namespace
         const double outMs = static_cast<double>(g_zoomConfig.zoomOutDurationMs);
         zoom.transitionDurationMs = !enabled || zoom.transitionTargetValue == zoom.transitionStartValue ? 0. :
             transition == ZoomTransition::Restore ? zoom::motion::ReleaseDuration(zoom.transitionStartValue,
-                zoom.presetValue, kZoomMinimumFov, inMs, outMs) : outward ? outMs : inMs;
-        const double range = zoom.transitionTargetProjection - zoom.transitionStartProjection;
+                zoom.presetValue, zoom.minimumValue, inMs, outMs) : outward ? outMs : inMs;
+        const double range = double(zoom.transitionTargetValue) - zoom.transitionStartValue;
         zoom.initialSlope = !wheel || range == 0 ? 0 :
             std::clamp(velocity * zoom.transitionDurationMs / range, 0., 4.);
         zoom.transition = transition;
@@ -327,28 +325,22 @@ namespace
         if (elapsedMs <= 0) return zoom.transitionStartValue;
 
         const double eased = SampleZoomCurve(zoom, elapsedMs / zoom.transitionDurationMs).progress;
-        const float sample = zoom::motion::ProjectedFov(zoom.transitionStartProjection, zoom.transitionTargetProjection, eased);
+        const float sample = zoom.easeOut ?
+            zoom::motion::AngularFov(zoom.transitionStartValue, zoom.transitionTargetValue, eased) :
+            zoom::motion::ProjectedFov(zoom.transitionStartProjection, zoom.transitionTargetProjection, eased);
         // Keep the exact endpoint for the deadline, even when the last
         // samples of a strong ease would round to it in float precision.
         return sample == zoom.transitionTargetValue ?
             std::nextafter(sample, zoom.transitionStartValue) : sample;
     }
 
-    bool EnteringDeeperZoom(const FovZoomState& zoom)
-    {
-        return zoom.displayedValue > zoom.presetValue && zoom.transitionActive &&
-            zoom.transition == ZoomTransition::Wheel && zoom.transitionTargetValue < zoom.presetValue;
-    }
-
     bool ScheduleZoomWheelTransition(FovZoomState& zoom, LONG steps, double startedAt, bool reversed = false)
     {
-        // Above the preset, a counter-notch can cancel a deeper destination.
-        // If the inward batch never ran, keep the original entry and its clock.
-        if (steps == 0 || (steps < 0 && zoom.retainedPresetStop)) return false;
-        if (steps < 0 && zoom.displayedValue >= zoom.presetValue && !EnteringDeeperZoom(zoom)) return false;
-        if (reversed) zoom.transitionActive = false;
+        if (!steps || zoom.restoring || zoom.minimumValue >= zoom.Maximum()) return false;
         const float direction = steps < 0 ? 1.f : -1.f;
-        const float limit = steps < 0 ? zoom.presetValue : kZoomMinimumFov;
+        const float limit = steps < 0 ? zoom.Maximum() : zoom.minimumValue;
+        if ((limit - zoom.displayedValue) * direction <= 0) return false;
+        if (reversed) zoom.transitionActive = false;
         // Retarget from the last successful write. Only unspent travel from
         // live wheel input in the same direction survives a new notch. Never
         // inherit a preset, a completed step or motion in the other direction.
@@ -356,9 +348,11 @@ namespace
         if (zoom.transitionActive && zoom.transition == ZoomTransition::Wheel &&
             (zoom.transitionTargetValue - zoom.displayedValue) * direction > 0)
             nextValue = zoom.transitionTargetValue;
-        // Scrolling during entry selects a depth below the preset without
-        // snapping the displayed option to it.
-        nextValue = zoom::motion::WheelTarget((std::min)(nextValue, zoom.presetValue), limit, steps);
+        // On key entry an inward notch continues below the selected preset.
+        // On reversal or while widening, always use the displayed angle.
+        if (steps > 0 && zoom.transitionActive && (zoom.transition == ZoomTransition::Preset || zoom.transition == ZoomTransition::LivePreset))
+            nextValue = (std::min)(nextValue, zoom.presetValue);
+        nextValue = zoom::motion::WheelTarget(nextValue, limit, steps);
         if (nextValue == zoom.displayedValue) return false;
         if (zoom.transitionActive && zoom.transition == ZoomTransition::Wheel && nextValue == zoom.transitionTargetValue)
             return false; // Repeated input near a limit must not restart its ease-out.
@@ -567,7 +561,6 @@ namespace
                     (input.ScrollAt(point.x, point.y, client.right, client.bottom) ||
                      input.FavoriteAt(point.x, point.y, client.right, client.bottom) ||
                      input.Hit(point.x, point.y, client.right, client.bottom) >= 0 ||
-                     input.PackAt(point.x, point.y, client.right, client.bottom) >= 0 ||
                      input.TabAt(point.x, point.y, client.right, client.bottom) >= 0);
                 const auto cursor = clickable ? hand_ : arrow_;
                 if (!GetCursor() || (inside && GetCursor() != cursor)) SetCursor(cursor);
@@ -738,9 +731,9 @@ namespace
     bool g_approachingWheelLimit = false;
     std::mutex g_zoomWheelMutex;
 
-    LONG WheelLimitDirection(float fov, float preset)
+    LONG WheelLimitDirection(float fov, const FovZoomState& zoom)
     {
-        return fov == kZoomMinimumFov ? 1 : fov >= preset ? -1 : 0;
+        return fov <= zoom.minimumValue ? 1 : fov >= zoom.Maximum() ? -1 : 0;
     }
 
     bool QueuedReversalLocked(LONG direction)
@@ -750,12 +743,11 @@ namespace
 
     void PublishWheelLimitLocked(const FovZoomState& zoom)
     {
-        // Keep an actual stop blocked until the first successful departure
-        // write. Above the preset, an inward notch can still be cancelled.
-        LONG blocked = zoom.retainedPresetStop ? -1 : WheelLimitDirection(zoom.displayedValue, zoom.presetValue);
-        const bool atStop = zoom.retainedPresetStop || (blocked && zoom.displayedValue <= zoom.presetValue);
+        // Discard input into a stop until a successful departure write.
+        LONG blocked = WheelLimitDirection(zoom.displayedValue, zoom);
+        const bool atStop = blocked != 0;
         if (!atStop && zoom.transitionActive && zoom.transition == ZoomTransition::Wheel)
-            blocked = WheelLimitDirection(zoom.transitionTargetValue, zoom.presetValue);
+            blocked = WheelLimitDirection(zoom.transitionTargetValue, zoom);
         g_approachingWheelLimit = !atStop && blocked;
         const auto pendingDirection = static_cast<long long>(blocked) * g_pendingZoomWheel.steps;
         if (g_approachingWheelLimit && QueuedReversalLocked(blocked))
@@ -1594,6 +1586,7 @@ namespace
         };
         if ((readValue(L"Zoom", L"FirstPersonFov", value) && !readPreset(loaded.firstPersonFov)) ||
             (readValue(L"Zoom", L"ThirdPersonFov", value) && !readPreset(loaded.thirdPersonFov)) ||
+            !readZoomFloat(L"MinimumFov", kZoomMinimumFov, kZoomMaximumFov, loaded.minimumFov) ||
             !readZoomFloat(L"EaseOutStrength", 1, 10, loaded.easeOutStrength) ||
             loaded.easeOutStrength != std::trunc(loaded.easeOutStrength) ||
             !readZoomFloat(L"CameraSmoothingStrength", 1.0f, 10.0f, loaded.cameraSmoothingStrength)) return false;
@@ -1651,7 +1644,8 @@ namespace
             else return false;
             return true;
         };
-        if (!readBoolean(L"Zoom", L"EaseOut", loaded.easeOut) ||
+        if (!readBoolean(L"ToggleSneak", L"UseCustomKey", loaded.useCustomKey) ||
+            !readBoolean(L"Zoom", L"EaseOut", loaded.easeOut) ||
             !readBoolean(L"Zoom", L"ShowCurrentFov", loaded.showCurrentFov) ||
             !readBoolean(L"Zoom", L"ZoomInAnimationEnabled", loaded.zoomInEnabled) ||
             !readBoolean(L"Zoom", L"ZoomOutAnimationEnabled", loaded.zoomOutEnabled) ||
@@ -2884,9 +2878,9 @@ namespace
         std::atomic<unsigned> callbacks{0};
         std::mutex routeCheck;
         bool attempted = false;
-        // Only the window thread touches the round. Other threads revoke
-        // pending work by advancing the epoch, even on an off/on cycle.
-        autoreq::overview::Round round;
+        // No trusted source for the exact variant and no owned command
+        // sender have been profiled for this image. Do not select New Game
+        // or read form bodies as a substitute for either requirement.
 
         void RevokeOffer();
 
@@ -3141,19 +3135,10 @@ namespace
             }
         }
 
-        template<size_t N>
-        void Cancel(const char (&reason)[N])
-        {
-            saved.Cancel();
-            if (round.Pending()) kAutoReqTrace.Note(reason, GetTickCount64() - round.last);
-            round.Retire();
-        }
-
         void Inspect(size_t index, const Delivery& delivery)
         {
-            using namespace autoreq::overview;
             const auto key = revision.load(), version = epoch.load();
-            if (!ready.load() || !Active(key)) return;
+            if (!ready.load() || !Active(key) || !g_autoReqLogging.load()) return;
             const auto client = screens::client.load();
             uintptr_t game = 0;
             const auto window = menupresent::window.load();
@@ -3165,209 +3150,64 @@ namespace
             }
             Identity source;
             const auto now = GetTickCount64();
-            Result offer;
-            bool candidate = false, advancing = false;
-            const auto signal = Observe(client, game, delivery, source, [&]
-            {
-                const auto kind = Decode(routes[index], delivery);
-                uintptr_t packet = 0;
-                if (kind == Signal::Form && round.phase != Phase::Retired && screens::Read(delivery.shared, packet))
-                {
-                    advancing = ServerAdvancing(packet);
-                    candidate = !advancing && !source.queue.state && round.phase == Phase::Pair &&
-                        round.Continue(source.Token(), version, now) && Focused() && screens::AllowsShortcuts() &&
-                        ReadResult(packet, 0x30, 0x38, offer);
-                }
-                return kind;
+            const auto signal = Observe(client, game, delivery, source, [&] {
+                return Decode(routes[index], delivery);
             });
-            if (signal == Signal::Rejected || !Active(key) || version != epoch.load())
+            if (!Active(key) || version != epoch.load()) return;
+            if (signal == Signal::Rejected)
             {
-                Cancel("stage=receive decision=unstable");
+                kAutoReqTrace.Note("stage=receive decision=session-or-route-rejected", now - started.load());
                 return;
             }
+            if (source.queue.state)
+            {
+                kAutoReqTrace.Note("stage=receive decision=queue-active", now - started.load());
+                return;
+            }
+            // Observe DeathInfo immediately, even when the game never shows
+            // an overview. It cannot alone prove a permanent elimination.
             Record(signal, now - started.load());
-            if (signal == Signal::Dimension)
-            {
-                saved.Cancel();
-                round.Transition();
-                return;
-            }
-            if (signal == Signal::Ignored || round.phase == Phase::Retired) return;
-            if (advancing)
-            {
-                round.Retire();
-                kAutoReqTrace.Note("stage=result decision=server-advancing", now - started.load());
-                return;
-            }
-            if (signal == Signal::Transfer)
-            {
-                Cancel("stage=receive decision=invalidated");
-                return;
-            }
-            if (round.phase == Phase::Idle && signal != Signal::Subtitle) return;
-            if (source.queue.state || !Focused() || !screens::AllowsShortcuts() ||
-                (round.Pending() && !round.Continue(source.Token(), version, now)))
-            {
-                Cancel("stage=receive decision=not-eligible");
-                return;
-            }
-            round.ExpireHint(now);
-            if (signal == Signal::Subtitle)
-                round.Start(source.Token(), version, delay.load(), now);
-            else if (signal == Signal::Title && round.phase == Phase::Subtitle)
-                round.phase = Phase::Pair;
-            else if (candidate && round.presentation.Capture(client) && round.Offer(offer, now))
-            {
-                const auto elapsed = now - round.subtitle;
-                switch (offer.game)
-                {
-                case Game::SkyWars: kAutoReqTrace.Note("stage=result decision=skywars-spectator", elapsed); break;
-                case Game::BedWars: kAutoReqTrace.Note("stage=result decision=bedwars-spectator", elapsed); break;
-                case Game::SurvivalGames: kAutoReqTrace.Note("stage=result decision=survival-games-spectator", elapsed); break;
-                default: round.Retire(); break;
-                }
-            }
-            else Cancel("stage=receive decision=unexpected");
-        }
-
-        bool Intact()
-        {
-            std::unique_lock lock(routeCheck, std::try_to_lock);
-            if (!lock || !ready.load()) return false;
-            for (const auto& hook : hooks)
-                if (!hook.verified || !nametag::Matches(reinterpret_cast<uintptr_t>(hook.target),
-                    hook.patch.data(), hook.patch.size())) return false;
-            return autoreq::profile::Matches(g_gameModuleBase) && autoreq::overview::Matches(g_gameModuleBase);
+            if (signal == Signal::Death || signal == Signal::Spectator)
+                kAutoReqTrace.Note("stage=terminal decision=final-elimination-unverified", now - started.load());
+            else if (signal == Signal::Dimension)
+                kAutoReqTrace.Note("stage=variant decision=probe-unbound", now - started.load());
         }
 
         void Update(uintptr_t game, uintptr_t caller)
         {
-            using namespace autoreq::overview;
-            const auto key = revision.load(), version = epoch.load();
-            if (!key && !ready.load()) return;
-            // Keep the installed receive profile alive through final validation
-            // and the synchronous action, including a reentrant update.
-            callbacks.fetch_add(1);
-            struct Exit { ~Exit() { callbacks.fetch_sub(1); } } exit;
+            const auto key = revision.load();
+            if (!key || ready.load() || !g_autoReqLogging.load() || requested.load()) return;
             const auto host = menupresent::window.load();
-            if (!host || GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId())
-            {
-                epoch.fetch_add(1);
-                return;
-            }
-            if (ready.load() && !round.Pending()) return;
-            if (!g_autoReqExactBuild || !g_minecraftGameUpdateReplacementVerified || !Active(key) || !Focused() ||
+            if (!host || GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId() ||
+                !g_autoReqExactBuild || !g_minecraftGameUpdateReplacementVerified || !Active(key) || !Focused() ||
                 caller != g_gameModuleBase + fpsprofile::kUpdateCallerRva +
                     fpsprofile::kUpdateCallOffset + fpsprofile::kUpdateCallLength ||
                 !nametag::Matches(g_gameModuleBase + fpsprofile::kMinecraftGameUpdateRva,
                     g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size()) ||
                 !nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
-                    fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()))
-            {
-                if (round.Pending()) Cancel("stage=update decision=inactive");
-                return;
-            }
-            const auto client = screens::client.load();
+                    fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size())) return;
+            static ULONGLONG next = 0;
             const auto now = GetTickCount64();
+            if (now < next) return;
+            next = now + 1000;
+            const auto client = screens::client.load();
             Identity source;
-            if (!ready.load())
+            bool local = false;
+            if (autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, game, local) &&
+                source.Read(client, game) && source.queue.Read(game) && !source.queue.state &&
+                source.Same(client, game) && Active(key))
             {
-                static ULONGLONG next = 0;
-                if (requested.load() || now < next) return;
-                next = now + 1000;
-                bool local = false;
-                if (autoreq::profile::Matches(g_gameModuleBase) && AutoReqClientEligible(client, game, local) &&
-                    source.Read(client, game) && source.queue.Read(game) && !source.queue.state &&
-                    source.Same(client, game) && Active(key))
-                    requested.store(host);
-                return;
+                // A matching guarded sender is read-only evidence. It does
+                // not grant an owned origin or permit invoking the service.
+                using namespace autoreq::profile;
+                Readiness readiness;
+                const auto evidence = autoreq::profile::Inspect(client, game, true, &readiness);
+                if (evidence != Evidence::SessionMatched || !source.Same(client, game) || !Active(key)) return;
+                if (readiness.PrerequisitesMatch(evidence))
+                    kAutoReqTrace.Note("stage=owner decision=sender-seen-invocation-unbound");
+                else kAutoReqTrace.Note("stage=owner decision=sender-or-queue-unverified");
+                requested.store(host);
             }
-            if (!source.Read(client, game) || !source.queue.Read(game) || source.queue.state ||
-                !round.Continue(source.Token(), version, now))
-            {
-                Cancel("stage=update decision=expired-or-busy");
-                return;
-            }
-            if (round.phase == Phase::Subtitle || round.phase == Phase::Pair)
-            {
-                if (!screens::AllowsShortcuts() || !source.Same(client, game))
-                    Cancel("stage=update decision=controls");
-                else round.ExpireHint(now);
-                return;
-            }
-            // Defer controller access during initialization, never the checks
-            // on the underlying gameplay stack and single expected push.
-            if (round.phase == Phase::Opening && now - round.received < kPresentationMs)
-            {
-                screens::SceneState scene;
-                if (round.presentation.Observe(client, scene, true) == Presentation::State::Blocked)
-                {
-                    switch (round.presentation.step)
-                    {
-                    case Presentation::Step::Stack: Cancel("stage=update decision=stack"); break;
-                    case Presentation::Step::Prefix: Cancel("stage=update decision=stack-changed"); break;
-                    case Presentation::Step::Gameplay: Cancel("stage=update decision=controls"); break;
-                    case Presentation::Step::Form: Cancel("stage=update decision=screen-changed"); break;
-                    case Presentation::Step::Stability: Cancel("stage=update decision=unstable"); break;
-                    }
-                }
-                else if (!source.Same(client, game)) Cancel("stage=update decision=changed");
-                return;
-            }
-            Screen screen;
-            if (!screen.Read(client, round.result, round.presentation, round.phase == Phase::Opening))
-            {
-                if (round.phase != Phase::Opening || round.controller ||
-                    screen.check != Screen::Check::Awaiting || !source.Same(client, game))
-                {
-                    switch (screen.check)
-                    {
-                    case Screen::Check::Stack: Cancel("stage=update decision=stack"); break;
-                    case Screen::Check::Awaiting: Cancel("stage=update decision=screen-changed"); break;
-                    case Screen::Check::Controller: Cancel("stage=update decision=controller"); break;
-                    case Screen::Check::Model: Cancel("stage=update decision=model"); break;
-                    case Screen::Check::State: Cancel("stage=update decision=answered-or-closing"); break;
-                    case Screen::Check::Template: Cancel("stage=update decision=template"); break;
-                    default: Cancel("stage=update decision=form-changed"); break;
-                    }
-                }
-                return;
-            }
-            if (!source.Same(client, game)) { Cancel("stage=update decision=changed"); return; }
-            if (screen.opening)
-            {
-                if (round.controller && round.controller != screen.controller)
-                    Cancel("stage=update decision=controller-changed");
-                else round.controller = screen.controller;
-                return;
-            }
-            if (!round.Due(screen.controller, now)) return;
-
-            const auto permission = saved.Take(round.generation + 1, round.delay,
-                round.received + round.delay * 1000ULL + autoreq::kDispatchWindowMs);
-            if (!permission) return;
-            if (!*permission) { Cancel("stage=selection decision=refused"); return; }
-            Pin pin;
-            Screen current;
-            if (!Intact() || !pin.Acquire(screen.owner) || !screen.Mapped(g_gameModuleBase))
-            {
-                Cancel("stage=selection decision=mapping-refused");
-                return;
-            }
-            if (!current.Read(client, round.result, round.presentation) || current.controller != screen.controller ||
-                !source.Same(client, game) || !Focused() || !ready.load() || !Active(key) || version != epoch.load() ||
-                !round.Continue(source.Token(), version, GetTickCount64()))
-            {
-                Cancel("stage=selection decision=refused");
-                return;
-            }
-            const auto elapsed = GetTickCount64() - round.received;
-            round.Retire();
-            kAutoReqTrace.Note("stage=selection decision=new-game", elapsed);
-            const bool selected = SelectNewGame(g_gameModuleBase, screen);
-            const bool same = source.Same(client, game);
-            if (selected && same) kAutoReqTrace.Note("stage=selection decision=answered", elapsed);
-            else kAutoReqTrace.Note("stage=selection decision=unconfirmed", elapsed);
         }
 
         template<size_t Index>
@@ -3549,30 +3389,252 @@ namespace
         }
     }
 
+    std::atomic<uintptr_t> g_sneakOptions{0};
+    std::wstring CurrentSneakPath(uintptr_t options);
+
+    std::atomic<bool> g_packsEnabled{false};
+    std::atomic<bool> g_packSettingsReady{false};
+    std::atomic<unsigned> g_packGeneration{1};
     packs::Request g_packRequest;
     packs::Runtime g_packRuntime;
     std::atomic<bool> g_packApplying{false};
+    std::atomic<bool> g_packSaveUnconfirmed{false};
+
+    struct PackBaseline
+    {
+        unsigned generation{};
+        uintptr_t options{};
+        std::wstring path;
+        packs::Selection selection;
+        std::optional<packs::SavedSelection> pending;
+        std::atomic<bool> requested{false};
+
+        bool Current() const
+        {
+            return generation == g_packGeneration.load() && g_packsEnabled.load() &&
+                options && options == g_sneakOptions.load() && CurrentSneakPath(options) == path;
+        }
+    };
+    std::mutex g_packBaselineMutex;
+    std::shared_ptr<PackBaseline> g_packBaseline;
+    packs::SavedSelection g_nativeSelection;
+    // The following context is confined to the verified game window thread.
+    struct PackContext
+    {
+        packs::native::Session session;
+        uintptr_t general{};
+        unsigned generation{};
+        ULONGLONG checked{}, moved{}, saving{};
+    } g_packContext;
+
+    // Only reconsider the generated branch when the native pregame test failed.
+    // Scope the exception to the one controller, owner and window thread.
+    bool __fastcall NativePackGate(uintptr_t owner, packs::native::Gate gate, uintptr_t caller, uintptr_t callback) noexcept
+    {
+        using namespace packs::native;
+        try
+        {
+            const auto host = menupresent::window.load();
+            if (!g_packSettingsReady.load() || !g_packsEnabled.load() || g_workerState != WorkerActive ||
+                !host || GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId() || !MenuFocused(host) ||
+                g_menuOpen.load() || g_packApplying.load() || !g_autoReqExactBuild) return false;
+            auto& context = g_packContext;
+            const auto now = GetTickCount64();
+            if (!context.checked || now - context.checked > 1000 || context.generation != g_packGeneration.load() ||
+                !context.session.Current() || !Owned(owner, context.session.client)) return false;
+            std::unique_lock lock(g_packBaselineMutex, std::try_to_lock);
+            if (!lock || !g_packBaseline || !g_packBaseline->Current() ||
+                !packs::profile::Matches(g_gameModuleBase)) return false;
+            const auto manager = context.session.manager;
+            if (gate == Gate::Available || gate == Gate::Selected || gate == Gate::Move)
+            {
+                if (!Global(owner, manager)) return false;
+                if (gate == Gate::Selected) return true;
+                uintptr_t controller{};
+                if (!Field(callback, 8, controller) || controller != owner) return false;
+                if (gate == Gate::Available)
+                    return caller == g_gameModuleBase + 0x692DA20 && screens::Type(callback, 0x105769B0);
+                if (!screens::Type(callback, 0x10576A88)) return false;
+                context.moved = now;
+                g_packSaveUnconfirmed.store(true);
+                if (!g_packBaseline->requested.exchange(true)) g_fpsCounter.RequestSettingsPoll();
+                return true; // Observe only. The native action still makes its own decision.
+            }
+            if (!context.moved || now - context.moved > 300000 || !g_packBaseline->pending) return false;
+            const auto& file = g_packBaseline->selection.file;
+            if (gate == Gate::Exit)
+            {
+                uintptr_t general{};
+                uint32_t type{};
+                uint16_t flags{};
+                if (!screens::Type(owner, 0x1055B2B0) || !Field(owner, 0xDB0, type) || type ||
+                    !Field(owner, 0x1089, flags) || flags || !Field(owner, 0x14E0, general) ||
+                    !Owned(general, context.session.client) || !Selection(general, manager, file)) return false;
+                context.general = general;
+                return true;
+            }
+            if (gate != Gate::Save || caller != g_gameModuleBase + 0x66491C5 ||
+                owner != context.general || !Selection(owner, manager, file)) return false;
+            context.general = 0;
+            context.moved = 0;
+            context.saving = now;
+            // Keep the verified parent directories pinned. Release only the
+            // read guard just before Minecraft opens the selection for output.
+            g_packBaseline->pending->reader.close();
+            // Leave D61 clear. The original controller serializes synchronously.
+            // A later game update performs the existing loader preflight.
+            g_packRequest.client = context.session.client;
+            g_packRequest.phase.store(packs::Phase::Requested);
+            g_packApplying.store(true);
+            return true;
+        }
+        catch (...) { return false; }
+    }
+
+    // Only the settings poller scans manifests and opens selection files.
+    void PollNativePacks()
+    {
+        using packs::Phase;
+        const auto phase = g_packRequest.phase.load();
+        if (phase == Phase::Written || phase == Phase::Requested) return;
+        g_nativeSelection.Release();
+        if (phase == Phase::Resuming) return;
+        std::shared_ptr<PackBaseline> previous;
+        {
+            std::lock_guard lock(g_packBaselineMutex);
+            previous = g_packBaseline;
+        }
+        if (phase == Phase::Save)
+        {
+            try
+            {
+                if (previous && previous->Current())
+                {
+                    auto selection = packs::GuardNativeChange(packs::Roaming(), previous->selection, [] {
+                        return g_workerState != WorkerActive || !g_packsEnabled.load();
+                    }, previous->path);
+                    if (previous->Current())
+                    {
+                        g_nativeSelection = std::move(selection);
+                        g_packSaveUnconfirmed.store(false);
+                        g_packRequest.phase.store(Phase::Written);
+                        return;
+                    }
+                }
+            }
+            catch (...) {}
+            g_packRequest.phase.store(Phase::Refused);
+            return;
+        }
+        if (phase != Phase::Idle)
+        {
+            ++g_packGeneration;
+            g_packRequest.phase.store(Phase::Idle);
+            g_packApplying.store(false);
+        }
+        // Drop stale read guards before scanning a new account or session.
+        if (previous && !previous->Current())
+        {
+            std::lock_guard lock(g_packBaselineMutex);
+            if (g_packApplying.load()) return;
+            g_packBaseline.reset();
+            previous.reset();
+        }
+        std::shared_ptr<PackBaseline> next;
+        try
+        {
+            if (g_packsEnabled.load() && g_packSettingsReady.load())
+            {
+                if (previous && previous->Current())
+                {
+                    if (previous->requested.load() && !previous->pending)
+                    {
+                        auto pending = packs::PrepareNativeSave(previous->selection);
+                        std::lock_guard lock(g_packBaselineMutex);
+                        if (!g_packApplying.load() && previous->Current())
+                            previous->pending = std::move(pending);
+                    }
+                    return;
+                }
+                auto candidate = std::make_shared<PackBaseline>();
+                candidate->generation = g_packGeneration.load();
+                candidate->options = g_sneakOptions.load();
+                candidate->path = CurrentSneakPath(candidate->options);
+                if (candidate->path.empty()) throw packs::ScanError{};
+                candidate->selection = packs::Scan(packs::Roaming(), candidate->path);
+                const auto& file = candidate->selection.file;
+                if (candidate->selection.ready && candidate->Current() && sneak::SameOptionsPath(candidate->path,
+                    file.substr(0, file.find_last_of(L'\\') + 1) + L"options.txt")) next = std::move(candidate);
+            }
+        }
+        catch (...) {}
+        std::lock_guard lock(g_packBaselineMutex);
+        if (!g_packApplying.load()) g_packBaseline = std::move(next);
+    }
 
     void UpdatePacks(uintptr_t game, uintptr_t caller)
     {
         using packs::Phase;
         auto& request = g_packRequest;
         auto phase = request.phase.load();
-        if (phase != Phase::Requested && phase != Phase::Written && phase != Phase::Resuming) return;
         if (caller != g_gameModuleBase + fpsprofile::kUpdateCallerRva +
             fpsprofile::kUpdateCallOffset + fpsprofile::kUpdateCallLength) return;
         const char* reason = "packs-session-changed";
         const HWND host = menupresent::window.load();
-        uintptr_t instance{};
-        const bool valid = g_autoReqExactBuild && g_workerState == WorkerActive &&
-            host && GetWindowThreadProcessId(host, nullptr) == GetCurrentThreadId() &&
+        if (!host || GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId()) return;
+        auto& context = g_packContext;
+        const auto now = GetTickCount64();
+        const bool active = g_autoReqExactBuild && g_workerState == WorkerActive &&
             nametag::Matches(g_gameModuleBase + fpsprofile::kUpdateCallerRva,
                 fpsprofile::kUpdateCaller.data(), fpsprofile::kUpdateCaller.size()) &&
             nametag::Matches(g_gameModuleBase + fpsprofile::kMinecraftGameUpdateRva,
-                g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size()) &&
-            request.client == screens::client.load() && screens::Type(request.client, screens::kClientVtableRva) &&
-            screens::Read(request.client + screens::kClientGameOffset, instance) && instance == game &&
-            (phase == Phase::Resuming || (g_menuOpen.load() && MenuFocused(host) && screens::AllowsShortcuts()));
+                g_minecraftGameUpdateReplacement.data(), g_minecraftGameUpdateReplacement.size());
+        if (phase == Phase::Idle)
+        {
+            if (!active || !g_packsEnabled.load() || !g_packSettingsReady.load())
+            {
+                if (context.moved)
+                {
+                    ++g_packGeneration;
+                    g_fpsCounter.RequestSettingsPoll();
+                }
+                context = {};
+                return;
+            }
+            if (context.generation != g_packGeneration.load()) context = {};
+            if (context.checked && (!context.session.Current() || now - context.checked > 1000 ||
+                (context.moved && (now - context.moved > 300000 || screens::AllowsShortcuts()))))
+            {
+                ++g_packGeneration;
+                context = {};
+                g_fpsCounter.RequestSettingsPoll();
+            }
+            if (context.checked && now - context.checked < 500) return;
+            if (!context.session.Read(game) || !g_packRuntime.CanOpenSettings(g_gameModuleBase, game, reason))
+            {
+                if (context.checked) ++g_packGeneration;
+                context = {};
+                return;
+            }
+            context.checked = now;
+            context.generation = g_packGeneration.load();
+            return;
+        }
+        if (phase != Phase::Requested && phase != Phase::Written && phase != Phase::Resuming) return;
+        bool valid = active && context.session.game == game && context.session.Current() &&
+            context.session.client == request.client;
+        if (phase != Phase::Resuming)
+        {
+            valid = valid && g_packsEnabled.load() && context.generation == g_packGeneration.load() &&
+                context.saving && now - context.saving < 60000 && !g_menuOpen.load() && MenuFocused(host);
+            if (valid && phase == Phase::Requested && !screens::AllowsShortcuts()) return;
+            if (valid)
+            {
+                std::unique_lock lock(g_packBaselineMutex, std::try_to_lock);
+                if (!lock) return;
+                valid = screens::AllowsShortcuts() && g_packBaseline && g_packBaseline->Current();
+            }
+        }
         const auto next = valid ? g_packRuntime.Advance(request, g_gameModuleBase, game, reason) :
             (phase == Phase::Resuming ? Phase::TimedOut : Phase::Refused);
         if (next == phase) return;
@@ -3594,7 +3656,7 @@ namespace
         if (original != nullptr)
         {
             original(game);
-            if (g_packApplying.load()) UpdatePacks(reinterpret_cast<uintptr_t>(game), reinterpret_cast<uintptr_t>(_ReturnAddress()));
+            if (g_packApplying.load() || g_packsEnabled.load()) UpdatePacks(reinterpret_cast<uintptr_t>(game), reinterpret_cast<uintptr_t>(_ReturnAddress()));
             hiveevents::Update(reinterpret_cast<uintptr_t>(game), reinterpret_cast<uintptr_t>(_ReturnAddress()));
         }
         InterlockedDecrement(&g_fpsHookCallbacks);
@@ -4293,7 +4355,7 @@ namespace
         // A combined Custom/native hold can outlive a binding change. Keep
         // responsibility for cleanup until the native key release arrives.
         bool physicalHold = false;
-        WPARAM native = VK_SHIFT;
+        WPARAM native = 0;
 
         static bool IsDown(const MSG& message)
         {
@@ -4314,7 +4376,10 @@ namespace
             const bool down = IsDown(message);
             // Alt can change an ordinary press's matching release into a system key-up.
             if (!down && message.message != WM_KEYUP && message.message != WM_SYSKEYUP) return false;
-            if (message.wParam == native)
+            // Native toggle mode owns its own edges. GetKeyState reports
+            // this very down, not a second, independent physical hold.
+            if (trigger == native) physicalDown = false;
+            else if (message.wParam == native)
             {
                 if (physicalHold && !latched)
                 {
@@ -4350,6 +4415,31 @@ namespace
             return Consume(message);
         }
     };
+
+    std::wstring CurrentSneakPath(uintptr_t options)
+    {
+        if (!options || !g_autoReqExactBuild) return {};
+        constexpr unsigned char setter[] = {0x48, 0x8D, 0xB9, 0x70, 0x1A, 0, 0, 0x48, 0x89, 0x55, 0xB8};
+        constexpr unsigned char load[] = {0x48, 0x8B, 0x9E, 0x80, 0x1A, 0, 0, 0x48, 0x83, 0xBE, 0x88, 0x1A, 0, 0, 0x10};
+        constexpr unsigned char save[] = {0x48, 0x8B, 0xBE, 0x80, 0x1A, 0, 0, 0x48, 0x83, 0xBE, 0x88, 0x1A, 0, 0, 0x10};
+        fov::Target current;
+        float values[5]{};
+        if (!screens::Slot(g_gameModuleBase, fov::kOptionsVtableRva, 0x90, 0x3833720) ||
+            !screens::Code(g_gameModuleBase, 0x3833744, setter) || !screens::Code(g_gameModuleBase, 0x383386E, load) ||
+            !screens::Code(g_gameModuleBase, 0x3835B65, save) || !ReadVerifiedTarget(options, current, values)) return {};
+        return sneak::ReadOptionsPath(options, ReadPrivateMemory);
+    }
+
+    sneak::Binding CurrentSneakBinding()
+    {
+        const auto options = g_sneakOptions.load();
+        const auto path = CurrentSneakPath(options);
+        if (path.empty()) return {0, sneak::Problem::Profiles};
+        const auto binding = sneak::LoadCurrentBinding(path);
+        if (options != g_sneakOptions.load() || CurrentSneakPath(options) != path)
+            return {0, sneak::Problem::Profiles};
+        return binding;
+    }
 
     std::atomic<sneak::Binding> g_sneakBinding{};
     std::atomic<bool> g_sneakStatusChanged{false};
@@ -4474,7 +4564,7 @@ namespace
 
     bool SneakBindingAvailable(int key, const ZoomConfig& config)
     {
-        if (!key || config.sneakKey == key) return false;
+        if (!key || (config.useCustomKey && config.sneakKey == key)) return false;
         for (const int shortcut : {config.zoomKey, config.menuKey, config.nametagKey,
             config.alwaysDayKey, config.fullBrightKey, config.exitKey})
             if (shortcut == key) return false;
@@ -4504,7 +4594,7 @@ namespace
             if (g_sneakArmed.load()) g_sneakArmed.store(!g_sneak.Release());
             return;
         }
-        const WPARAM trigger = g_zoomConfig.sneakKey;
+        const WPARAM trigger = g_zoomConfig.useCustomKey ? g_zoomConfig.sneakKey : native;
         if (g_sneak.game == game && g_sneak.thread == owner && g_sneak.trigger == trigger &&
             g_sneak.input.native == WPARAM(native)) return;
         if (!g_sneak.Release()) return;
@@ -4795,7 +4885,8 @@ namespace
             vk == VK_LWIN || vk == VK_RWIN || (vk == VK_TAB &&
                 ((GetAsyncKeyState(VK_LMENU) | GetAsyncKeyState(VK_RMENU)) & 0x8000))) return false;
         const bool open = g_menuOpen.load();
-        if (open && (!menupresent::drawing.load() || !menupresent::presentedMenu.Read().geometry)) return false;
+        if (open && (!menupresent::drawing.load() ||
+            (!menupresent::presentedMenu.Read().geometry && !IsMenuShortcut(vk) && vk != VK_ESCAPE))) return false;
         if (!open && (!IsMenuShortcut(vk) || !MenuHostReady())) return false;
         if (!focused || !screens::AllowsShortcuts()) return false;
         if (g_menuKeysPending.size() >= 64) return false;
@@ -4958,15 +5049,16 @@ namespace
             const uintptr_t valueAddress = g_zoom.target.pattern + sizeof(float) * 2;
             // Serialize arrival and departure writes with incoming notches.
             std::unique_lock limitLock(g_zoomWheelMutex, std::defer_lock);
-            const LONG arriving = WheelLimitDirection(nextValue, g_zoom.presetValue);
-            const LONG previous = WheelLimitDirection(g_zoom.displayedValue, g_zoom.presetValue);
-            if (!g_zoom.restoring && (arriving || previous || g_zoom.retainedPresetStop))
+            const LONG arriving = WheelLimitDirection(nextValue, g_zoom);
+            const LONG previous = WheelLimitDirection(g_zoom.displayedValue, g_zoom);
+            if (!g_zoom.restoring && (arriving || previous || g_zoom.transition == ZoomTransition::Wheel))
             {
                 limitLock.lock();
                 // A reversal queued since the last drain supersedes this endpoint.
                 // Leave the displayed FOV unchanged for the next validated drain.
                 if (arriving && arriving != previous && QueuedReversalLocked(arriving)) return;
-                if (EnteringDeeperZoom(g_zoom) && QueuedReversalLocked(1)) return;
+                if (g_zoom.transition == ZoomTransition::Wheel &&
+                    QueuedReversalLocked(nextValue < g_zoom.displayedValue ? 1 : -1)) return;
             }
             if (!CompareExchangeFloat(valueAddress, g_zoom.displayedValue, nextValue))
             {
@@ -4974,7 +5066,6 @@ namespace
                 return;
             }
             g_zoom.displayedValue = nextValue;
-            g_zoom.retainedPresetStop = false;
             if (limitLock.owns_lock())
             {
                 PublishWheelLimitLocked(g_zoom);
@@ -5345,87 +5436,12 @@ namespace
     std::mutex g_liveSettingsMutex;
     std::optional<LiveSettings> g_pendingSettings;
 
-    std::atomic<bool> g_scanPacks{false};
-    std::optional<packs::Selection> g_pendingPacks;
-    packs::Selection g_packSelection, g_requestedPacks;
-    packs::SavedSelection g_writtenPacks;
-    std::vector<std::wstring> g_packFolders;
-    int g_packFocus = -1;
-    uint64_t g_packRevision = 0;
-
-    // Called after the update hook and settings poller drain. A late update can
-    // refuse a saved request after the poller has already stopped.
-    bool RestoreUndispatchedPacks(packs::Phase phase, const packs::Selection& before, packs::SavedSelection& written)
-    {
-        written.Release();
-        return (phase == packs::Phase::Written || phase == packs::Phase::Refused) &&
-            packs::Restore(before, written);
-    }
-
-    // This poller owns all manifest reads, JSON and selection changes during operation.
-    void PollPacks()
-    {
-        using packs::Phase;
-        auto phase = g_packRequest.phase.load();
-        if (phase == Phase::Requested || phase == Phase::Written) return;
-        // The game publishes its next phase after returning from the loader.
-        // Release the read guard on this thread, including on refusal or failure.
-        g_writtenPacks.Release();
-        if (phase == Phase::Resuming) return;
-        if (phase == Phase::Idle && !g_scanPacks.exchange(false)) return;
-        const auto root = packs::Roaming();
-        const wchar_t* saveError = L"Selection changed or could not be saved";
-        if (phase == Phase::Save)
-        {
-            try
-            {
-                if (g_workerState == WorkerActive)
-                {
-                    g_writtenPacks = packs::Save(root, g_requestedPacks, [] {
-                        return g_workerState != WorkerActive || !g_menuOpen.load();
-                    });
-                    g_packRequest.phase.store(Phase::Written);
-                    return;
-                }
-            }
-            catch (const packs::TextureError&) { saveError = L"Cannot load pack textures   /   Check PNG files and size"; }
-            catch (const packs::ScanError&) { saveError = L"Pack scan failed or changed   /   Try again"; }
-            catch (...) {}
-        }
-        packs::Selection result;
-        try
-        {
-            const bool recover = (phase == Phase::Refused || phase == Phase::Failed) && !g_writtenPacks.bytes.empty();
-            const bool restored = recover && packs::Restore(g_requestedPacks, g_writtenPacks);
-            result = packs::Scan(root);
-            if (phase == Phase::Finished) result.status = L"Graphics resumed   /   Check textures";
-            if (phase == Phase::Refused) result.status = L"Cannot switch here   /   Check game status";
-            if (phase == Phase::Save && result.ready) result.status = saveError;
-            if (phase == Phase::Failed || phase == Phase::TimedOut)
-            {
-                result.ready = false;
-                result.status = L"Reload failed   /   Restart Minecraft";
-            }
-            if (recover && !restored) result.status = L"Check saved packs in Global Resources";
-        }
-        catch (...) { result.status = L"Pack selection unavailable"; }
-        std::lock_guard lock(g_liveSettingsMutex);
-        if (phase == Phase::Idle && g_packApplying.load()) return;
-        g_pendingPacks = std::move(result);
-        if (phase != Phase::Idle)
-        {
-            g_writtenPacks = {};
-            g_requestedPacks = {};
-            g_packRequest.phase.store(Phase::Idle);
-        }
-    }
-
     void PollLiveSettings(const std::wstring& path)
     {
         hiveevents::saved.BeforePoll();
-        PollPacks();
+        PollNativePacks();
         // Native bindings can change independently of the toolkit INI.
-        PollSneakBinding([] { return sneak::LoadBinding(); });
+        PollSneakBinding(CurrentSneakBinding);
         static WIN32_FILE_ATTRIBUTE_DATA previous{};
         static unsigned int previousRevision = 0;
         static bool initialized = false;
@@ -5480,7 +5496,8 @@ namespace
     {
         // The build compatibility policy is determined once, during startup.
         next.allowUnsupportedGameVersion = g_zoomConfig.allowUnsupportedGameVersion;
-        if (next.sneakKey != g_zoomConfig.sneakKey)
+        if (next.useCustomKey != g_zoomConfig.useCustomKey) ResetSneak();
+        else if (next.useCustomKey && next.sneakKey != g_zoomConfig.sneakKey)
         {
             std::lock_guard lock(g_sneakMutex);
             const bool gameplay = g_sneak.input.physicalHold && g_sneak.Eligible();
@@ -5515,7 +5532,8 @@ namespace
             const int perspective = nametag::Perspective(g_zoom.target.options);
             float previous = 0;
             retarget = ZoomFovForPerspective(g_zoomConfig, perspective, previous) &&
-                ZoomFovForPerspective(next, perspective, target) && target != previous;
+                ZoomFovForPerspective(next, perspective, target) &&
+                (target != previous || next.minimumFov != g_zoomConfig.minimumFov);
         }
         g_zoomConfig = next;
         g_liveDetachKey.store(next.exitKey);
@@ -5550,23 +5568,6 @@ namespace
         {
             std::unique_lock lock(g_liveSettingsMutex, std::try_to_lock);
             if (!lock.owns_lock()) return;
-            if (g_pendingPacks)
-            {
-                g_packSelection = std::move(*g_pendingPacks);
-                g_packFolders = g_packSelection.Rows();
-                ++g_packRevision;
-                g_packFocus = -1;
-                g_packApplying.store(false);
-                g_pendingPacks.reset();
-                if (g_menuNavigation.page == Page::Packs)
-                {
-                    if (g_menuDrag && g_menuDrag->maxScroll) FinishMenuDrag();
-                    g_menuNavigation.packRows = int(g_packFolders.size());
-                    SetMenuScroll(0);
-                    g_menuOverlay.Invalidate();
-                    g_menuDirty = true;
-                }
-            }
             settings = std::exchange(g_pendingSettings, std::nullopt);
         }
         if (g_workerState == WorkerClosing || !settings || settings->revision != g_settingsRevision.load()) return;
@@ -5591,6 +5592,8 @@ namespace
             0, autoreq::kMaxDelaySeconds, 1};
         case BlurEnabled: return {L"ClientMenu", L"BackgroundBlurEnabled", double(g_blurEnabled), 0, 1, 0};
         case BlurStrength: return {L"ClientMenu", L"BackgroundBlurStrength", double(g_menuBlur), 0, kMaxBlur, 1};
+        case MenuMinimumFov: return {L"Zoom", L"MinimumFov", config.minimumFov, kZoomMinimumFov, kZoomMaximumFov, 1};
+        case UseCustomKey: return {L"ToggleSneak", L"UseCustomKey", double(config.useCustomKey), 0, 1, 0};
         case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
         case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
         case MenuEaseStrength: return {L"Zoom", L"EaseOutStrength", config.easeOutStrength, 1, 10, 1};
@@ -5659,6 +5662,8 @@ namespace
         {
         case BlurEnabled: g_blurEnabled = next != 0; break;
         case BlurStrength: g_menuBlur = static_cast<int>(next); break;
+        case MenuMinimumFov: nextConfig.minimumFov = static_cast<float>(next); break;
+        case UseCustomKey: nextConfig.useCustomKey = next != 0; break;
         case MenuFirstFov: nextConfig.firstPersonFov = static_cast<float>(next); break;
         case MenuThirdFov: nextConfig.thirdPersonFov = static_cast<float>(next); break;
         case MenuTransition: nextConfig.transitionDurationMs = static_cast<ULONGLONG>(next); break;
@@ -5958,7 +5963,7 @@ namespace
     void ActivateMenuControl(Control control)
     {
         if (!Available(control)) return;
-        const bool toggle = Grid(g_menuNavigation.page) && control > Avatar && control < MenuPacks;
+        const bool toggle = Grid(g_menuNavigation.page) && control > Avatar && control <= MenuPacks;
         const bool before = toggle && MenuView().enabled[control];
         if (toggle) g_homeMotion.Press(control, ZoomTimeMs());
         const MenuSetting setting = SettingForRow(control);
@@ -5974,10 +5979,21 @@ namespace
         case MenuFps:
             if (g_menuFpsReady) SaveMenuNumber(control, !g_menuFpsEnabled);
             break;
-        case MenuSneak: case SneakEnabled: g_sneakEnabled = !g_sneakEnabled; ResetSneak(); break;
-        case MenuPacks: g_menuNavigation.Show(Page::Packs); break;
-        case MenuAutoReq: SaveMenuNumber(AutoReqEnabled, !g_zoomConfig.autoReq.enabled); break;
-        case BlurEnabled: case AutoReqEnabled: case MenuEaseOut: case MenuShowCurrentFov:
+        case MenuSneak: g_sneakEnabled = !g_sneakEnabled; ResetSneak(); break;
+        case MenuPacks:
+            if (g_packsEnabled.load() || (g_autoReqExactBuild && g_minecraftGameUpdateReplacementVerified &&
+                g_packSettingsReady.load()))
+            {
+                ++g_packGeneration;
+                g_packsEnabled.store(!g_packsEnabled.load());
+                g_fpsCounter.RequestSettingsPoll();
+            }
+            break;
+        case MenuAutoReq:
+            if (SaveMenuNumber(AutoReqEnabled, !g_zoomConfig.autoReq.enabled))
+                Toast(g_zoomConfig.autoReq.enabled ? L"Saved / Exact queue unavailable" : L"Module disabled");
+            return;
+        case UseCustomKey: case BlurEnabled: case AutoReqEnabled: case MenuEaseOut: case MenuShowCurrentFov:
         case MenuInEnabled: case MenuOutEnabled: case MenuNametagHud: case MenuSmoothing:
             SaveMenuNumber(control, !setting.value); break;
         default:
@@ -6255,7 +6271,20 @@ namespace
     {
         const bool open = g_menuOpen.exchange(false);
         if (!open && !menupresent::drawing.load()) return;
-        if (open) DropPendingMenuInput();
+        if (open)
+        {
+            // Keep fresh menu-key edges already observed after an ordinary
+            // close. Retire actions and geometry belonging to the old page.
+            std::deque<QueuedMenuKey> reopen;
+            if (animate)
+                for (const auto& press : g_menuKeysPending)
+                    if (IsMenuShortcut(press.key)) reopen.emplace_back(press.key);
+            DropPendingMenuInput();
+            g_menuKeysPending.swap(reopen);
+            g_menuFeedback.clear();
+            g_menuEditValue.clear();
+            g_toast.clear();
+        }
         if (!animate || !open || g_menuSuspended || !std::atomic_load(&menupresent::pixels) ||
             !FreezeMenuFrame()) ClearMenuFrame();
         if (!open) return;
@@ -6399,20 +6428,13 @@ namespace
         // outgoing until the originating grid has been presented at rest.
         const bool showingGrid = g_displayedPage && Grid(g_displayedPage->view.navigation.page);
         const auto& settings = showingGrid ? g_outgoingPage : g_displayedPage;
-        if (settings && !Grid(settings->view.navigation.page) && !Grid(g_menuNavigation.page) &&
+        if (settings && g_menuNavigation.page != Page::General &&
+            !Grid(settings->view.navigation.page) && !Grid(g_menuNavigation.page) &&
             g_menuNavigation.page != settings->view.navigation.page)
         {
             g_pendingNavigation = g_menuNavigation;
             if (showingGrid) g_menuNavigation = g_displayedPage->view.navigation;
             else g_menuNavigation.Show(settings->view.navigation.parent);
-        }
-        if (g_menuNavigation.page == Page::Packs)
-        {
-            g_menuNavigation.packRows = int(g_packFolders.size());
-            g_packFocus = -1;
-            ++g_packRevision;
-            if (!g_packApplying.load()) g_scanPacks.store(true);
-            g_fpsCounter.RequestSettingsPoll();
         }
         const auto& returning = ChangingMenuPage() ? g_outgoingPage : g_displayedPage;
         const auto source = input.geometry ? input.geometry->page : g_displayedPage ? g_displayedPage->view.navigation.page : Page::Home;
@@ -6457,36 +6479,6 @@ namespace
         g_switchMotion.Resume(g_menuFrameTime, now);
         g_menuFrameTime = now;
         g_menuOpen.store(true);
-    }
-
-    void ActivatePackRow(int row, int move, uint64_t revision)
-    {
-        if (revision != g_packRevision || g_packApplying.load() || !g_packSelection.ready ||
-            row < 0 || row >= int(g_packFolders.size())) return;
-        auto& selection = g_packSelection;
-        if (row == 0)
-        {
-            if (move || selection.order == selection.saved) return;
-            std::lock_guard lock(g_liveSettingsMutex);
-            if (g_pendingPacks || g_scanPacks.load()) return;
-            if (!g_autoReqExactBuild || !g_minecraftGameUpdateReplacementVerified) return;
-            g_requestedPacks = selection;
-            g_packRequest.client = screens::client.load();
-            g_packRequest.phase.store(packs::Phase::Requested);
-            g_packApplying.store(true);
-            g_packFolders.front() = L"Applying packs...   /   Keep this menu open";
-            g_packFocus = 0;
-            SetMenuScroll(0);
-        }
-        else
-        {
-            if (!(move ? selection.Move(row - 1, move) : selection.Toggle(row - 1))) return;
-            g_packFolders = selection.Rows();
-            g_packFocus = row;
-        }
-        ++g_packRevision;
-        g_menuOverlay.Invalidate();
-        g_menuDirty = true;
     }
 
     void ApplyMenuKey(int key, bool fpsReady, const MenuInput& input = menupresent::presentedMenu.Read(),
@@ -6584,38 +6576,6 @@ namespace
                 return;
             }
             g_menuKeyboardSelection = true;
-            if (g_menuNavigation.page == Page::Packs && g_packSelection.ready && !g_packApplying.load() &&
-                !ChangingMenuPage() && !g_pendingNavigation)
-            {
-                if (key == VK_UP || key == VK_DOWN)
-                {
-                    g_packFocus = std::clamp(g_packFocus + (key == VK_DOWN ? 1 : -1), -1, int(g_packFolders.size()) - 1);
-                    const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
-                    const int first = int(layout.scroll / WHEEL_DELTA);
-                    SetMenuScroll(float(std::clamp(first, (std::max)(0, g_packFocus - layout.slots + 1),
-                        (std::max)(0, g_packFocus)) * WHEEL_DELTA));
-                    g_menuHasSelection = true;
-                    g_menuDirty = true;
-                    return;
-                }
-                if (g_packFocus >= 0)
-                {
-                    if (key != VK_APPS && input.FocusedPack(g_packFocus))
-                        ActivatePackRow(g_packFocus, key == VK_LEFT ? -1 : key == VK_RIGHT ? 1 : 0, input.geometry->packRevision);
-                    return;
-                }
-            }
-            // Keep the warning and folder list scrollable on unsupported profiles.
-            if (g_menuNavigation.page == Page::Packs && (key == VK_UP || key == VK_DOWN))
-            {
-                const Layout layout(g_menuSize.cx, g_menuSize.cy, g_menuNavigation, g_menuScroll);
-                const float step = key == VK_DOWN ? float(WHEEL_DELTA) : -float(WHEEL_DELTA);
-                SetMenuScroll(std::clamp(layout.scroll + step, 0.f, float(layout.maxScroll)));
-                g_menuHasSelection = true;
-                g_menuFeedback.clear();
-                g_menuDirty = true;
-                return;
-            }
             if (!g_menuHasSelection)
             {
                 if (key == VK_RETURN || key == VK_APPS) return;
@@ -6667,7 +6627,12 @@ namespace
             g_menuKeysPending.pop_front();
             // Mouse events arrive on the window thread. Apply only the prefix
             // already queued at this press, leaving later clicks in order.
-            if (event.mouseThrough) DrainMenuMouse(event.mouseThrough);
+            if (event.mouseThrough)
+            {
+                const bool open = g_menuOpen.load();
+                DrainMenuMouse(event.mouseThrough);
+                if (open && !g_menuOpen.load() && !IsMenuShortcut(event.key)) continue;
+            }
             // An earlier queued Enter or Escape can start or end the edit.
             const bool color = g_menuOpen.load() && g_menuEditing && g_menuNavigation.Selected() == MainColor;
             const wchar_t character = color && !event.control ? ColorCharacter(event, translate) : 0;
@@ -6698,30 +6663,12 @@ namespace
         };
         const auto binding = g_sneakBinding.load();
 
-        if (view.navigation.page == Page::Packs)
-        {
-            view.packs = g_packFolders;
-            view.packRevision = g_packRevision;
-            view.packFocus = g_packFocus;
-            if (g_packSelection.ready && !g_packApplying.load())
-            {
-                const bool changed = g_packSelection.CanApply();
-                view.canApply = changed && g_autoReqExactBuild && g_minecraftGameUpdateReplacementVerified;
-                if (changed && !view.canApply && !view.packs.empty())
-                    view.packs.front() = L"Switching unavailable on this build";
-                view.packActions.push_back(view.canApply);
-                view.packEnabled.push_back(false); // The first row is an action or status.
-                const auto& order = g_packSelection.order;
-                for (const auto& entry : g_packSelection.entries)
-                {
-                    view.packActions.push_back(entry.supported);
-                    view.packEnabled.push_back(std::find(order.begin(), order.end(), entry.id) != order.end());
-                }
-            }
-            if (view.packs.empty()) view.packs = {L"Looking for pack folders..."};
-        }
-        view.enabled[MenuAutoReq] = g_zoomConfig.autoReq.enabled;
-        view.enabled[SneakEnabled] = view.enabled[MenuSneak] = g_sneakEnabled;
+        view.enabled[MenuPacks] = g_packsEnabled.load();
+        if (g_packSaveUnconfirmed.load()) view.values[MenuPacks] = L"Save unconfirmed";
+        else if (view.enabled[MenuPacks]) view.values[MenuPacks] = L"Use Global Resources";
+        view.values[MenuAutoReq] = g_zoomConfig.autoReq.enabled ? L"Saved on / unavailable" : L"Exact queue unavailable";
+        view.enabled[UseCustomKey] = g_zoomConfig.useCustomKey;
+        view.enabled[MenuSneak] = g_sneakEnabled;
         if (!SneakBindingAvailable(binding.key, g_zoomConfig))
         {
             auto& reason = view.values[MenuSneak];
@@ -6731,7 +6678,8 @@ namespace
             case sneak::Problem::Unreadable: reason = L"Options unreadable"; break;
             case sneak::Problem::Invalid: reason = L"Check Sneak key"; break;
             case sneak::Problem::ToggleCrouch: reason = L"Use Hold to Sneak"; break;
-            case sneak::Problem::Profiles: reason = L"Profiles disagree"; break;
+            case sneak::Problem::NoMatch: reason = L"Active options missing"; break;
+            case sneak::Problem::Profiles: reason = L"Active profile unknown"; break;
             case sneak::Problem::None: reason = L"Shortcut conflict"; break;
             }
         }
@@ -6922,7 +6870,7 @@ namespace
     void UseMenuMouseEvent(const MenuMouseEvent& event)
     {
         const auto& input = event.input;
-        if (g_menuEditing || (input.geometry && input.geometry->session != g_menuSession)) return;
+        if (input.geometry && input.geometry->session != g_menuSession) return;
         if (event.kind == MenuMouseEvent::LeftUp)
         {
             FinishMenuDrag(g_menuDrag && g_menuDrag->maxScroll ? event.y : event.x);
@@ -6930,12 +6878,26 @@ namespace
         }
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
         if (!input.Fits(width, height)) return;
+        const bool press = event.kind == MenuMouseEvent::Left || event.kind == MenuMouseEvent::Right;
+        if (press && !g_menuDrag)
+        {
+            const auto& layout = input.geometry->layout;
+            const float px = ToMenuCoordinate(event.x, width, input.opacity, input.geometry->pose);
+            const float py = ToMenuCoordinate(event.y, height, input.opacity, input.geometry->pose);
+            if (!layout.panel.Contains(px, py) && !layout.bar.Contains(px, py))
+            {
+                if (g_menuEditing) ApplyMenuKey(VK_ESCAPE, g_menuFpsReady);
+                else DismissMenu(true);
+                return;
+            }
+        }
         if (!g_menuDrag && event.kind == MenuMouseEvent::Left)
         {
             // The navigation bar stays on the glass layer during page slides.
             const int tab = input.TabAt(event.x, event.y, width, height);
             if (tab >= 0)
             {
+                if (g_menuEditing) ApplyMenuKey(VK_ESCAPE, g_menuFpsReady);
                 const auto page = kTabs[tab];
                 if (page != g_menuNavigation.page || g_pendingNavigation)
                 {
@@ -6948,6 +6910,7 @@ namespace
                 return;
             }
         }
+        if (g_menuEditing) return;
         if (input.geometry->page == Page::Favorites && input.geometry->favorites != g_menuNavigation.favorites) return;
         if (input.geometry->page != g_menuNavigation.page || ChangingMenuPage() || g_pendingNavigation)
         {
@@ -6964,10 +6927,8 @@ namespace
             const auto control = target.Selected();
             if (Grid(target.page))
             {
-                // Both buttons open Pack Switcher. Other Home tiles toggle
-                // on a left press, so only their context action may follow.
                 const bool navigate = event.kind == MenuMouseEvent::Left
-                    ? control == MenuPacks || input.GearAt(control, event.x, event.y)
+                    ? input.GearAt(control, event.x, event.y)
                     : event.kind == MenuMouseEvent::Right && control != Avatar;
                 if (!navigate || !target.OpenSettings()) return;
             }
@@ -7004,7 +6965,6 @@ namespace
         };
         if (event.kind == MenuMouseEvent::Left && input.ScrollAt(event.x, event.y, width, height))
         {
-            if (frame.page == Page::Packs && frame.packRevision != g_packRevision) return;
             const auto& thumb = layout.scrollThumb;
             const float travel = layout.ScrollTravel();
             const float start = thumb.Contains(x,y) ? layout.scroll / layout.maxScroll :
@@ -7012,7 +6972,6 @@ namespace
             freezeDrag();
             SetMenuScroll(start * layout.maxScroll);
             g_menuDrag = MenuDrag{Avatar, event.y, travel * frame.pose.At(opacity), start, start, {}, 0, layout.maxScroll};
-            g_packFocus = -1;
             g_menuHasSelection = g_menuKeyboardSelection = false;
             g_menuDirty = true;
             return;
@@ -7029,13 +6988,6 @@ namespace
                 if (reversal) g_menuScrollVelocity = 0;
                 // Do not activate a stale selection after scrolling it out of view.
                 if (Grid(frame.page)) g_menuHasSelection = false;
-                if (frame.page == Page::Packs && g_packFocus >= 0 &&
-                    (g_packFocus * WHEEL_DELTA < target || (g_packFocus + 1 - layout.slots) * WHEEL_DELTA > target))
-                {
-                    g_packFocus = -1;
-                    g_menuHasSelection = false;
-                    g_menuDirty = true;
-                }
                 g_menuScrollTarget = target;
             }
         }
@@ -7044,12 +6996,6 @@ namespace
             if (event.kind == MenuMouseEvent::Left && input.FavoriteAt(event.x,event.y,width,height))
             {
                 ToggleFavorite(Module(frame.page));
-                return;
-            }
-            const int packRow = input.PackAt(event.x, event.y, width, height);
-            if (packRow >= 0)
-            {
-                ActivatePackRow(packRow, event.kind == MenuMouseEvent::Right ? -1 : 0, frame.packRevision);
                 return;
             }
             const int hit = input.Hit(event.x, event.y, width, height);
@@ -7150,7 +7096,7 @@ namespace
         g_menuMouseCount -= count;
         lock.unlock();
         // Each event retains the presentation visible when it was queued.
-        for (size_t i = 0; i < count && g_displayedPage; ++i) UseMenuMouseEvent(events[i]);
+        for (size_t i = 0; i < count && g_displayedPage && g_menuOpen.load(); ++i) UseMenuMouseEvent(events[i]);
     }
 
     bool AdvanceHomeMotion(const MenuInput& input, const POINT* cursor, int width, int height, double now)
@@ -7181,6 +7127,7 @@ namespace
             g_menuDirty = true;
         }
         DrainMenuMouse();
+        if (!g_menuOpen.load()) return true; // An outside press froze the last presented frame.
         // Check the completed Home presentation on ordinary worker ticks,
         // including ticks with no new bitmap to prepare.
         ContinueNavigation();
@@ -7511,6 +7458,8 @@ namespace
         const bool fpsFrameSourceReady = g_fpsCounter.Start(g_module, g_toolkitConfigPath,
             LogZoomStatus, PollLiveSettings,
             [](const std::wstring& path) { hiveevents::saved.Service(path); }) && InstallMinecraftGameUpdateHook();
+        g_packSettingsReady.store(fpsFrameSourceReady && g_autoReqExactBuild &&
+            packs::native::Install(g_gameModuleBase, reinterpret_cast<void*>(NativePackGate)));
         g_fpsCounter.Publish(GetGameWindow(), false, fpsFrameSourceReady);
         toolkitfont::LoadGameFont(g_menuFontPath);
         const auto configFolder = g_toolkitConfigPath.substr(0, g_toolkitConfigPath.find_last_of(L"\\/") + 1);
@@ -7890,7 +7839,13 @@ namespace
                     lastDayLog = GetTickCount64();
                 }
                 UpdateFovDiscovery();
-                nametag::BindOptions(g_fovScan.result == FovScanResult::Unique ? g_fovScan.foundTarget.options : 0);
+                const auto options = g_fovScan.result == FovScanResult::Unique ? g_fovScan.foundTarget.options : 0;
+                nametag::BindOptions(options);
+                if (g_sneakOptions.exchange(options) != options)
+                {
+                    ResetSneak();
+                    g_fpsCounter.RequestSettingsPoll();
+                }
                 const LONG ready = InterlockedCompareExchange(&nametag::readiness, 0, 0);
                 const LONG64 checks = InterlockedCompareExchange64(&nametag::ownChecks, 0, 0);
                 if ((!g_zoom.transitionActive || g_zoomRestorePending) && (ready != lastNametagReadiness ||
@@ -8021,6 +7976,8 @@ namespace
             }
             WaitForWorkerInput(workerTimer, 16);
         };
+        g_packSettingsReady.store(false);
+        g_packsEnabled.store(false);
         RestoreDelay fpsRestore, autoReqRestore;
         hiveevents::saved.Cancel();
         hiveevents::Drain([&]
@@ -8102,10 +8059,10 @@ namespace
             g_minHookInitializedByUs = false;
         }
 
+        while (!packs::native::Shutdown()) waitOnce();
+        g_nativeSelection.Release();
+        g_packBaseline.reset();
         FlushZoomStatusLogs();
-        // The game owns queued resume tasks. No toolkit callback is queued.
-        // If shutdown won between saving and dispatch, undo only our own file.
-        RestoreUndispatchedPacks(g_packRequest.phase.load(), g_requestedPacks, g_writtenPacks);
         g_diagnosticWriter.BeginShutdown();
         while (!g_diagnosticWriter.FinishShutdown())
         {
@@ -8137,6 +8094,7 @@ static DWORD InitializeGameMod()
     g_menuWheelReading.Reset();
     g_zoomEnabled.store(true);
     g_sneakEnabled = false;
+    g_sneakOptions.store(0);
     ResetSneak();
     g_menuNavigation.Show(Page::Home);
     g_menuEditing = false;

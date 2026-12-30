@@ -237,6 +237,9 @@ namespace autoreq
         std::optional<uint8_t> matchmakingState;
         std::optional<ServerReply> reply;
         std::optional<TeamEvent> teamEvent;
+        // A raw DeathInfo never sets Result. Positive respawn evidence
+        // contradicts an earlier terminal event, including at the final check.
+        bool respawning = false;
     };
 
     enum class Arrival { None, SameMode, DifferentMode };
@@ -420,6 +423,7 @@ namespace autoreq
 
             auto result = frame.result;
             if (frame.teamEvent && !ObserveTeam(*frame.teamEvent, result)) return false;
+            if (frame.respawning && (terminal_.match || result.source != ResultSource::Untrusted)) return false;
             if (result.source != ResultSource::Untrusted)
             {
                 if ((result.source != ResultSource::PlayerResults && result.source != ResultSource::TeamResults) || serverFence_ ||
@@ -446,7 +450,10 @@ namespace autoreq
 
         bool Ready(const Settings& settings, const Frame& frame, uint64_t nowMs) const
         {
-            return terminal_.match && !command_.empty() && frame.phase == Phase::Results &&
+            // A verified, attributable final death or elimination is itself
+            // terminal. No result form, title pair or replay offer is needed.
+            const bool eliminated = terminal_.outcome == Outcome::FinalDeath || terminal_.outcome == Outcome::Eliminated;
+            return terminal_.match && !command_.empty() && (eliminated || frame.phase == Phase::Results) &&
                 nowMs - finishedAt_ >= settings.delaySeconds * 1000ULL;
         }
 

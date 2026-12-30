@@ -7,13 +7,14 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "uuid.lib")
 
+#include <algorithm>
 #include <charconv>
 #include <string>
 #include <string_view>
 
 namespace sneak
 {
-    enum class Problem { None, Missing, Unreadable, Invalid, ToggleCrouch, Profiles };
+    enum class Problem { None, Missing, Unreadable, Invalid, ToggleCrouch, Profiles, NoMatch };
 
     struct Binding
     {
@@ -92,9 +93,43 @@ namespace sneak
         return bytes && bytes == data.size() ? KeyboardBinding(data) : Binding{0, Problem::Unreadable};
     }
 
+    // Only compare the game's string with paths constructed from enumerated
+    // profile directories. Never open a path supplied by a native object.
+    inline bool SameOptionsPath(std::wstring live, const std::wstring& candidate)
+    {
+        std::replace(live.begin(), live.end(), L'/', L'\\');
+        return live.size() == candidate.size() &&
+            CompareStringOrdinal(live.data(), int(live.size()), candidate.data(), int(candidate.size()), TRUE) == CSTR_EQUAL;
+    }
+
+    template<typename Read>
+    std::wstring ReadNativePath(uintptr_t address, Read read)
+    {
+        // MSVC string consumed by the Options load and save methods on v26.71.
+        struct Path { uintptr_t data, padding, size, capacity; };
+        Path path{};
+        if (!address || address > UINTPTR_MAX - sizeof(path) || !read(address, &path, sizeof(path)) ||
+            path.size < 16 || path.size > 4096 || path.capacity < path.size || path.capacity > 8192) return {};
+        std::string bytes(path.size + 1, '\0');
+        if (!read(path.data, bytes.data(), bytes.size()) || bytes.find('\0') != path.size) return {};
+        std::wstring live(path.size, L'\0');
+        const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), int(path.size),
+            live.data(), int(live.size()));
+        if (!length) return {};
+        live.resize(length);
+        return live;
+    }
+
+    template<typename Read>
+    std::wstring ReadOptionsPath(uintptr_t options, Read read)
+    {
+        if (!options || options > UINTPTR_MAX - 0x1A90) return {};
+        return ReadNativePath(options + 0x1A70, read);
+    }
+
     // Only the background settings reader performs file IO. Never choose an
     // account by directory order or recency, or report its path in diagnostics.
-    inline Binding LoadBinding(const std::wstring& users)
+    inline Binding LoadBinding(const std::wstring& users, const std::wstring& live = {})
     {
         WIN32_FIND_DATAW entry{};
         HANDLE search = FindFirstFileW((users + L"\\*").c_str(), &entry);
@@ -106,6 +141,7 @@ namespace sneak
                 (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
                 entry.cFileName[0] == L'.' || !_wcsicmp(entry.cFileName, L"Shared")) continue;
             const auto path = users + L"\\" + entry.cFileName + L"\\games\\com.mojang\\minecraftpe\\options.txt";
+            if (!live.empty() && !SameOptionsPath(live, path)) continue;
             const auto candidate = ReadBinding(path);
             if (candidate.problem == Problem::Missing) continue;
             if (!candidate.key || (binding.key && binding.key != candidate.key))
@@ -117,10 +153,12 @@ namespace sneak
         } while (FindNextFileW(search, &entry));
         const auto error = GetLastError();
         FindClose(search);
-        return error == ERROR_NO_MORE_FILES ? binding : Binding{0, Problem::Unreadable};
+        if (error != ERROR_NO_MORE_FILES) return {0, Problem::Unreadable};
+        if (!live.empty() && !binding.key) return {0, Problem::NoMatch};
+        return binding;
     }
 
-    inline Binding LoadBinding()
+    inline Binding LoadCurrentBinding(const std::wstring& live)
     {
         // Resolve the user's actual roaming folder from the packaged game,
         // independently of the launcher's inherited environment.
@@ -129,6 +167,6 @@ namespace sneak
             KF_FLAG_NO_PACKAGE_REDIRECTION, nullptr, &roaming);
         const std::wstring root = SUCCEEDED(hr) && roaming ? roaming : L"";
         CoTaskMemFree(roaming);
-        return root.empty() ? Binding{} : LoadBinding(root + L"\\Minecraft Bedrock\\Users");
+        return root.empty() ? Binding{} : LoadBinding(root + L"\\Minecraft Bedrock\\Users", live);
     }
 }

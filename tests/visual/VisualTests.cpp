@@ -128,6 +128,9 @@ namespace
 #ifdef VISUAL_ZOOM_SETTINGS
         number(MenuFirstFov, 25, 5, 107.4f);
         number(MenuThirdFov, 29, 5, 107.4f);
+#ifdef VISUAL_ANGULAR_FOV
+        number(MenuMinimumFov, 5, 5, 107.4f);
+#endif
         number(MenuTransition, 200, 10, 500);
         number(MenuZoomOutDuration, 300, 10, 500);
         view.values[MenuTransition] = DurationLabel(200);
@@ -237,6 +240,9 @@ namespace
             if (scene == L"zoom-gentle" || scene == L"zoom-strong")
                 fraction = KeyCurve(progress, scene == L"zoom-gentle" ? 1 : 10).progress;
 #endif
+#ifdef VISUAL_ANGULAR_FOV
+            if (scene != L"zoom-linear") return AngularFov(from, to, fraction);
+#endif
             return ProjectedFov(LogFovProjection(from), LogFovProjection(to), fraction);
         };
         // Each gallery sequence spans the same 300 ms.
@@ -323,6 +329,9 @@ namespace
         constexpr int openingMs = 150;
 #endif
         auto home = SampleView(Page::Home, blur);
+#ifdef VISUAL_ANGULAR_FOV
+        home.values[MenuAutoReq] = L"Exact queue unavailable";
+#endif
 #ifdef VISUAL_SNEAK
         auto overflow = Controls(Page::Home);
 #ifdef VISUAL_TABS
@@ -384,7 +393,7 @@ namespace
                 motion.Advance(tile, ms + (scene == L"press" ? 160 : 0));
             std::copy_n(motion.scale, MenuBright + 1, home.scale);
         }
-        else if (!hud && scene != L"home" && scene != L"player" && scene != L"home-scroll" && scene != L"open" && scene != L"close")
+        else if (!hud && scene != L"packs" && scene != L"packs-invalid" && scene != L"home" && scene != L"player" && scene != L"home-scroll" && scene != L"open" && scene != L"close")
         {
 #ifdef VISUAL_FOV
             const auto general = Avatar;
@@ -392,9 +401,6 @@ namespace
             const auto general = Settings;
 #endif
             const auto tile =
-#ifdef VISUAL_TABS
-                scene == L"packs" || scene == L"packs-invalid" ? MenuPacks :
-#endif
 #ifdef VISUAL_SNEAK
                 scene == L"sneak" ? MenuSneak :
 #endif
@@ -439,23 +445,16 @@ namespace
         }
         if (scene == L"packs")
         {
-            view.packs = {L"Apply changes   /   Saves global selection", L"On  #1   /   Glass", L"Off   /   Lanterns",
-                L"On  #2   /   Base", L"Unavailable   /   Incomplete", L"Off   /   Items",
-                L"Off   /   Sky", L"Off   /   Stone", L"Off   /   Terrain", L"Off   /   Water"};
-            view.packFocus = int(t * 8) + 1;
-            view.canApply = true;
-#ifdef VISUAL_ORIGINAL_AVATAR
-            view.packActions.assign(view.packs.size(), true);
-            view.packActions[4] = false;
-            view.packEnabled.assign(view.packs.size(), false);
-            view.packEnabled[1] = view.packEnabled[3] = true;
-#endif
-            view.navigation.packRows = int(view.packs.size());
+            SwitchMotion motion;
+            motion.Sample(view, 0);
+            view.enabled[MenuPacks] = true;
+            view.values[MenuPacks] = L"Use Global Resources";
+            motion.Sample(view, 0);
+            motion.Sample(view, t * 120);
         }
         if (scene == L"packs-invalid")
         {
-            view.packs = {L"Cannot read saved pack selection", L"Off   /   Glass", L"Unavailable   /   Incomplete"};
-            view.navigation.packRows = int(view.packs.size());
+            view.values[MenuPacks] = L"Save unconfirmed";
         }
 #endif
 #ifdef VISUAL_MAIN_COLOR
@@ -469,9 +468,6 @@ namespace
         }
 #endif
         float scroll = 0;
-#ifdef VISUAL_TABS
-        if (scene == L"packs") scroll = t * Layout(width, height, view.navigation).maxScroll;
-#endif
 #ifdef VISUAL_AUTO_REQ
         if (scene == L"auto-req")
         {

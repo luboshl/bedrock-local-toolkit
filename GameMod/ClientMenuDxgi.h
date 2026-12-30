@@ -58,18 +58,7 @@ namespace clientmenu
                 if (boxCount < boxes.size())
                     boxes[boxCount++] = D2D1::RoundedRect(bounds(r), r.Height * .33f, r.Height * .33f);
             };
-            if (page == Page::Packs)
-            {
-                auto row = layout.viewport;
-                row.Height = layout.rowHeight;
-                row.Y -= layout.scroll * layout.rowPitch / WHEEL_DELTA;
-                for (size_t i = 0; i < view.packs.size() && row.Y < layout.viewport.GetBottom(); ++i)
-                {
-                    if (row.GetBottom() > layout.viewport.Y) add(row);
-                    row.Y += layout.rowPitch;
-                }
-            }
-            else for (const auto& item : layout.items)
+            for (const auto& item : layout.items)
                 if (item.control != Avatar) add(Grid(page) ? item.Scaled(view.scale[item.control]) : item.rect);
         }
 

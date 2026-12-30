@@ -45,7 +45,7 @@ namespace clientmenu
             thumb = h * (38.f / 82);
             float limit = right;
             const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov ||
-                control == SneakEnabled || control == AutoReqEnabled || control == BlurEnabled;
+                control == UseCustomKey || control == AutoReqEnabled || control == BlurEnabled;
             if (!switchOnly)
             {
                 const bool key = control == SneakKey || control == ActivationKey || control == OpenKey || control == MainColor;
@@ -100,10 +100,10 @@ namespace clientmenu
         static constexpr int kVisibleSettingsRows = 6;
         Gdiplus::RectF panel, bar, tabs[3], favorite;
         float toastHeight;
-        static Gdiplus::RectF Gear(const Gdiplus::RectF& rect, Control key)
+        static Gdiplus::RectF Gear(const Gdiplus::RectF& rect, Control)
         {
             const float h = rect.Height;
-            return {rect.GetRight() - (key == MenuPacks ? .85f : 1.65f) * h,
+            return {rect.GetRight() - 1.65f * h,
                 rect.Y + .18f * h, .64f * h, .64f * h};
         }
         int TabAt(float x, float y) const
@@ -173,7 +173,7 @@ namespace clientmenu
                 if (RowSwitch(controls[i]) == controls[i]) ++count;
                 visualRows[i] = (count - 1) / columns;
             }
-            const int rows = nav.page == Page::Packs ? nav.packRows : (count + columns - 1) / columns;
+            const int rows = (count + columns - 1) / columns;
             slots = home ? 5 : kVisibleSettingsRows;
             rowHeight = (home ? 86 : 82) * u;
             rowPitch = rowHeight + gap;
@@ -265,11 +265,6 @@ namespace clientmenu
         std::optional<Control> dragging;
         float DisplayProgress(Control key) const { return sliderPosition[key].value_or(progress[key]); }
         std::optional<float> tabWeight[3];
-        std::vector<std::wstring> packs;
-        std::vector<bool> packActions, packEnabled;
-        uint64_t packRevision = 0;
-        int packFocus = -1;
-        bool canApply = false;
         float valueScale[BlurStrength + 1]{};
         std::wstring values[BlurStrength + 1];
         bool enabled[BlurStrength + 1]{};
@@ -331,7 +326,7 @@ namespace clientmenu
             }
             for (auto key : view.navigation.home.get())
             {
-                if (key == Avatar || key == MenuPacks) continue;
+                if (key == Avatar) continue;
                 auto& position = positions[key];
                 const float target = view.enabled[key] ? 1.f : 0.f;
                 if (!position || !Grid(view.navigation.page)) position = Motion{target, target};
@@ -339,10 +334,10 @@ namespace clientmenu
                 view.switchPosition[key] = position->At(now);
                 moving |= view.switchPosition[key] != target;
             }
-            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, SneakEnabled, AutoReqEnabled, BlurEnabled})
+            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, UseCustomKey, AutoReqEnabled, BlurEnabled})
             {
                 const auto page = control == BlurEnabled ? Page::General : control == MenuNametagHud ? Page::Nametag :
-                    control == SneakEnabled ? Page::Sneak : control == AutoReqEnabled ? Page::AutoReq : Page::Zoom;
+                    control == UseCustomKey ? Page::Sneak : control == AutoReqEnabled ? Page::AutoReq : Page::Zoom;
                 auto* layer = view.navigation.page == page ? &view : outgoing;
                 auto& position = positions[control];
                 if (!layer || layer->navigation.page != page)
@@ -679,39 +674,6 @@ namespace clientmenu
                     }
                     if (!Grid(page) || layout.maxScroll)
                         graphics.SetClip(layout.viewport, CombineModeIntersect);
-                    if (page == Page::Packs)
-                    {
-                        auto row = layout.viewport;
-                        row.Height = layout.rowHeight;
-                        row.Y -= layout.scroll * layout.rowPitch / WHEEL_DELTA;
-                        int index = -1;
-                        for (const auto& line : view.packs)
-                        {
-                            ++index;
-                            if (row.Y >= layout.viewport.GetBottom()) break;
-                            if (row.GetBottom() <= layout.viewport.Y) { row.Y += layout.rowPitch; continue; }
-                            rowBox(row);
-                            if (index == view.packFocus)
-                            {
-                                GraphicsPath outline;
-                                Rounded(outline, row, row.Height * .28f);
-                                Pen pen(accent, row.Height * .055f);
-                                graphics.DrawPath(&pen, &outline);
-                            }
-                            auto inner = row;
-                            inner.Width -= row.Height * .24f;
-                            auto label = index == 0 && view.canApply ? accent : white;
-                            if (index > 0 && index < int(view.packActions.size()) &&
-                                index < int(view.packEnabled.size()) && view.packActions[index])
-                            {
-                                const auto toggle = RowParts::Square(row, row.GetRight() - row.Height * .13f);
-                                inner.Width = toggle.X - inner.X - row.Height * .21f;
-                                label = square(toggle, view.packEnabled[index] ? 1.f : 0.f);
-                            }
-                            text(line, inner, layout.fontSize, StringAlignmentNear, label, Type::Label);
-                            row.Y += layout.rowPitch;
-                        }
-                    }
                     continue;
                 }
                 if (Grid(view.navigation.page))
@@ -719,8 +681,7 @@ namespace clientmenu
                     rect = item.Scaled(view.scale[item.control]);
                     const auto h = rect.Height;
                     rowBox(rect);
-                    const auto label = item.control == MenuPacks ? white :
-                        indicator({rect.GetRight() - h * (68.f/86), rect.Y + h * (18.f/86), h * (50.f/86), h * (50.f/86)}, item.control);
+                    const auto label = indicator({rect.GetRight() - h * (68.f/86), rect.Y + h * (18.f/86), h * (50.f/86), h * (50.f/86)}, item.control);
                     if (Configurable(item.control))
                     {
                         auto gear = Layout::Gear(rect, item.control);

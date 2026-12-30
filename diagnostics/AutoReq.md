@@ -1,36 +1,14 @@
 # Auto RQ on Bedrock 1.26.7101.0
 
-## Game Overview
+## Exact-mode requeue
 
-The [live path](../GameMod/AutoReqOverview.h) accepts the English final spectator overviews for SkyWars, Survival Games and BedWars. A saved opt-in starts automatically. Hive chooses the destination when Minecraft answers **New Game**. The module cannot independently attest the destination variant. The [command controller](../GameMod/AutoReq.h) and its [test binding](../GameMod/AutoReqRuntime.h) are a separate offline experiment. Neither command is sent by the module.
+**Live requeue is unavailable on this build.** Home displays this even when the opt-in is saved. The old Game Overview action delegated the destination to Hive. It could not prove an exact variant and depended on a form arriving several seconds after elimination. The module no longer chooses that action.
 
-The counted game update checks the supported image, caller, foreground window thread, controls and [current remote session](../GameMod/AutoReqProfile.h). State 3 and a clear bypass flag can also occur in local Creative worlds. The connection must have a present, nonlocal record. The attempt counter alone cannot authenticate a server. On a confirmed Hive session the worker can install the [receive hooks](#receiving-structured-events). Each observation checks peer ownership and session again. A stable idle queue is necessary but insufficient.
+The [controller](../GameMod/AutoReq.h) records one canonical destination in the current authenticated match. The [runtime](../GameMod/AutoReqRuntime.h) accepts an independently identified mode or a correlated reply to an exclusive probe. Local final death or elimination starts the delay on receipt, including during play and with no form. Respawn evidence, contradictory observations, a stale match, a busy queue or a lost owner retire the attempt. The first dispatch consumes it before the receiver runs. A separate observation in the next match must confirm the destination.
 
-A subtitle and title within 250 ms on the same connection only start a candidate. An unconfirmed pair expires after five seconds. Another complete pair may supersede it before a form arrives. This handles role announcements, respawn countdowns and the two pairs observed together in Survival Games. A new hint after a confirmed form cancels the offer and cannot restart the timer.
+The native binding lacks an authenticated exact-mode source, an exclusive probe and command invocation with an owned origin, and a terminal player or team event that distinguishes elimination from respawn. The existing title pair also occurs during nonterminal play. Historical SkyWars captures below did not even deliver DeathInfo at elimination. Neither an isolated DeathInfo nor a spectator flag proves the player cannot respawn. The command receiver used by the automated tests cannot issue commands in Minecraft.
 
-The first server form must arrive 2.5–5 seconds after the latest subtitle. The grammar requires the complete compact English template, the local spectator statement and four specific actions. After Experience and Kills, each game has its own ordered counters.
-
-| Game | Remaining counters | Deaths |
-| --- | --- | --- |
-| SkyWars | Final Kills, Deaths, Mystery Chests, Ores Mined | Exactly one |
-| Survival Games | Deaths, Crates Opened | Exactly one |
-| BedWars | Assists, Deaths, Final Kills, Beds Destroyed | At least one, including prior respawns |
-
-The controller copy must retain the game and every counter. The parser rejects different field order, duplicate keys, alternate escaping, added controls, changed labels and trailing data. The first action is an offer for Hive+. Never select the first or currently focused action. The grammar deliberately misses other locales, account-specific offers and changed layouts.
-
-At `0x7A1553B` the game passes the form ID and JSON to its server-screen factory. The controller retains its own copy at `+0xD60` and the optional ID at `+0xD80`. During a live push, the local scene vector grew from three to four entries before the published count changed. The new controller initialized about 14 ms later and the count caught up after another 14 ms. The first 100 ms are reserved for presentation even at zero delay. A pending push may only establish the expected controller. Selection requires a stable top `third_party_server_screen`, no blocking shared screen, matching ID and complete template, unchanged counters, initialized controller, no earlier reply and no pending close.
-
-The registered action at `0x65E5075` uses callback `0x6646BA0`. The client checks the four parsed buttons, their unsigned `option_index` mapping and the unique formatted New Game label at index one. On the UI thread it pins the current view's inline shared controller for the call, creates a temporary collection argument with Minecraft's own JSON operations and invokes that single registered action. Minecraft selects the option, owns response construction, sets its answered flag and schedules dismissal. The module releases the temporary argument and reference synchronously. It never simulates input or edits packets.
-
-The delay starts at the confirmed form. A changed settings generation, stale readback, missed update window, owner change, menu, loss of focus, dismissal, new result, transition or busy queue cancels pending work. A dimension event discards the old generation. It alone cannot start a request. Retirement precedes invocation, including an unconfirmed attempt. Pressing the configured Safe Detach key (default F10) cancels the offer on key-down, including a press and release between game updates. On a form the key passes through to Minecraft. A separate fresh press in gameplay is required to unload the module.
-
-The presenting window's thread reports deactivation, focus loss, hiding, minimization and destruction through a local sent-message hook. A loss invalidates the offer even if the foreground returns between two updates. The hook observes only the relevant window and message metadata. It forwards every message unchanged.
-
-Before accepting the form, Auto RQ records the local gameplay entries and both stack owners. During the first 100 ms it defers controller access but still checks both stacks on each update. The original HUD must remain eligible beneath exactly one added form. In a SkyWars capture the HUD transition flag rose 38 ms before the fourth entry appeared. The count was published at 68 ms and the flag cleared at 174 ms. The HUD scene, view, tree and root remained identical. Only that same HUD may transition during opening. A transition permits waiting within the opening deadline, never selection. The appended form itself must have a complete, non-transitioning view. A second form, chat, pause, inventory, a changed view or a missing HUD cancels the offer. The same checks apply at dispatch. Stable debug and toast overlays remain eligible.
-
-While opted in, Auto RQ checks the launcher INI's file identity and per-file update sequence number (USN) at settings refresh and again on the held file at dispatch. This requires a filesystem supporting file IDs and `FSCTL_READ_FILE_USN_DATA` with a nonzero version 2 USN record, as on the tested NTFS volume. An unavailable or changed generation prevents selection even if two saves restore the same values and timestamps. Only this file is queried. No identity or sequence values are logged.
-
-When the delay expires, the game update requests a fresh INI read on the background settings thread. This thread checks requests after ordinary settings work, including on ticks without a full reload. Neither the keyboard hook nor the game update waits for the read. The reader accepts ANSI, UTF-8 BOM and UTF-16LE BOM files up to 1 MiB. A disabled switch, changed delay, conflicting writer, unreadable file or expired result prevents selection. The reader excludes writes and replacement until cancellation, expiry or handoff to the synchronous action. Before a general poll it releases any unclaimed handle. A new read must still meet the original 250 ms deadline measured from the due time. Shutdown restores independent hooks while a blocked read finishes and retains the module until the settings thread exits.
+With both opt-in and detailed logging enabled, the counted game update checks the supported image, caller, foreground window thread, controls and [current remote session](../GameMod/AutoReqProfile.h). State 3 and a clear bypass flag can also occur in local Creative worlds. A matching remote record, Hive peer and idle queue are necessary. The [receive hooks](#receiving-structured-events) observe event types immediately, independently of any form. They always forward the original dispatch.
 
 ## Detailed logging
 
@@ -48,13 +26,12 @@ The optional file is `logs\auto-req-status-<process-id>.log` beside the INI. The
 | Decision | Meaning |
 | --- | --- |
 | `stage=receive decision=ready` | All private dispatcher hooks passed verification. Receive times are relative to activation. |
-| `stage=result decision=skywars-spectator` | The SkyWars result was verified. Elapsed time is measured from the latest subtitle. |
-| `stage=result decision=survival-games-spectator` | Verified Survival Games result, with the same timing origin. |
-| `stage=result decision=bedwars-spectator` | Verified BedWars result, with the same timing origin. |
-| `stage=result decision=server-advancing` | Hive announced its own next game on the podium. Time is relative to activation. This veto never identifies a winner or selects an option. |
-| `stage=selection decision=new-game` | The single attempt was consumed. Elapsed time is measured from receipt of the verified form. |
-| `stage=selection decision=answered` | Minecraft marked the controller answered and closing. The session still matched. This does not prove arrival. |
-| `stage=selection decision=unconfirmed` | The attempt is final even when its outcome is uncertain. |
+| `stage=owner decision=sender-seen-invocation-unbound` | Read-only owner prerequisites matched. A safe command invocation is still missing. |
+| `stage=owner decision=sender-or-queue-unverified` | An ownership or matchmaking prerequisite failed. |
+| `stage=receive decision=session-or-route-rejected` | The observation failed authentication or route validation. |
+| `stage=receive decision=queue-active` | Matchmaking already owns the next transition. |
+| `stage=variant decision=probe-unbound` | A dimension event does not identify a game or variant. |
+| `stage=terminal decision=final-elimination-unverified` | Death or spectator evidence arrived without independent proof of a terminal result. |
 
 To exercise the offline command parser with fabricated examples after a test build, run
 
@@ -66,7 +43,9 @@ To exercise the offline command parser with fabricated examples after a test bui
 
 The first prints `source=offline prefix=matched digits=3 code=SKY-DUOS decision=candidate` and exits with 0. The second reports `digits=2 code=- decision=unknown-variant` and exits with 1. Use made-up samples only. Shell history may retain command lines. This test program is separate from the launcher and cannot submit the result.
 
-## Authorized Hive observations
+## Historical authorized Hive observations
+
+These runs predate removal of the Game Overview action. They do not verify the current controller or any automatic exact-variant queue.
 
 ### Safe Detach and background read verification
 
@@ -157,7 +136,7 @@ A later featured hub check with the guarded owner diagnostic and global diagnost
 
 [Onix Hive Autoqueue](https://github.com/OnixClient-Scripts/OnixClient_Scripts/blob/c0ae44c245e09d0a68f37f12294cd7767d2e06e2/Modules/HiveAutoQueue.lua#L91-L118) keeps the leading letters and hyphens from a connection reply. [Latite AutoReQ](https://github.com/LatiteScripting/Scripts/blob/c1ac8049ca340f80984d233cbfc5213b074cd3d2/Plugins/AutoReQ/main.js#L117-L181) removes digits. These conventions do not establish which numbered instances map to a match. For example, [Solstice](https://github.com/surukotonai/solstice/blob/bdaefe03fcfb55d05dd07bd1cd868a3726e21208/src/Features/Modules/Misc/AutoQueue.cpp#L134-L147) documents `HUB-SKY9`, a hub containing a game name. The offline implementation accepts a complete canonical code from match UI. Only the exact English connection reply allows a trailing instance number, and the remaining code must match a single fixed queue. It rejects internal digits, arbitrary suffixes and all hubs.
 
-Flarial's [mode listener](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/Misc/HiveModeCatcher/HiveModeCatcherListener.hpp) and [HiveUtils](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/HiveUtils/HiveUtils.cpp) use packet events for transitions, titles and chat. The [historical AutoRQ module](https://github.com/flarialmc/dll-oss/blob/d037de37b6bf47e7d0d58524b2c2c88714ff1456/src/Client/Module/Modules/AutoRQ/AutoRQ.cpp) relies on packet events and team colors. The [Auto RQ exception](../SPECIFICATION.md#auto-rq-restricted-network-exception) permits only the minimum passive observations on a verified Hive connection and restricted actions through the game, including the verified New Game form. It does not permit chat triggers, suppression or a shared packet API.
+Flarial's [mode listener](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/Misc/HiveModeCatcher/HiveModeCatcherListener.hpp) and [HiveUtils](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/HiveUtils/HiveUtils.cpp) use packet events for transitions, titles and chat. The [historical AutoRQ module](https://github.com/flarialmc/dll-oss/blob/d037de37b6bf47e7d0d58524b2c2c88714ff1456/src/Client/Module/Modules/AutoRQ/AutoRQ.cpp) relies on packet events and team colors. The listener asks for the connection on dimension changes and strips digits from the observed server name. HiveUtils combines spectator or death titles, game-over text and matching team elimination to reuse the current code with /q. The toolkit keeps the exact destination and event-driven timing, while requiring independently authenticated observations and a verified terminal outcome. The [Auto RQ exception](../SPECIFICATION.md#auto-rq-restricted-network-exception) permits only the minimum passive observations on a verified Hive connection and restricted actions through the game, limited to an exclusive mode probe and an exact destination queue. It does not permit chat triggers, suppression or a shared packet API.
 
 The decoded team fixtures use the assignment and terminal patterns from [HiveUtils](https://github.com/flarialmc/dll-oss/blob/40ad1870efd021138241192894cfbfacef1aefa5/src/Client/Module/Modules/HiveUtils/HiveUtils.cpp#L618-L654) and the bounded team names and elimination text from [Onix](https://github.com/OnixClient-Scripts/OnixClient_Scripts/blob/c0ae44c245e09d0a68f37f12294cd7767d2e06e2/Modules/HiveAutoQueue.lua#L129-L178). They require a server system assignment in the same match and a complete matching team notice in SkyWars Duos, Squads or Mega. Another team's elimination cannot end the local match. Conflicting winners cancel the decision. Generic death and Game Over titles cannot establish an outcome. These patterns do not prove which native event types the live server sends.
 
@@ -234,7 +213,7 @@ An incomplete installation starts the same checked rollback immediately. The wor
 
 The worker disables verified entries even when a callback is still executing. The original function pointers and trampolines remain valid until callbacks drain and the instruction checks pass. Each independent shutdown wait also retries pending route cleanup.
 
-The live path has no text or command-output hook. It reads no chat, title or scoreboard strings. Only the dedicated form route can compare a bounded result template after the expected server event pair. On that same authenticated route a fixed suffix check can veto a reply without inspecting the counters or determining the winner. The podium appears after dimension changes, so this check does not require an earlier pair. It requires the exact English announcement of server matchmaking and the Game Over! form ending. An unknown layout cannot authorize a reply. The earlier passive measurements included two additional metadata-only routes that were removed from the live path.
+The observer reads no chat, title, form body or scoreboard strings. It has no text or command-output hook. The old form parser and controller fixtures remain available for offline regression checks.
 
 ### Structured command output
 
@@ -270,4 +249,4 @@ In ANSI, UTF-16 and UTF-8 BOM files, all three Auto Req settings accept one matc
 
 ## Remaining verification
 
-New Game responses were verified in SkyWars Solo and Duos, Survival Games Solo and BedWars Solo. Murder Mystery wins showed automatic advancement by Hive. There is no verified win template requiring a client response. Other variants, placements, account-specific layouts and locales remain unverified. A non-Hive server was not authorized for live testing. Foreign session rejection, lost focus, busy queues and changed owners have offline coverage only. The native command path remains unbound. Public testing requires authorization under [The Hive's client modification rules](https://support.playhive.com/allowed-and-denied-mods/).
+Verify an authenticated destination and an exclusive, owned command path before enabling dispatch. Establish immediate player-specific finality with and without the death menu, including team respawns and independent observation of the next game's variant. Run one-attempt checks for each supported mode. Public testing requires authorization under [The Hive's client modification rules](https://support.playhive.com/allowed-and-denied-mods/).

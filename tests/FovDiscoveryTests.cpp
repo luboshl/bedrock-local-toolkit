@@ -311,6 +311,32 @@ namespace
         Check(sneak::LoadBinding(users.wstring()).key == VK_CONTROL, "only player profiles supply the binding");
         profile(L"second", VK_SHIFT);
         Check(sneak::LoadBinding(users.wstring()).problem == sneak::Problem::Profiles, "conflicting profiles cannot select an arbitrary key");
+        const auto options = [&](const wchar_t* name) {
+            return users / name / L"games/com.mojang/minecraftpe/options.txt";
+        };
+        const auto oldOptions = g_sneakOptions.exchange(0);
+        Check(CurrentSneakBinding().problem == sneak::Problem::Profiles,
+            "an unknown active account cannot select even a sole inactive profile");
+        g_sneakOptions.store(oldOptions);
+        auto activePath = options(L"second").generic_u8string();
+        std::vector<unsigned char> owner(0x1A90);
+        const auto address = reinterpret_cast<uintptr_t>(owner.data());
+        const uintptr_t field[] = {reinterpret_cast<uintptr_t>(activePath.data()), 0, activePath.size(), activePath.capacity()};
+        std::memcpy(owner.data() + 0x1A70, field, sizeof(field));
+        const auto live = sneak::ReadOptionsPath(address, ReadPrivateMemory);
+        Check(!live.empty() && sneak::LoadBinding(users.wstring(), live).key == VK_SHIFT &&
+            sneak::LoadBinding(users.wstring(), options(L"first").wstring()).key == VK_CONTROL,
+            "a known active profile wins over another valid layout");
+        profile(L"second", 'H');
+        Check(sneak::LoadBinding(users.wstring(), live).key == 'H' &&
+            !sneak::LoadBinding(users.wstring(), options(L"Shared").wstring()).key &&
+            !sneak::LoadBinding(users.wstring(), options(L"unknown").wstring()).key &&
+            !sneak::LoadBinding(users.wstring(), options(L"first/../second").wstring()).key,
+            "refresh the selected binding without accepting foreign or ambiguous paths");
+        activePath[0] = 0;
+        Check(sneak::ReadOptionsPath(address, ReadPrivateMemory).empty() &&
+            sneak::ReadOptionsPath(UINTPTR_MAX, ReadPrivateMemory).empty(),
+            "a corrupt or inaccessible Options path cannot identify a user");
         profile(L"second", VK_CONTROL);
         Check(sneak::LoadBinding(users.wstring()).key == VK_CONTROL, "matching profiles have one unambiguous binding");
         std::filesystem::remove_all(users);
@@ -332,6 +358,15 @@ namespace
             input.Filter(message, trigger, shift);
             return message.message;
         };
+        for (const int native : {VK_SHIFT, VK_CONTROL, int('H')})
+        {
+            input.native = native;
+            Check(key(native, native, true, true) == WM_KEYDOWN && input.latched &&
+                key(native, native, true, true, true) == WM_NULL && input.latched &&
+                key(native, native, false) == WM_NULL && input.latched &&
+                key(native, native, true, true) == WM_KEYUP && !input.latched &&
+                key(native, native, false) == WM_NULL, "native toggle owns down, repeat, release and unlatch");
+        }
         input.native = VK_CONTROL;
         Check(key('V', VK_CONTROL, true) == WM_KEYDOWN && key('V', VK_CONTROL, false) == WM_KEYUP && !input.latched,
             "native Ctrl stays a regular hold");
@@ -379,8 +414,8 @@ namespace
         auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         g_menuNavigation.Show(Page::Sneak);
         config.Set(L"ToggleSneak", L"Custom", L"obsolete");
-        Check(Controls(Page::Sneak) == std::vector<Control>{Avatar, SneakKey, SneakEnabled} &&
-            MenuView().enabled[SneakEnabled], "Custom Key and the session switch are the only settings");
+        Check(Controls(Page::Sneak) == std::vector<Control>{Avatar, UseCustomKey, SneakKey} &&
+            MenuView().enabled[UseCustomKey], "Use Custom Key precedes its selector and is independent of the session switch");
         ActivateMenuControl(SneakKey);
         for (int conflict : {VK_SHIFT, int('T'), int('6'), VK_F6, VK_F7, VK_F8, VK_F10})
         {
@@ -391,7 +426,7 @@ namespace
         ZoomConfig saved;
         const auto view = MenuView();
         Check(ReadZoomConfig(config.Path(), saved) && saved.sneakKey == VK_NEXT &&
-            !g_menuEditing && view.enabled[SneakEnabled] && view.values[SneakKey] == L"PAGEDOWN",
+            !g_menuEditing && view.enabled[UseCustomKey] && view.values[SneakKey] == L"PAGEDOWN",
             "the supported key persists without changing the session switch");
         Check(key(VK_NEXT, VK_SHIFT, true) == WM_KEYDOWN && !input.latched &&
             key(VK_NEXT, VK_NEXT, true, true) == WM_NULL && input.latched &&
@@ -447,6 +482,17 @@ namespace
             return message.message;
         };
         constexpr WPARAM custom = VK_NEXT;
+        g_zoomConfig.useCustomKey = false;
+        for (const int native : {VK_SHIFT, VK_CONTROL, int('H')})
+        {
+            rearm(native);
+            Check(g_sneak.trigger == WPARAM(native) &&
+                deliver(WM_KEYDOWN, native, true) == WM_KEYDOWN && deliver(WM_KEYUP, native, false) == WM_NULL &&
+                deliver(WM_KEYDOWN, native, true) == WM_KEYUP && deliver(WM_KEYUP, native, false) == WM_NULL,
+                "disabling Use Custom Key makes the active profile binding the toggle");
+            UpdateSneak(nullptr);
+        }
+        g_zoomConfig.useCustomKey = true;
         rearm();
         Check(deliver(WM_KEYDOWN, custom, false) == WM_KEYDOWN && deliver(WM_KEYUP, custom, false) == WM_NULL &&
             deliver(WM_KEYDOWN, VK_CONTROL, true) == WM_NULL, "merge a held Ctrl with an active Custom latch");
@@ -496,7 +542,7 @@ namespace
         for (const int next : {int('B'), int('K')})
         for (const bool shiftFirst : {true, false})
         {
-            SneakSession session{game, GetCurrentThreadId(), 'J'};
+            SneakSession session{game, GetCurrentThreadId(), 'J', 0, {false, false, false, VK_SHIFT}};
             const auto send = [&](UINT kind, WPARAM vk, bool shift)
             {
                 message = {game, kind, vk, 0, session.began};
@@ -522,17 +568,17 @@ namespace
         Check(control.Release() && PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) &&
             message.wParam == VK_CONTROL && message.lParam == (0xc0000001u | (0x1d << 16)),
             "reset releases the original native key, including its scan code");
-        SneakSession interrupted{game, GetCurrentThreadId(), 'J', 0, {false, true, true}};
+        SneakSession interrupted{game, GetCurrentThreadId(), 'J', 0, {false, true, true, VK_SHIFT}};
         Check(interrupted.Rebind('B', true) && interrupted.Release() &&
             PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) && message.wParam == VK_SHIFT,
             "an interruption retires an inherited hold without waiting for physical Shift-up");
-        g_sneak = {game, GetCurrentThreadId(), VK_NEXT, 0, {false, true}};
+        g_sneak = {game, GetCurrentThreadId(), VK_NEXT, 0, {false, true, false, VK_SHIFT}};
         g_sneakArmed.store(true);
         UpdateSneak(nullptr);
         Check(PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE) &&
             message.wParam == VK_SHIFT && message.lParam == SneakInput::KeyBits(VK_SHIFT, false) && !g_sneakArmed,
             "losing the gameplay window queues a release without waiting for another key event");
-        g_sneak = {game, GetCurrentThreadId() + 1, VK_NEXT, 0, {false, true}};
+        g_sneak = {game, GetCurrentThreadId() + 1, VK_NEXT, 0, {false, true, false, VK_SHIFT}};
         Check(ResetSneak() && !PeekMessageW(&message, game, WM_KEYUP, WM_KEYUP, PM_REMOVE),
             "a replacement window owner never receives the old release");
         DestroyWindow(game);
@@ -633,9 +679,10 @@ namespace
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
             g_zoomConfig.autoReq.delaySeconds == 2, "Auto Req is opt-in with a two-second delay");
         ActivateMenuControl(MenuAutoReq);
-        Check(!hiveevents::revision.load() && MenuView().enabled[MenuAutoReq] && g_menuNavigation.OpenSettings() &&
+        Check(!hiveevents::revision.load() && !MenuView().enabled[MenuAutoReq] &&
+            MenuView().values[MenuAutoReq] == L"Saved on / unavailable" && g_menuNavigation.OpenSettings() &&
             g_menuNavigation.Selected() == AutoReqEnabled && MenuView().enabled[AutoReqEnabled],
-            "tile and settings switch share the saved Auto Req value");
+            "the saved Auto Req preference does not present an unavailable live queue as active");
         ActivateMenuControl(AutoReqEnabled);
         Check(!MenuView().enabled[AutoReqEnabled], "settings toggle disables Auto Req");
         const auto diagnostics = std::exchange(g_verboseDiagnostics, false);
@@ -2652,6 +2699,130 @@ namespace
         lastDraw.store(oldLastDraw);
     }
 
+    void TestNativePackBridges()
+    {
+        using namespace packs::native;
+        // An executable fixture supplies the same post-prologue stack layout
+        // and incoming controller registers as each profiled decision.
+        auto* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, 8192, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        Check(memory != nullptr, "pack bridge allocation");
+        const auto start = reinterpret_cast<uintptr_t>(memory);
+        auto* data = reinterpret_cast<State*>(memory + 4096);
+        static unsigned calls;
+        static bool permit;
+        static Gate expected;
+        static uintptr_t receiver;
+        data->accept = reinterpret_cast<void*>(+[](uintptr_t object, Gate gate, uintptr_t caller, uintptr_t source) -> bool {
+            ++calls;
+            return permit && object == receiver && gate == expected &&
+                (gate != Gate::Available || (caller == 123 && source == 456)) &&
+                (gate != Gate::Save || caller == 123) && (gate != Gate::Move || source == receiver);
+        });
+        std::array<unsigned char, 0x1100> owner{};
+        receiver = reinterpret_cast<uintptr_t>(owner.data());
+        std::memcpy(owner.data() + 8, &receiver, 8);
+        for (size_t i = 0; i < std::size(gates); ++i)
+        {
+            DWORD old{};
+            Check(VirtualProtect(memory, 4096, PAGE_READWRITE, &old), "prepare pack site");
+            expected = Gate(i);
+            const auto& gate = gates[i];
+            const auto base = start + 1024 - gate.address - gate.length;
+            nametag::Code code(start);
+            code.Emit({0x56,0x57,0x48,0x81,0xEC,0x48,0x01,0,0,0x48,0x89,0xCE,0x48,0x89,0xCF,
+                0x48,0x89,0xD0,0x4C,0x89,0x44,0x24,0x48,0x4C,0x89,0x44,0x24,0x78,0x4C,0x89,0x4C,0x24,0x70});
+            const auto offset = code.Size();
+            Emit(code, expected, base, data);
+            Check(code.Size() - offset <= 512, "gate fits its reserved executable slot");
+            code.Finish(memory);
+            const auto ret = [&](uintptr_t address, unsigned char allowed) {
+                nametag::Code result(address);
+                if (expected == Gate::Capture) result.Emit({0x48,0x8B,0x44,0x24,0x20});
+                else result.Emit({0xB8,allowed,0,0,0});
+                result.Emit({0x48,0x81,0xC4,0x48,0x01,0,0,0x5F,0x5E,0xC3});
+                result.Finish(reinterpret_cast<void*>(address));
+            };
+            nametag::Code continuation(start + 1024);
+            continuation.Rip({0xE9}, start + 2048);
+            continuation.Finish(memory + 1024);
+            ret(start + 2048, 1);
+            if (gate.skipped) ret(base + gate.skipped, 0);
+            Check(VirtualProtect(memory, 4096, PAGE_EXECUTE_READ, &old) &&
+                FlushInstructionCache(GetCurrentProcess(), memory, 4096), "publish synthetic native gate");
+            const auto run = reinterpret_cast<uintptr_t(*)(uintptr_t,uintptr_t,uintptr_t,uintptr_t)>(memory);
+            calls = 0;
+            if (expected == Gate::Capture)
+                Check(run(receiver, receiver, 0, 0) == receiver && !calls, "capture the actual row callback");
+            else if (expected == Gate::Move)
+            {
+                permit = true;
+                Check(run(receiver, receiver, 0, 0) && calls == 1, "the native movement is observed only");
+            }
+            else
+            {
+                owner[0x108A] = 1;
+                Check(run(receiver, 1, 0, 0) && !calls, "successful native decisions bypass the exception");
+                owner[0x108A] = 0;
+                permit = false;
+                Check(!run(receiver, 0, 123, 456) && calls == 1, "a refused check preserves the original branch");
+                permit = true;
+                Check(run(receiver, 0, 123, 456) && calls == 2, "an owned decision continues exactly once");
+                if (expected == Gate::Available || expected == Gate::Save)
+                    Check(!run(receiver, 0, 987, 456), "the callback sees the native return address");
+                if (expected == Gate::Available)
+                    Check(!run(receiver, 0, 123, 999), "the shared callback cannot confuse the two row sources");
+            }
+            Check(data->active == 0, "native gate always drains");
+        }
+        Check(VirtualFree(memory, 0, MEM_RELEASE), "release synthetic pack gates");
+    }
+
+    void TestPackOwner()
+    {
+        using namespace packs::native;
+        const auto oldBase = std::exchange(screens::moduleBase, uintptr_t(0x140000000));
+        const auto oldValid = std::exchange(screens::profileValid, true);
+        std::array<unsigned char, 0xF00> general{}, pack{}, model{};
+        std::array<unsigned char, 0x100> rows{};
+        const auto store = [](auto& object, size_t offset, uintptr_t value) {
+            std::memcpy(object.data() + offset, &value, sizeof(value));
+        };
+        const auto address = [](const auto& object) { return reinterpret_cast<uintptr_t>(object.data()); };
+        const auto path = std::filesystem::path(L"C:\\fixture\\global_resource_packs.json");
+        auto text = path.generic_u8string();
+        store(rows, 0, address(text));
+        store(rows, 0x10, text.size());
+        store(rows, 0x18, text.capacity());
+        store(model, 0, screens::moduleBase + 0x103EE300);
+        store(model, 0x20, 1);
+        store(model, 0x38, address(rows));
+        store(model, 0x40, address(rows) + rows.size());
+        store(general, 0, screens::moduleBase + 0x105671A0);
+        store(general, 0xDC8, 123);
+        store(general, 0xDD0, address(model));
+        store(pack, 0, screens::moduleBase + 0x1056FC70);
+        store(pack, 0xD60, 123);
+        store(pack, 0xDC8, 3);
+        pack[0xDA0] = 1;
+        Check(Global(address(pack), 123) && !Global(address(pack), 124), "only this global pack manager");
+        for (const int suffix : {0, 2, 4})
+        {
+            pack[0xDA0] = static_cast<unsigned char>(suffix);
+            Check(!Global(address(pack), 123), "world and addon lists keep their native decisions");
+        }
+        const auto allowed = [&] { return Selection(address(general), 123, path.wstring()); };
+        Check(allowed() && !Selection(address(general), 124, path.wstring()) &&
+            !Selection(address(general), 123, L"C:\\other\\global_resource_packs.json"),
+            "only one writable global path belonging to the active profile");
+        general[0xD61] = 1;
+        Check(!allowed(), "the native main-menu reload path is never enabled in gameplay");
+        general[0xD61] = 0;
+        std::memcpy(rows.data() + 0x80, rows.data(), 0x20);
+        Check(!allowed(), "ambiguous serializer paths are refused");
+        screens::moduleBase = oldBase;
+        screens::profileValid = oldValid;
+    }
+
     void TestDeferredPackChecks()
     {
         struct Steps
@@ -2712,46 +2883,6 @@ namespace
                 Check(result == packs::Phase::Finished && jobs.builds == 1 && jobs.polls == 4 &&
                     jobs.refreshes == 1, "only the submitting loader completes a deferred refresh");
         }
-    }
-
-    void TestPackShutdown(const std::filesystem::path& path)
-    {
-        using packs::Phase;
-        packs::Selection before;
-        before.file = path.wstring();
-        const std::string bytes = "[]";
-        for (const auto phase : {Phase::Written, Phase::Refused})
-        {
-            for (bool existing : {false, true})
-            {
-                if (existing) std::ofstream(path) << "[ ]";
-                else std::filesystem::remove(path);
-                packs::ReadSelection(before);
-                auto written = packs::ReplaceSelection(before, bytes);
-                Check(RestoreUndispatchedPacks(phase, before, written) &&
-                    packs::ReadFileBytes(before.file) == before.original,
-                    "shutdown undoes the owned write even after a late refusal");
-                { std::ofstream(path) << "[  ]"; }
-                Check(!RestoreUndispatchedPacks(phase, before, written) &&
-                    packs::ReadFileBytes(before.file) == "[  ]", "shutdown preserves an external edit");
-            }
-        }
-        packs::ReadSelection(before);
-        for (const auto phase : {Phase::Idle, Phase::Requested, Phase::Save, Phase::Resuming,
-            Phase::Finished, Phase::Failed, Phase::TimedOut})
-        {
-            auto written = packs::ReplaceSelection(before, bytes);
-            Check(!RestoreUndispatchedPacks(phase, before, written) && !written.reader && !written.scope &&
-                packs::ReadFileBytes(before.file) == bytes,
-                "shutdown leaves unowned or potentially dispatched selections intact");
-            packs::ReadSelection(before);
-        }
-        { std::ofstream empty(path); }
-        packs::SavedSelection none;
-        Check(!RestoreUndispatchedPacks(Phase::Refused, before, none) && std::filesystem::file_size(path) == 0,
-            "a refusal without a recorded write has no recovery authority");
-        std::filesystem::remove(path);
-        std::filesystem::remove(before.file + L".blt.bak");
     }
 
     void TestSelectionOwnership(const std::filesystem::path& path)
@@ -2948,7 +3079,6 @@ namespace
         std::filesystem::create_directories(profileDir);
         const auto selectionFile = profileDir / "global_resource_packs.json";
         TestSelectionOwnership(selectionFile);
-        TestPackShutdown(selectionFile);
         std::fputs("Pack Switcher: scanning manifests\n", stderr);
         auto selection = packs::Scan(root.wstring());
         Check(selection.ready && selection.entries.size() == 2 && !selection.original &&
@@ -2970,6 +3100,20 @@ namespace
         auto selected = packs::Save(root.wstring(), selection);
         const auto& selectedBytes = selected.bytes;
         selected.Release();
+        {
+            const auto unchanged = [&] {
+                try { packs::GuardNativeChange(root.wstring(), packs::Scan(root.wstring()), [] { return false; }); }
+                catch (const packs::ScanError&) { return true; }
+                return false;
+            };
+            auto guarded = packs::GuardNativeChange(root.wstring(), selection, [] { return false; });
+            Check(guarded.reader && guarded.bytes == selectedBytes && unchanged(),
+                "guard the changed native bytes and ignore an unchanged selection");
+            guarded.Release();
+            for (int i = 0; i < 2; ++i)
+                Check(packs::Scan(root.wstring()).saved == selection.order,
+                    "independent profile readers see the same saved global selection");
+        }
         auto active = packs::Scan(root.wstring());
         Check(active.saved == selection.order && active.Toggle(0) && active.order.empty(),
             "a newly selected pack can be turned off");
@@ -3014,6 +3158,30 @@ namespace
         std::filesystem::remove(packsRoot / "Missing/manifest.json");
         std::filesystem::create_directories(root / "Minecraft Bedrock/Users/Second/games/com.mojang/minecraftpe");
         Check(!packs::Scan(root.wstring()).ready, "ambiguous account cannot be edited");
+        const auto other = root / "Minecraft Bedrock/Users/Second/games/com.mojang/minecraftpe";
+        const auto firstOptions = (profileDir / "options.txt").wstring();
+        const auto secondOptions = (other / "options.txt").wstring();
+        const auto otherFile = other / "global_resource_packs.json";
+        { std::ofstream(otherFile) << selectedBytes; std::ofstream(selectionFile) << "[]"; }
+        const auto first = packs::Scan(root.wstring(), firstOptions);
+        const auto second = packs::Scan(root.wstring(), secondOptions);
+        Check(first.ready && second.ready && first.saved.empty() && second.saved == selection.order &&
+            !packs::Scan(root.wstring(), L"C:\\unknown\\options.txt").ready,
+            "profiles with different saved selections resolve only through active options");
+        {
+            auto pending = packs::PrepareNativeSave(first);
+            Check(pending.reader && packs::ReadFileBytes(first.file + L".blt.bak") == "[]",
+                "save the previous bytes before the native serializer runs");
+            pending.reader.close();
+            { std::ofstream(selectionFile) << selectedBytes; }
+            auto pinned = packs::GuardNativeChange(root.wstring(), first, [] { return false; }, firstOptions);
+            Check(pinned.reader && pinned.bytes == selectedBytes, "read the actual change from the same profile");
+            bool denied = false;
+            try { packs::GuardNativeChange(root.wstring(), first, [] { return false; }, secondOptions); }
+            catch (...) { denied = true; }
+            Check(denied && packs::ReadFileBytes(otherFile.wstring()) == selectedBytes,
+                "account changes cannot replay a selection into the new account");
+        }
         // Symbolic links require Developer Mode or the create-link privilege.
         std::error_code linkError;
         std::filesystem::create_directory_symlink(packsRoot / "Base", packsRoot / "Link", linkError);
@@ -3041,136 +3209,32 @@ namespace
             "non-pack entries also consume the shared scan budget");
         std::filesystem::remove_all(root);
         std::fputs("Pack Switcher: checking menu input\n", stderr);
-        Navigation packPage;
-        packPage.Show(Page::Packs);
-        packPage.packRows = 10;
-        const Layout packsTop(1280,720,packPage);
-        const Layout packsEnd(1280,720,packPage,10000);
-        Check(packsTop.maxScroll == 4 * WHEEL_DELTA && packsEnd.scroll == packsTop.maxScroll &&
-            std::abs(packsEnd.scrollThumb.GetBottom() - packsTop.viewport.GetBottom()) < .01f,
-            "pack inventory can scroll all the way through ten rows");
         ClearMenuFrame();
         g_menuSize = {1280, 720};
         g_menuOpen.store(true);
         g_menuNavigation = {};
-        g_menuHasSelection = false;
-        g_packFolders.resize(10);
         SetMenuScroll(0);
         auto press = [](int key) { ApplyMenuKey(key, false, FixtureInput(0, 1)); };
-        for (int key : {VK_RIGHT, VK_RIGHT, VK_DOWN, VK_DOWN, VK_RETURN}) press(key);
-        Check(g_menuNavigation.page == Page::Packs && g_menuNavigation.packRows == 10 && !g_menuScroll,
-            "keyboard opens the ten-row pack inventory at the top");
-        for (int i = 1; i <= 5; ++i)
-        {
-            press(VK_DOWN);
-            Check(g_menuScroll == (std::min)(i, 4) * WHEEL_DELTA, "Down reveals each row and stops at the last");
-        }
-        for (int i = 0; i < 5; ++i) press(VK_UP);
-        Check(!g_menuScroll, "Up reaches the first pack row and stops");
-        for (int i = 0; i < 4; ++i) press(VK_DOWN);
-        press(VK_RETURN);
-        Check(g_menuNavigation.page == Page::Home && !g_menuScroll, "Enter returns Home from the last pack row");
-        g_scanPacks.store(false);
-        g_packFolders.clear();
-        CloseMenu();
-
-        ClearMenuFrame();
-        g_menuSize = {1280, 720};
-        g_menuOpen.store(true);
-        g_menuNavigation.Show(Page::Packs);
-        g_packSelection = selection;
-        g_packSelection.entries[1].supported = true;
-        g_packSelection.entries[1].id = L"second";
-        g_packFolders = g_packSelection.Rows();
-        g_menuNavigation.packRows = int(g_packFolders.size());
-        g_packFocus = -1;
-        const auto initial = FixtureInput(0, 1);
-        const auto& layout = initial.geometry->layout;
-        const auto click = [&](const MenuInput& input, int row, bool right = false) {
-            UseMenuMouseEvent({right ? MenuMouseEvent::Right : MenuMouseEvent::Left,
-                int(layout.viewport.X + 20), int(layout.viewport.Y + row * layout.rowPitch + 10), 0, input});
-        };
-        Check(MenuView().packActions[2] && !MenuView().packEnabled[2], "inactive pack has a grey square");
-        click(initial, 2);
-        Check(MenuView().packEnabled[2], "staged pack has a cyan square");
-        click(initial, 2);
-        Check(g_packSelection.order.size() == 2 && g_packSelection.order.front() == L"second",
-            "the first click stages an enable and the stale second click is discarded");
-        click(FixtureInput(0, 1), 1, true);
-        Check(g_packSelection.order.back() == L"second", "right click promotes an active pack");
-        press(VK_RIGHT);
-        Check(g_packSelection.order.front() == L"second", "Right lowers priority");
-        press(VK_LEFT);
-        Check(g_packSelection.order.back() == L"second", "Left raises priority");
-        g_packApplying.store(true);
-        click(FixtureInput(0, 1), 2);
-        const int px = int(layout.viewport.X + 20), py = int(layout.viewport.Y + 10);
-        Check(FixtureInput(0, 1).PackAt(px, py, 1280, 720) < 0, "applying is read-only for the cursor");
-        g_packApplying.store(false);
-        Check(g_packSelection.order.size() == 2, "an applying selection cannot be edited");
-        g_packSelection.entries.resize(9);
-        g_packFolders = g_packSelection.Rows();
-        g_menuNavigation.packRows = int(g_packFolders.size());
-        g_packFocus = 0;
-        g_menuHasSelection = true;
         const bool exact = std::exchange(g_autoReqExactBuild, false);
         const bool verified = std::exchange(g_minecraftGameUpdateReplacementVerified, true);
-        Check(MenuView().packs.front() == L"Switching unavailable on this build" &&
-            FixtureInput(0, 1).PackAt(px, py, 1280, 720) < 0, "the unsupported build warning is inactive");
+        const bool ready = g_packSettingsReady.exchange(true);
+        const auto packTile = Layout(1280, 720, g_menuNavigation).Find(MenuPacks)->rect;
+        const auto toggle = [&] {
+            UseMenuMouseEvent({MenuMouseEvent::Left, int(packTile.X + packTile.Width / 2),
+                int(packTile.Y + packTile.Height / 2), 0, FixtureInput(0, 1)});
+            Check(g_menuNavigation.page == Page::Home && !g_menuNavigation.OpenSettings(),
+                "Pack Switcher has no custom selection page");
+        };
+        toggle();
+        Check(!MenuView().enabled[MenuPacks], "unsupported builds cannot enable pack switching");
         g_autoReqExactBuild = true;
-        const auto focused = FixtureInput(0, 1);
-        Check(focused.PackAt(px, py, 1280, 720) == 0 &&
-            focused.PackAt(px, int(py + layout.rowPitch), 1280, 720) == 1 &&
-            focused.PackAt(px, int(py + 3 * layout.rowPitch), 1280, 720) < 0 &&
-            focused.PackAt(px, int(layout.viewport.Y + (layout.rowHeight + layout.rowPitch) / 2), 1280, 720) < 0 &&
-            focused.PackAt(px, int(layout.viewport.Y - 1), 1280, 720) < 0 &&
-            focused.PackAt(px, py, 1281, 720) < 0, "only actionable visible pack rows request a hand");
-        auto moving = FixtureInput(0, .35f);
-        moving.presentedOffset = .5f;
-        const int shifted = int(640 + (px + PageTravel(.5f) * layout.panel.Width - 640) * MenuScale(.35f));
-        const int scaled = int(360 + (py - 360) * MenuScale(.35f));
-        Check(moving.PackAt(shifted, scaled, 1280, 720) == 0 &&
-            moving.PackAt(shifted - 32, scaled, 1280, 720) < 0, "pack cursor uses presented scale and offset");
-        UseMenuMouseEvent({MenuMouseEvent::Wheel, px, py, -2 * WHEEL_DELTA, focused});
-        Check(g_packFocus == -1 && g_menuScrollTarget > WHEEL_DELTA, "wheel clears the departing Apply focus");
-        ApplyMenuKey(VK_RETURN, false, focused);
-        Check(!g_packApplying && g_menuNavigation.page == Page::Packs, "queued Enter cannot apply after a wheel scroll");
-        SetMenuScroll(2 * WHEEL_DELTA);
-        g_packFocus = 0;
-        press(VK_RETURN);
-        Check(!g_packApplying, "offscreen Apply cannot be activated even with retained focus");
-        SetMenuScroll(0);
-        g_packFocus = 1;
-        const auto previousFocus = FixtureInput(0, 1);
-        press(VK_UP);
-        ApplyMenuKey(VK_RETURN, false, previousFocus);
-        Check(!g_packApplying && g_packFocus == 0, "Apply waits for a frame showing the new focus");
-        press(VK_RETURN);
-        Check(g_packApplying && g_packRequest.phase == packs::Phase::Requested &&
-            g_requestedPacks.order == g_packSelection.order, "Enter requests a visible focused Apply");
-        g_packRequest.phase = packs::Phase::Idle;
-        g_packApplying = false;
-        g_requestedPacks = {};
-        g_packFolders = g_packSelection.Rows();
-        click(FixtureInput(0, 1), 0);
-        Check(g_packApplying && g_packRequest.phase == packs::Phase::Requested &&
-            g_requestedPacks.order == g_packSelection.order, "a visible Apply click requests the staged selection");
-        g_packRequest.phase = packs::Phase::Idle;
-        g_packApplying = false;
-        g_requestedPacks = {};
+        toggle();
+        Check(MenuView().enabled[MenuPacks], "Home enables native pack switching");
+        toggle();
+        Check(!MenuView().enabled[MenuPacks], "Home disables native pack switching");
         g_autoReqExactBuild = exact;
         g_minecraftGameUpdateReplacementVerified = verified;
-        g_packSelection.ready = false;
-        Check(!MenuView().canApply && FixtureInput(0, 1).PackAt(px, py, 1280, 720) < 0,
-            "unreadable saved selection has no Apply accent or cursor");
-        g_packSelection = {};
-        g_packFocus = -1;
-        g_packFolders.clear();
-        CloseMenu();
-
-        ClearMenuFrame();
-        g_menuSize = {1280, 720};
-        g_menuOpen.store(true);
+        g_packSettingsReady.store(ready);
         g_menuNavigation.Show(Page::Home);
         press(VK_TAB);
         Check(g_menuNavigation.page == Page::Favorites, "Tab opens empty Favorites");
@@ -3195,7 +3259,7 @@ namespace
             ClearMenuFrame();
             g_menuSize = {1280, 720};
             g_menuOpen.store(true);
-            g_menuNavigation.Show(tab ? Page::Home : Page::Packs);
+            g_menuNavigation.Show(tab ? Page::Home : Page::Sneak);
             auto input = FixtureInput(0, 1);
             const auto& rect = input.geometry->layout.tabs[tab];
             UseMenuMouseEvent({MenuMouseEvent::Left, int(rect.X + rect.Width / 2), int(rect.Y + rect.Height / 2), 0, input});
@@ -3612,6 +3676,41 @@ namespace
                 "reclosing before repaint ignores a late completion from the previous fade");
             CloseMenu();
         }
+        for (int cycle = 0; cycle != 16; ++cycle)
+        {
+            open(1280);
+            g_menuNavigation.Show(Page::Zoom);
+            CommitMenuPage({MenuView(), 0, 0});
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
+            const auto bar = presentedMenu.Read().geometry->layout.tabs[2];
+            QueueMenuMouse({MenuMouseEvent::Left, int(bar.X + bar.Width / 2), int(bar.Y + bar.Height / 2), 0,
+                presentedMenu.Read()});
+            DrainMenuMouse();
+            Check(g_menuNavigation.page == Page::General && !g_pendingNavigation,
+                "a module's Settings tab selects General without an intermediate Home page");
+            CommitMenuPage({MenuView(), 0, 0});
+            PrepareFixtureBitmap();
+            PresentFixtureBitmap();
+            const auto outside = MenuMouseEvent{cycle % 2 ? MenuMouseEvent::Left : MenuMouseEvent::Right,
+                1, 1, 0, presentedMenu.Read()};
+            const auto key = g_zoomConfig.menuKey;
+            g_menuNavigation.index = 1;
+            ActivateMenuControl(OpenKey);
+            UseMenuMouseEvent(outside);
+            Check(g_menuOpen && !g_menuEditing && g_zoomConfig.menuKey == key,
+                "outside click cancels pending capture without closing the menu");
+            g_menuKeysPending = {VK_RETURN, key};
+            UseMenuMouseEvent(outside);
+            Check(!g_menuOpen && drawing && !presentedMenu.Read().geometry && g_menuVisibility.to == 0 &&
+                g_menuKeysPending.size() == 1 && g_menuKeysPending.front().key == key,
+                "outside click fades, retires stale actions and retains the next menu edge");
+            g_menuKeysPending.clear();
+            ReverseMenuClose(ZoomTimeMs());
+            Check(g_menuOpen && !g_menuSuspended && !g_menuEditing && g_menuNavigation.page == Page::General,
+                "reopen during the fade has fresh input and retains the shown page");
+            CloseMenu();
+        }
         for (const bool submit : {false, true})
         {
             open(1280);
@@ -3676,13 +3775,16 @@ namespace
         Check(LoadMainColor(config.Path()) == 0x00baff, "missing Main Color defaults to #00BAFF");
         g_menuNavigation.Show(Page::Sneak);
         const Layout sneakLayout(640, 360, g_menuNavigation);
-        const auto toggle = RowParts(sneakLayout.Find(SneakEnabled)->rect, SneakEnabled).toggle;
+        const auto toggle = RowParts(sneakLayout.Find(UseCustomKey)->rect, UseCustomKey).toggle;
         const bool initial = g_sneakEnabled;
-        for (const bool enabled : {!initial, initial})
+        for (const bool enabled : {false, true})
         {
             UseFixtureMouse({MenuMouseEvent::Left, int(toggle.X + toggle.Width / 2), int(toggle.Y + toggle.Height / 2)});
-            Check(g_sneakEnabled == enabled && MenuView().enabled[MenuSneak] == enabled,
-                "the settings switch and Home tile share the session state");
+            ZoomConfig saved;
+            Check(g_sneakEnabled == initial && MenuView().enabled[MenuSneak] == initial &&
+                Available(SneakKey) == enabled && MenuView().enabled[UseCustomKey] == enabled &&
+                ReadZoomConfig(config.Path(), saved) && saved.useCustomKey == enabled,
+                "Use Custom Key persists and gates only the selector");
         }
         g_menuNavigation.Show(Page::General);
         for (const wchar_t* invalid : {L"000000", L"#ABCDE", L"#GGGGGG", L"#AA 123", L"#1234567"})
@@ -3882,8 +3984,8 @@ namespace
             click(zoom.Find(Avatar)->rect, MenuMouseEvent::Left);
             CommitMenuPage({MenuView(), 0, homeOffset});
             click(home.tabs[2], MenuMouseEvent::Left);
-            Check(g_pendingNavigation && g_outgoingPage && g_outgoingPage->scroll == scroll,
-                "a different settings request preserves the outgoing rows while Home returns");
+            Check(!g_pendingNavigation && g_menuNavigation.page == Page::General && g_menuScroll == 0,
+                "Settings directly replaces an in-flight return to Home");
             CommitMenuPage({MenuView(), 0, 0});
             PrepareFixtureBitmap();
             PresentFixtureBitmap();
@@ -3954,22 +4056,14 @@ namespace
                 DrainMenuMouse();
                 if (request == Request::Profile)
                 {
-                    Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
-                        g_menuNavigation.page == Page::Home && g_pageSlide.from == -.03f &&
-                        g_outgoingPage && g_outgoingPage->scroll == scroll,
-                        "Settings defers General while the captured Zoom rows leave");
-                    prepare(-.02f, 260);
-                    PresentFixtureBitmap();
-                    prepare(0, 280);
-                    g_menuDirty = false;
-                    ContinueNavigation();
-                    Check(g_pendingNavigation && !g_menuDirty && g_menuNavigation.page == Page::Home,
-                        "an unseen Home endpoint does not schedule another paint or begin General");
-                    PresentFixtureBitmap();
-                    ContinueNavigation();
-                    Check(!g_pendingNavigation && g_menuDirty && g_menuNavigation.page == Page::General &&
+                    Check(!g_pendingNavigation && g_menuNavigation.page == Page::General &&
                         g_pageSlide.from == 1 && g_menuScroll == 0,
-                        "confirmed Home permits the deferred page to start from the right");
+                        "Settings immediately selects General even while a scrolled module is leaving");
+                    prepare(.5f, 260);
+                    PresentFixtureBitmap();
+                    ContinueNavigation();
+                    Check(!g_pendingNavigation && g_menuNavigation.page == Page::General,
+                        "the next presentation cannot redirect General to Home");
                     continue;
                 }
                 Check(g_menuNavigation.page == Page::Zoom && !g_pendingNavigation &&
@@ -4017,18 +4111,17 @@ namespace
             const auto navigation = g_menuNavigation;
             for (Page grid : {Page::Home, Page::Favorites})
             {
-                g_menuNavigation.SetFavorites((1u << MenuPacks) | (1u << MenuZoom));
+                g_menuNavigation.SetFavorites((1u << MenuAutoReq) | (1u << MenuZoom));
                 g_menuNavigation.Show(grid);
-                g_menuNavigation.packRows = 10;
-                constexpr float scroll = 2 * WHEEL_DELTA;
-                open(Page::Packs, width, scroll);
+                constexpr float scroll = 0;
+                open(Page::AutoReq, width, scroll);
                 returnToGrid();
                 queue(MenuZoom, MenuMouseEvent::Left);
                 if (presentedAfterQueue) PresentFixtureBitmap();
                 DrainMenuMouse();
                 Check(g_pendingNavigation && g_pendingNavigation->page == Page::Zoom &&
                     g_menuNavigation.page == grid && g_outgoingPage && g_outgoingPage->scroll == scroll,
-                    "the Zoom gear waits for the originating grid while Pack Switcher leaves");
+                    "the Zoom gear waits for the originating grid while Auto RQ leaves");
                 prepare(-.02f, 260);
                 PresentFixtureBitmap();
                 prepare(0, 280);
@@ -4076,8 +4169,6 @@ namespace
             {MenuFps, MenuMouseEvent::Right, Page::Fps},
             {MenuSneak, MenuMouseEvent::Right, Page::Sneak},
             {Settings, MenuMouseEvent::Left, Page::General},
-            {MenuPacks, MenuMouseEvent::Left, Page::Packs},
-            {MenuPacks, MenuMouseEvent::Right, Page::Packs}
         };
         enum class Timing { Together, Separate, Prepared, PresentedAfterQueue };
         for (const int width : {640, 1280, 1920})
@@ -4096,7 +4187,7 @@ namespace
             PresentFixtureBitmap();
             const auto zoom = g_zoomEnabled.load();
             const auto blur = g_menuBlur;
-            if (target == Settings || target == MenuPacks) queue(MenuZoom, MenuMouseEvent::Right);
+            if (target == Settings) queue(MenuZoom, MenuMouseEvent::Right);
             else queue(Settings, MenuMouseEvent::Left);
             if (timing != Timing::Together) DrainMenuMouse();
             if (timing == Timing::Prepared || timing == Timing::PresentedAfterQueue)
@@ -4114,8 +4205,6 @@ namespace
                 OutgoingMenuPage() && OutgoingMenuPage()->view.navigation.page == Page::Home &&
                 !g_menuHasSelection && !g_menuDrag && !g_menuEditing && g_menuBlur == blur && g_zoomEnabled == zoom,
                 "distinct navigation follows the clicked Home frame without applying stale controls");
-            if (target == MenuPacks)
-                Check(g_scanPacks.exchange(false), "the latest Pack Switcher request refreshes the inventory");
             if (timing != Timing::Prepared || target != Settings) continue;
             const auto clickZoom = [&]
             {
@@ -4500,16 +4589,9 @@ namespace
         g_outgoingPage->view.navigation.Show(Page::Zoom);
         UseFixtureMouse({MenuMouseEvent::Left, int(shownTab.X + shownTab.Width / 2),
             int(shownTab.Y + shownTab.Height / 2)});
-        Check(g_pendingNavigation && g_pendingNavigation->page == Page::General &&
-            g_menuNavigation.page == Page::Home && g_outgoingPage->view.navigation.page == Page::Zoom,
-            "a visible Settings click keeps the outgoing Zoom page until Home settles");
-        CommitMenuPage({MenuView(), 0, 0});
-        PrepareFixtureBitmap();
-        PresentFixtureBitmap();
-        ContinueNavigation();
         Check(!g_pendingNavigation && g_menuNavigation.page == Page::General &&
             OutgoingMenuPage()->view.navigation.page == Page::Home && g_pageSlide.from == 1,
-            "General arrives from the edge after Zoom has left");
+            "a visible Settings click goes directly to General as Zoom leaves");
         CommitMenuPage({MenuView(), 0, .35f});
         g_menuVisibility = {1, 0, 100, 140};
         const float before = g_menuVisibility.At(160, true);
@@ -5166,9 +5248,9 @@ namespace
 
         for (const double timeFraction : {.25, .5, .75})
         {
-            const double start = LogFovProjection(70.0f);
-            const double target = LogFovProjection(25.0f);
-            const double sample = LogFovProjection(InterpolateZoomFov(zoom, timeFraction * 75.0));
+            const double start = 70;
+            const double target = 25;
+            const double sample = InterpolateZoomFov(zoom, timeFraction * 75.0);
             const double eased = zoom::motion::KeyCurve(timeFraction).progress;
             Check(std::abs((sample - start) / (target - start) - eased) < 0.000001,
                 "magnification starts changing immediately and eases into the target");
@@ -5192,14 +5274,14 @@ namespace
                 zoom.displayedValue = release ? fov : 70.f;
                 const float end = release ? 70.f : fov;
                 StartZoomTransition(zoom, end, 0, release ? ZoomTransition::Restore : ZoomTransition::Preset);
-                double last = zoom.transitionStartProjection;
+                double last = zoom.transitionStartValue;
                 double speed = 0;
                 for (int step = 1; step <= 20; ++step)
                 {
-                    const double sample = LogFovProjection(InterpolateZoomFov(zoom, step * zoom.transitionDurationMs / 20));
-                    const double delta = (sample - last) / (zoom.transitionTargetProjection - zoom.transitionStartProjection);
+                    const double sample = InterpolateZoomFov(zoom, step * zoom.transitionDurationMs / 20);
+                    const double delta = (sample - last) / (zoom.transitionTargetValue - zoom.transitionStartValue);
                     Check(delta > 0 && (step == 1 || delta < speed),
-                        "press and release slow down from the first projection step");
+                        "press and release slow down from the first angular step");
                     speed = delta;
                     last = sample;
                 }
@@ -5785,7 +5867,9 @@ namespace
         StartZoomPreset(25, 0);
         const float atPreset = .4f - .35f * 5 / 29;
         Check(sample(0) == 1 && sample(1) < 1 &&
-            std::abs(sample(100) - (1 + (atPreset - 1) * zoom::motion::KeyCurve(.5).progress)) < 1e-6 &&
+            std::abs(sample(100) - (1 + (atPreset - 1) *
+                (LogFovProjection(zoom::motion::AngularFov(70, 25, zoom::motion::KeyCurve(.5).progress)) - LogFovProjection(70)) /
+                (LogFovProjection(25) - LogFovProjection(70)))) < 1e-6 &&
             std::abs(sample(200) - atPreset) < 1e-6,
             "sensitivity follows the same projection progress from native to preset");
 
@@ -5814,18 +5898,18 @@ namespace
         };
         for (const bool ease : {false, true})
         {
-            for (const SHORT notches : {SHORT{1}, SHORT{4}})
+            for (const SHORT notches : {SHORT{1}, SHORT{8}})
             {
                 start(70, 25, ease);
                 checkMotion(0, 40, false);
                 QueueZoomWheel(-150);
-                Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
-                    "outward input alone cannot retarget key entry");
+                Check(TakeZoomWheelInput().steps == -1 && g_zoomWheelRemainder == -30,
+                    "outward input can retarget key entry after leaving native FOV");
                 QueueZoomWheel(notches * WHEEL_DELTA);
                 auto inward = TakeZoomWheelInput();
                 inward.receivedAt = 40;
                 Check(inward.Schedule(g_zoom) && g_zoom.transitionTargetValue < 25 &&
-                    (g_zoom.transitionTargetValue == 5) == (notches == 4),
+                    (g_zoom.transitionTargetValue == 5) == (notches == 8),
                     "entry accepts both intermediate and saturated destinations");
                 PublishWheelLimit(g_zoom);
                 checkMotion(40, 60, false);
@@ -5841,19 +5925,18 @@ namespace
                 Check(fixture.Value() == shown, "a queued reversal prevents a delayed write past the preset");
                 auto outward = TakeZoomWheelInput();
                 outward.receivedAt = 60;
-                Check(outward.Schedule(g_zoom) && g_zoom.transitionTargetValue == 25 &&
+                Check(outward.Schedule(g_zoom) && g_zoom.transitionTargetValue > shown &&
                     g_zoom.transitionStartValue == shown && ZoomCameraScale(g_zoom, g_zoomConfig) == scale,
                     "the counter-notch cancels depth without jumping angle or sensitivity");
                 PublishWheelLimit(g_zoom);
-                checkMotion(drain, 260, false);
-                Check(fixture.Value() == 25 && !g_zoom.transitionActive &&
-                    std::abs(g_cameraTurnScale.load() - atPreset) < 1e-6,
-                    "the interrupted entry finishes at the preset on the In deadline");
+                checkMotion(drain, 360, true);
+                Check(fixture.Value() > shown && !g_zoom.transitionActive && g_cameraTurnScale.load() > scale,
+                    "the interrupted entry finishes wider on the Out deadline");
             }
 
             start(70, 25, ease);
             const int notch = ease ? 115 : 180;
-            const int reverse = notch + (ease ? 30 : 50);
+            const int reverse = notch + (ease ? 65 : 90);
             checkMotion(0, notch, false);
             Check(fixture.Value() > 25 && ScheduleZoomWheelTransition(g_zoom, 1, notch),
                 "an inward notch interrupts key entry above the preset");
@@ -5863,8 +5946,8 @@ namespace
                 ScheduleZoomWheelTransition(g_zoom, -1, reverse),
                 "crossing the preset consumes the native sensitivity blend before a reversal");
             checkMotion(reverse, reverse + 300, true);
-            Check(fixture.Value() == 25 && std::abs(g_cameraTurnScale.load() - atPreset) < 1e-6,
-                "the first outward notch reaches preset sensitivity without a jump");
+            Check(fixture.Value() > 25 && g_cameraTurnScale.load() > atPreset,
+                "the first outward notch crosses preset sensitivity without a jump");
 
             Check(ScheduleZoomWheelTransition(g_zoom, 100, 600), "start a deep re-press scenario");
             checkMotion(600, 800, false);
@@ -5990,7 +6073,7 @@ namespace
         Check(g_zoom.displayedValue == 50.0f && fixture.Value() == 50.0f,
             "wheel step leaves the displayed FOV unchanged immediately");
         const float target = g_zoom.transitionTargetValue;
-        Check(target > 34 && target < 36 && g_zoom.transitionActive &&
+        Check(target > 39 && target < 41 && g_zoom.transitionActive &&
             g_zoom.transitionStartValue == 50.0f,
             "wheel step retargets the active transition from the displayed FOV");
 
@@ -6017,9 +6100,9 @@ namespace
             state.displayedValue = 15;
             ClearZoomWheelInput();
             state.presetValue = (std::min)(normal, 45.f);
-            const auto limit = state.presetValue;
+            const auto limit = normal;
             Check(ScheduleZoomWheelTransition(state, -100, 0) && state.transitionTargetValue == limit,
-                "outward travel stops at the effective preset");
+                "outward travel stops at the normal FOV");
             state.displayedValue = limit;
             state.transitionActive = false;
             PublishWheelLimit(state);
@@ -6046,15 +6129,15 @@ namespace
             while (fov > kZoomMinimumFov)
             {
                 const float next = zoom::motion::WheelTarget(fov, kZoomMinimumFov, 1);
-                Check(next < fov && next >= kZoomMinimumFov && ++steps < 15, "finite, bounded wheel range");
+                Check(next < fov && next >= kZoomMinimumFov && ++steps < 30, "finite, bounded wheel range");
                 const double change = LogFovProjection(fov) - LogFovProjection(next);
                 if (!first) first = change;
                 if (preset == 25)
-                    Check(std::abs(change - first) < 1e-6 && steps <= 4,
-                        "four equal projection notches cover the default range without a short last notch");
+                    Check(std::abs(change - first) < 1e-6 && steps <= 8,
+                        "eight equal projection notches cover the default range without a short last notch");
                 fov = next;
             }
-            Check(preset != 25 || steps == 4, "four notches cover 25 to 5 degrees");
+            Check(preset != 25 || steps == 8, "eight notches cover 25 to 5 degrees");
             Check(zoom::motion::WheelTarget(preset, kZoomMinimumFov, LONG_MAX) == kZoomMinimumFov &&
                 zoom::motion::WheelTarget(kZoomMinimumFov, preset, LONG_MIN) == preset,
                 "large wheel batches stop exactly at the dynamic limits");
@@ -6082,18 +6165,18 @@ namespace
                     {
                         state.initialSlope = inherited;
                         auto last = SampleZoomCurve(state, 0);
-                        Check(inherited ? std::abs(last.slope - inherited) < 1e-10 : last.slope > 1,
-                            "wheel motion inherits incoming speed or starts faster than linear");
+                        Check(last.slope >= 2 && last.slope <= 4,
+                            "wheel motion starts at a bounded speed");
                         for (int i = 1; i <= 1000; ++i)
                         {
                             const auto next = SampleZoomCurve(state, i / 1000.);
                             Check(next.slope >= 0 && next.progress >= last.progress &&
-                                ((inherited && i <= 250) || next.slope <= last.slope),
-                                "wheel travel is monotonic and slows continuously after the velocity splice");
+                                next.slope <= last.slope,
+                                "wheel travel is monotonic and slows continuously even at a retarget");
                             last = next;
                         }
                         Check(last.progress == 1 && last.slope == 0 &&
-                            1 - SampleZoomCurve(state, .99999).progress < 1e-11 &&
+                            1 - SampleZoomCurve(state, .99999).progress < 1.01e-10 &&
                             InterpolateZoomFov(state, 199.999) != 25 && InterpolateZoomFov(state, 200) == 25,
                             "all enabled wheel curves settle smoothly at the deadline");
                     }
@@ -6131,8 +6214,8 @@ namespace
                 if (!i)
                 {
                     const auto projection = [&](double t) {
-                        return (LogFovProjection(InterpolateZoomFov(burst, t * burst.transitionDurationMs)) -
-                            burst.transitionStartProjection) / (burst.transitionTargetProjection - burst.transitionStartProjection);
+                        return (InterpolateZoomFov(burst, t * burst.transitionDurationMs) -
+                            burst.transitionStartValue) / (burst.transitionTargetValue - burst.transitionStartValue);
                     };
                     Check(std::abs(projection(.25) - zoom::motion::KeyCurve(.25).progress) < .005 &&
                         std::abs(projection(.75) - zoom::motion::KeyCurve(.75).progress) < .013,
@@ -6147,11 +6230,12 @@ namespace
                         const double dt = .000001;
                         const double speed = (SampleZoomCurve(state, t + dt).progress -
                             SampleZoomCurve(state, t).progress) / dt;
-                        return speed * (state.transitionTargetProjection - state.transitionStartProjection) /
+                        return speed * (state.transitionTargetValue - state.transitionStartValue) /
                             state.transitionDurationMs;
                     };
-                    Check(burst.initialSlope > 0 && std::abs(velocity(before, 20) - velocity(burst, 0)) < 1e-7,
-                        "same-direction ticks retain the actual projection velocity");
+                    Check(burst.initialSlope > 0 && velocity(before, 20) * velocity(burst, 0) > 0 &&
+                        std::abs(velocity(burst, 0)) <= 4 * std::abs(burst.transitionTargetValue - shown) / burst.transitionDurationMs,
+                        "same-direction ticks preserve direction and bound the angular speed");
                 }
                 burst.displayedValue = InterpolateZoomFov(burst, 20);
                 Check((shown - burst.displayedValue) * direction > 0, "rapid wheel motion advances between ticks");
@@ -6231,17 +6315,17 @@ namespace
         g_zoomRestorePending = false;
         g_zoom.originalValue = g_zoom.displayedValue = 70;
         StartZoomPreset(25, 0);
+        AdvanceZoomTransition(20);
         QueueZoomWheel(4 * WHEEL_DELTA);
         QueueZoomWheel(-60);
         AdvanceZoomTransition(40);
         QueueZoomWheel(-60);
         const auto cancelled = TakeZoomWheelInput();
-        Check(cancelled.steps == -1 && !cancelled.Schedule(g_zoom) &&
-            g_zoom.transitionActive && g_zoom.transitionStartedAt == 0 && g_zoom.transitionTargetValue == 25,
-            "a reversal before the first drain keeps the original key entry running");
-        PublishWheelLimit(g_zoom);
-        AdvanceZoomTransition(200);
-        Check(fixture.Value() == 25 && !g_zoom.transitionActive, "cancelled wheel input cannot stall key entry");
+        Check(cancelled.steps == -1 && cancelled.Schedule(g_zoom) &&
+            g_zoom.transitionTargetValue > g_zoom.displayedValue && g_zoom.transitionTargetValue <= 70,
+            "a reversal during entry widens from the visible angle toward the original FOV");
+        AdvanceZoomTransition(g_zoom.transitionStartedAt + g_zoom.transitionDurationMs);
+        Check(fixture.Value() > 25 && fixture.Value() <= 70, "outward travel continues above the preset");
 
         fixture.Value(70);
         g_zoom.displayedValue = 70;
@@ -6255,16 +6339,12 @@ namespace
         QueueZoomWheel(WHEEL_DELTA);
         PublishWheelLimit(g_zoom);
         Check(TakeZoomWheelInput().Schedule(g_zoom) &&
-            g_zoom.transitionTargetValue == zoom::motion::WheelTarget(25, 5, 1),
-            "a same-tick turn back above the preset starts fresh without the old burst");
+            g_zoom.transitionTargetValue == zoom::motion::WheelTarget(g_zoom.displayedValue, 5, 1),
+            "a same-tick turn back starts fresh without the old burst");
         PublishWheelLimit(g_zoom);
         QueueZoomWheel(-WHEEL_DELTA);
-        Check(TakeZoomWheelInput().Schedule(g_zoom) && g_zoom.transitionTargetValue == 25,
+        Check(TakeZoomWheelInput().Schedule(g_zoom) && g_zoom.transitionTargetValue > g_zoom.displayedValue,
             "a whole counter-notch cancels the fresh destination before its first write");
-        PublishWheelLimit(g_zoom);
-        QueueZoomWheel(-150);
-        Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
-            "redundant input cannot restart the approach to the preset");
         g_zoom = {};
         g_zoom.target = fixture.target;
         g_zoom.active = true;
@@ -6414,10 +6494,9 @@ namespace
             Check(zoom::motion::ReleaseDuration(float(45 - 35 * depth), 45, 10, 100, 500) == 100 + 400 * depth,
                 "alternate FOV and duration endpoints use the same proportional calculation");
         using zoom::motion::KeyCurve;
-        Check(std::abs(KeyCurve(.5, 1).progress - .515) < 1e-12 &&
-            std::abs(KeyCurve(.5, 5).progress - .675) < 1e-12 &&
-            KeyCurve(.5, 10).progress == .9375 && KeyCurve(1, 10).slope == 0,
-            "strength ranges from nearly linear through the original middle to quartic ease-out");
+        Check(KeyCurve(.5, 1).progress == .75 && KeyCurve(.5, 10).progress == .9375 &&
+            KeyCurve(1, 1).slope == 0 && KeyCurve(1, 10).slope == 0,
+            "strength ranges from quadratic through quartic ease-out");
         g_zoomConfig.transitionDurationMs = g_zoomConfig.zoomOutDurationMs = 150;
         for (int strength = 1; strength <= 10; ++strength)
         {
@@ -6428,7 +6507,7 @@ namespace
                 const auto sample = KeyCurve(step / 100., strength);
                 const double speed = (sample.progress - last.progress) * 100;
                 Check(last.slope > speed && speed > sample.slope && sample.slope >= 0,
-                    "projection speed decreases continuously from the first step through the last");
+                    "angular speed decreases continuously from the first step through the last");
                 last = sample;
             }
             for (const bool ease : {false, true})
@@ -6533,10 +6612,9 @@ namespace
                 g_zoom.transitionTargetValue == capped, "live retargeting retains its direction, endpoints and duration");
             for (const double t : {.25, .5, .75})
             {
-                const double progress = 1 - std::pow(1 - t, 5) * (1 + 5 * t);
+                const double progress = zoom::motion::KeyCurve(t).progress;
                 AdvanceZoomTransition(time + t * duration);
-                Check(fixture.Value() == zoom::motion::ProjectedFov(LogFovProjection(start),
-                    LogFovProjection(capped), progress), "held preset edits retain the original default motion");
+                Check(fixture.Value() == zoom::motion::AngularFov(start, capped, progress), "held preset edits use fixed angular ease-out");
             }
             AdvanceZoomTransition(time + duration);
             Check(!g_zoom.transitionActive && fixture.Value() == capped, "live retargeting finishes on time");
@@ -6561,68 +6639,35 @@ namespace
         StartZoomPreset(25, 0);
         AdvanceZoomTransition(125);
         Check(fixture.Value() == 25 && !g_zoom.transitionActive, "settle at the old upper stop");
-        const auto checkOldStop = [] {
-            QueueZoomWheel(-150);
-            Check(!TakeZoomWheelInput().steps && !g_zoomWheelRemainder,
-                "whole and partial outward input stay blocked until the old stop is left");
-        };
         for (const float wider : {45.f, 55.f})
         {
             next.firstPersonFov = wider;
             ApplyLiveZoomConfig(next);
             AdvanceZoomTransition(g_zoom.transitionStartedAt);
-            checkOldStop();
-            Check(!ScheduleZoomWheelTransition(g_zoom, -1, 0) && fixture.Value() == 25 &&
-                g_zoom.transitionTargetValue == wider, "a wider preset survives outward input before departure");
+            QueueZoomWheel(-WHEEL_DELTA);
+            Check(TakeZoomWheelInput().Schedule(g_zoom) && fixture.Value() == 25 &&
+                g_zoom.transitionTargetValue > 25 && g_zoom.transitionTargetValue < wider,
+                "a preset change leaves the wheel free to widen from the displayed value");
         }
-        QueueZoomWheel(WHEEL_DELTA);
-        Check(TakeZoomWheelInput().Schedule(g_zoom), "a notch away from the old stop is allowed");
-        PublishWheelLimit(g_zoom);
-        checkOldStop();
-        next.firstPersonFov = 45;
-        ApplyLiveZoomConfig(next);
-        checkOldStop();
-        const auto widerAt = g_zoom.transitionStartedAt;
-        AdvanceZoomTransition(widerAt + 10);
-        QueueZoomWheel(-WHEEL_DELTA);
-        Check(fixture.Value() > 25 && fixture.Value() < 45 && TakeZoomWheelInput().steps == -1,
-            "the first successful interior write immediately permits outward input");
-        AdvanceZoomTransition(widerAt + 400);
-        Check(fixture.Value() == 45, "the wider preset is reached on its original deadline");
-
-        BeginZoomRestoreTransition(0);
-        ClearZoomWheelInput();
-        StartZoomPreset(55, 0);
-        checkOldStop();
         fixture.Value(60);
-        AdvanceZoomTransition(10);
-        Check(g_zoomRestorePending && g_zoom.displayedValue == 45 && fixture.Value() == 60,
+        AdvanceZoomTransition(g_zoom.transitionStartedAt + 10);
+        Check(g_zoomRestorePending && g_zoom.displayedValue == 25 && fixture.Value() == 60,
             "a failed departure keeps the old owned sample and leaves the foreign value untouched");
-        checkOldStop();
         g_zoomRestorePending = false;
-        fixture.Value(45);
-        BeginZoomRestoreTransition(0);
-        ClearZoomWheelInput();
-        StartZoomPreset(60, 0);
-        checkOldStop();
-        BeginZoomRestoreTransition(0);
-        ClearZoomWheelInput();
-        AdvanceZoomTransition(10);
-        StartZoomPreset(60, 10);
-        QueueZoomWheel(-WHEEL_DELTA);
-        Check(fixture.Value() > 45 && fixture.Value() < 60 && TakeZoomWheelInput().steps == -1,
-            "a successful restoration write releases the old stop before a re-press");
-
-        AdvanceZoomTransition(135);
-        next.firstPersonFov = 65;
+        fixture.Value(25);
+        next.minimumFov = 12;
+        next.firstPersonFov = 10;
         ApplyLiveZoomConfig(next);
-        checkOldStop();
+        Check(g_zoom.presetValue == 12 && g_zoom.minimumValue == 12, "a live minimum clamps a lower preset");
+        AdvanceZoomTransition(g_zoom.transitionStartedAt + 500);
+        Check(fixture.Value() == 12 && !ScheduleZoomWheelTransition(g_zoom, 1, 0) &&
+            ScheduleZoomWheelTransition(g_zoom, -100, 0) && g_zoom.transitionTargetValue == 70,
+            "a custom minimum and the native maximum are independent of the preset");
+        next.minimumFov = 5;
         fixture.Value(70);
         g_zoom.displayedValue = 70;
+        ApplyLiveZoomConfig(next);
         StartZoomPreset(25, 0);
-        QueueZoomWheel(WHEEL_DELTA);
-        QueueZoomWheel(-WHEEL_DELTA);
-        Check(TakeZoomWheelInput().steps == -1, "a fresh press permits reversal without inheriting the old stop");
         for (const SHORT direction : {SHORT{-1}, SHORT{1}})
         {
             const auto stop = direction > 0 ? kZoomMinimumFov : 70.f;
@@ -6649,8 +6694,8 @@ namespace
             StartZoomPreset(next.firstPersonFov, 0);
             AdvanceZoomTransition(1);
             QueueZoomWheel(direction * WHEEL_DELTA);
-            Check(g_zoom.displayedValue != stop && TakeZoomWheelInput().steps == (direction > 0 ? direction : 0),
-                "the upper limit remains blocked throughout entry to a narrower preset");
+            Check(g_zoom.displayedValue != stop && TakeZoomWheelInput().steps == direction,
+                "a successful departure allows a notch back to the stop");
         }
         ClearZoomWheelInput();
         g_zoom = {};
@@ -6691,9 +6736,8 @@ namespace
             sample.displayedValue = fov;
             sample.presetValue = 25;
             const double expected = static_cast<double>(g_zoomConfig.zoomOutDurationMs);
-            Check(fov < 25 ? ScheduleZoomWheelTransition(sample, -1, 2000) && sample.transitionDurationMs == expected :
-                !ScheduleZoomWheelTransition(sample, -1, 2000),
-                "outward wheel timing follows Out and stops at the preset");
+            Check(ScheduleZoomWheelTransition(sample, -1, 2000) && sample.transitionDurationMs == expected,
+                "outward wheel timing follows Out above and below the preset");
             StartZoomTransition(sample, 70, 2000, ZoomTransition::Restore);
             Check(sample.transitionDurationMs == 125 + (expected - 125) * (std::max)(0., (25. - fov) / 20)
                 && InterpolateZoomFov(sample, 1) > fov, "release uses visible depth and moves on the first update");
@@ -6797,6 +6841,66 @@ namespace
                 "completion restores the exact native option and bounds without losing foreign changes");
         };
 
+        // Exercise the real transition writes, including the final checked
+        // restoration. The percentage test is independent of frame cadence.
+        g_zoomConfig.easeOut = true;
+        g_zoomConfig.minimumFov = 5;
+        for (const float normal : {30.f, 70.f, 107.4f, 110.f})
+        for (int strength = 1; strength <= 10; ++strength)
+        for (const int fps : {30, 60, 120, 144, 240})
+        {
+            g_zoomConfig.easeOutStrength = float(strength);
+            begin(normal, 25);
+            const auto leg = [&](float endpoint)
+            {
+                const double start = g_zoom.transitionStartedAt;
+                const double duration = g_zoom.transitionDurationMs;
+                const float from = fixture.Value();
+                const double range = double(endpoint) - from;
+                Check(duration > 0 && g_zoom.transitionTargetValue == endpoint && range,
+                    "full transition has the expected target and a positive duration");
+                double priorTime = 0, priorInterval = 0;
+                for (int percent = 1; percent <= 100; ++percent)
+                {
+                    const double goal = from + range * percent / 100;
+                    double lo = 0, hi = duration;
+                    for (int j = 0; j < 40; ++j)
+                    {
+                        const double mid = (lo + hi) / 2;
+                        if ((InterpolateZoomFov(g_zoom, mid) - goal) * range < 0) lo = mid;
+                        else hi = mid;
+                    }
+                    Check(hi - priorTime + .0001 >= priorInterval,
+                        "the next percent of angular travel never takes less time");
+                    priorInterval = hi - priorTime;
+                    priorTime = hi;
+                }
+                double priorStep = std::abs(range);
+                for (int frame = 1;; ++frame)
+                {
+                    const double elapsed = (std::min)(duration, frame * 1000. / fps);
+                    const float prior = fixture.Value();
+                    AdvanceZoomTransition(start + elapsed);
+                    const float value = fixture.Value();
+                    const double step = std::abs(double(value) - prior);
+                    Check(value >= 5 && value <= normal && range * (value - prior) >= 0 &&
+                        step <= priorStep + .00002, "actual FOV writes decelerate within the allowed range");
+                    priorStep = step;
+                    if (elapsed == duration) break;
+                }
+                Check(fixture.Value() == endpoint, "the exact endpoint is written on time");
+            };
+            leg(25);
+            Check(ScheduleZoomWheelTransition(g_zoom, 100, 200), "wheel to configured minimum");
+            leg(5);
+            Check(ScheduleZoomWheelTransition(g_zoom, -100, 400), "wheel back to original FOV");
+            leg(normal);
+            Check(ScheduleZoomWheelTransition(g_zoom, 100, 700), "return to minimum before release");
+            leg(5);
+            BeginZoomRestoreTransition(900);
+            leg(normal);
+            Check(!g_zoom.active, "the release fully restores the native option");
+        }
         // Sample actual option writes at 60 Hz and just before the deadline.
         for (const int strength : {0, 1, 5, 10})
         {
@@ -6896,30 +7000,31 @@ namespace
             g_zoomConfig.easeOut = ease;
             begin(native, kZoomMaximumFov);
             AdvanceZoomTransition(0);
-            Check(!g_zoom.transitionActive && ReadCurrentFov() == kZoomMaximumFov,
-                "entry to the maximum preset skips the unresponsive native interval");
-            BeginZoomRestoreTransition(1);
-            Check(g_zoom.transitionDurationMs == 0, "return at the ceiling needs no animated samples");
+            Check(g_zoom.transitionActive && ReadCurrentFov() == native,
+                "entry starts at the exact original option even above the maximum preset");
+            AdvanceZoomTransition(200);
+            BeginZoomRestoreTransition(200);
+            Check(g_zoom.transitionDurationMs == 200, "return animates through the full native range");
             finish(native);
 
             begin(native, 25);
             AdvanceZoomTransition(0);
-            Check(ReadCurrentFov() == kZoomMaximumFov, "the first entry sample starts at the responsive ceiling");
+            Check(ReadCurrentFov() == native, "the first entry sample starts at the native FOV");
             for (int ms = 1; ms <= 200; ++ms)
             {
                 AdvanceZoomTransition(ms);
-                Check(ReadCurrentFov() == g_zoom.displayedValue && ReadCurrentFov() <= kZoomMaximumFov,
+                Check(ReadCurrentFov() == g_zoom.displayedValue && ReadCurrentFov() <= native,
                     "entry HUD samples stay inside the responsive range");
             }
             Check(ReadCurrentFov() == 25, "entry reaches the selected preset");
             BeginZoomRestoreTransition(200);
-            Check(g_zoom.transitionDurationMs == 200 && g_zoom.transitionTargetValue == kZoomMaximumFov,
-                "the full return duration is spent inside the responsive range");
+            Check(g_zoom.transitionDurationMs == 200 && g_zoom.transitionTargetValue == native,
+                "the full return duration spans the original FOV");
             for (int ms = 201; ms < 400; ++ms)
             {
                 AdvanceZoomTransition(ms);
-                Check(ReadCurrentFov() == g_zoom.displayedValue && ReadCurrentFov() <= kZoomMaximumFov,
-                    "animated return HUD samples never climb through the unresponsive interval");
+                Check(ReadCurrentFov() == g_zoom.displayedValue && ReadCurrentFov() <= native,
+                    "animated return HUD samples stay within the native maximum");
             }
             finish(native);
             begin(native, 25);
@@ -7070,8 +7175,7 @@ namespace
             "sub-millisecond samples advance instead of sharing a coarse clock tick");
         AdvanceZoomTransition(1090.0);
         const double half = zoom::motion::KeyCurve(.5).progress;
-        Check(std::abs(LogFovProjection(fixture.Value()) -
-            ((1 - half) * LogFovProjection(70.0f) + half * LogFovProjection(15.0f))) < 0.000001,
+        Check(fixture.Value() == zoom::motion::AngularFov(70, 15, half),
             "delayed worker updates preserve elapsed-time easing");
         AdvanceZoomTransition(1180.0);
         Check(fixture.Value() == 15.0f && !g_zoom.transitionActive,
@@ -7167,7 +7271,7 @@ namespace
                     FinishReleasedZoomPress(held);
                 });
             Check(g_zoom.restoring && g_zoom.transitionStartedAt == 1040 && fixture.Value() ==
-                zoom::motion::ProjectedFov(LogFovProjection(from), LogFovProjection(25),
+                zoom::motion::AngularFov(from, 25,
                     zoom::motion::KeyCurve(.2, 7).progress), "a 40 ms tap turns around on its recorded release");
             checkTurn();
             AdvanceZoomTransition(1140);
@@ -7247,6 +7351,8 @@ int wmain(int argc, wchar_t** argv)
         g_menuPainter.Stop();
         TestMenuCommitFocusLoss();
         std::fputs("Running menu tab and pack tests\n", stderr);
+        TestNativePackBridges();
+        TestPackOwner();
         TestDeferredPackChecks();
         TestMenuTabsAndPacks();
         std::fputs("Running menu navigation and overlay tests\n", stderr);

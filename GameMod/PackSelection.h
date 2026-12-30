@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PackInventory.h"
+#include "SneakBinding.h"
 #include <roapi.h>
 #include <wincodec.h>
 #pragma comment(lib, "windowscodecs.lib")
@@ -201,7 +202,7 @@ namespace packs
         result.original = ReadFileBytes(scope.file, 256 * 1024, &result.source);
     }
 
-    inline Text ProfileFile(const Text& users)
+    inline Text ProfileFile(const Text& users, const Text& options = {})
     {
         WIN32_FIND_DATAW entry{};
         const HANDLE search = FindFirstFileW((users + L"\\*").c_str(), &entry);
@@ -217,6 +218,7 @@ namespace packs
             const auto games = users + L"\\" + entry.cFileName + L"\\games";
             const auto root = games + L"\\com.mojang";
             const auto settings = root + L"\\minecraftpe";
+            if (!options.empty() && !sneak::SameOptionsPath(options, settings + L"\\options.txt")) continue;
             if (!Directory(games) || !Directory(root) || !Directory(settings)) continue;
             if (!result.empty()) { result.clear(); break; }
             result = settings + L"\\global_resource_packs.json";
@@ -256,7 +258,7 @@ namespace packs
         return text;
     }
 
-    inline Selection ScanInApartment(const Text& roaming)
+    inline Selection ScanInApartment(const Text& roaming, const Text& options = {})
     {
         Selection result;
         result.status = L"Pack folders unavailable";
@@ -305,7 +307,7 @@ namespace packs
         std::sort(result.entries.begin(), result.entries.end(), [](const Entry& a, const Entry& b) {
             return a.name != b.name ? a.name < b.name : a.path < b.path;
         });
-        result.file = ProfileFile(roaming + L"\\Minecraft Bedrock\\Users");
+        result.file = ProfileFile(roaming + L"\\Minecraft Bedrock\\Users", options);
         if (result.file.empty()) { result.status = L"Need one local Minecraft profile"; return result; }
         try
         {
@@ -335,10 +337,10 @@ namespace packs
         return result;
     }
 
-    inline Selection Scan(const Text& roaming)
+    inline Selection Scan(const Text& roaming, const Text& options = {})
     {
         Apartment apartment;
-        return ScanInApartment(roaming);
+        return ScanInApartment(roaming, options);
     }
 
     // Keep write and delete sharing denied from the final comparison through
@@ -541,6 +543,60 @@ namespace packs
             const auto& b = request.entries[i];
             if (a.path != b.path || a.source != b.source || a.supported != b.supported) throw ScanError{};
         }
+    }
+
+    inline SavedSelection PrepareNativeSave(const Selection& before)
+    {
+        if (!before.ready) throw ScanError{};
+        ProfileScope scope(before.file);
+        if (scope.identities != before.profile) throw ScanError{};
+        SavedSelection pending;
+        if (before.original)
+        {
+            pending.bytes = *before.original;
+            pending.identity = before.source;
+            pending.Guard(std::move(scope));
+            FileIdentity id{};
+            const auto prior = ReadFileBytes(before.file + L".blt.bak", SelectionFile::limit, &id);
+            SelectionFile copy(*pending.scope, prior, true);
+            if ((prior && !(FileIdentity::Read(copy.file.get()) == id)) || !copy.Change(pending.bytes))
+                throw ScanError{};
+        }
+        else
+        {
+            if (ReadFileBytes(scope.file)) throw ScanError{};
+            pending.scope.emplace(std::move(scope));
+        }
+        return pending;
+    }
+
+    // The global settings controller owns persistence. Reopen what Minecraft
+    // actually saved and keep that exact file stable while the loader reads it.
+    inline SavedSelection GuardNativeChange(const Text& roaming, const Selection& before, bool (*cancelled)(),
+        const Text& options = {})
+    {
+        Apartment apartment;
+        const auto current = ScanInApartment(roaming, options);
+        if (!before.ready || !current.ready || before.file != current.file || before.profile != current.profile ||
+            !current.original || current.saved == before.saved || cancelled()) throw ScanError{};
+        TextureCheck textures;
+        textures.cancelled = cancelled;
+        for (const auto& id : current.saved)
+        {
+            if (std::find(before.saved.begin(), before.saved.end(), id) != before.saved.end()) continue;
+            const auto entry = std::find_if(current.entries.begin(), current.entries.end(),
+                [&](const auto& pack) { return pack.id == id && pack.supported; });
+            if (entry == current.entries.end()) throw ScanError{};
+            textures.Visit(entry->path.substr(0, entry->path.find_last_of(L'\\')) + L"\\textures");
+        }
+        CheckScan(current, ScanInApartment(roaming, options));
+        ProfileScope scope(current.file);
+        if (scope.identities != current.profile || cancelled()) throw ScanError{};
+        SavedSelection saved;
+        saved.bytes = *current.original;
+        saved.identity = current.source;
+        saved.Guard(std::move(scope));
+        return saved;
     }
 
     template<class ScanPacks>

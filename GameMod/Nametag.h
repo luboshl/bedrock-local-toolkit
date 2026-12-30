@@ -652,17 +652,18 @@ namespace nametag
         return nullptr;
     }
 
-    inline bool ChangePatches(bool install)
+    template<size_t N, typename Verify>
+    inline bool ChangePatchSet(std::array<Patch, N>& sites, bool install, Verify verify)
     {
         FrozenThreads frozen;
-        if (!frozen.Freeze()) return false;
-        for (const auto& patch : patches)
+        if (!frozen.Freeze() || !verify()) return false;
+        for (const auto& patch : sites)
             if (!frozen.Outside(patch.address, patch.size)) return false;
         // Check all sites, including ones already in the desired state.
-        for (const auto& patch : patches)
+        for (const auto& patch : sites)
             if (!patch.size || !Matches(patch.address,
                 patch.installed ? patch.replacement.data() : patch.original.data(), patch.size)) return false;
-        for (auto& patch : patches)
+        for (auto& patch : sites)
         {
             if (patch.installed != install && !WritePatch(patch, install)) return false;
             if (patch.protectionPending)
@@ -678,6 +679,11 @@ namespace nametag
             }
         }
         return true;
+    }
+
+    inline bool ChangePatches(bool install)
+    {
+        return ChangePatchSet(patches, install, [] { return true; });
     }
 
     inline bool Shutdown()

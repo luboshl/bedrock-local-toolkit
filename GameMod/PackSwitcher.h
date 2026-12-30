@@ -146,6 +146,18 @@ namespace packs
                 platform.Prepare(table, 512, 0x8C0 / 8, base + 0x21E410);
         }
 
+        bool CanOpenSettings(uintptr_t base, uintptr_t game, const char*& reason)
+        {
+            uintptr_t manager{};
+            __try { return Check(base, game, manager, reason); }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                reason = "packs-native-fault";
+                disabled = true;
+                return false;
+            }
+        }
+
         bool Reload(uintptr_t base, uintptr_t game, uintptr_t manager, const char*& reason)
         {
             reason = "packs-composition-failed";

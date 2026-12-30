@@ -1,0 +1,159 @@
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101b25;color:#eff8ff;font:13px/1.45 Inter,Arial,sans-serif}
+main{padding:20px;display:flex;flex-direction:column;height:100vh;gap:14px}
+header{display:flex;align-items:center;justify-content:space-between}
+h1{font-size:18px;letter-spacing:-.4px;margin:0}
+small{font-size:10px;font-weight:700;letter-spacing:1.4px;color:#67dcff}
+nav{display:flex;background:#08121b;border-radius:10px;padding:4px;gap:4px}
+button,.file{font:inherit;font-weight:600;cursor:pointer;padding:9px 12px;color:inherit;border:0;border-radius:7px;background:#284052}
+button:hover,.file:hover{filter:brightness(1.19)}
+button:disabled,.busy .file{opacity:.55;cursor:default;pointer-events:none}
+nav button{background:transparent;flex:1;color:#b1c8da}
+nav button[aria-pressed=true]{background:#263c4d;color:white}
+p{margin:0;color:#b7cbdc}
+#source{border:1px solid #344858;padding:12px;border-radius:11px}
+#filename{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:9px}
+#reset{background:transparent;color:#82d8f6;padding:6px 12px}
+.file{display:inline-block;padding:6px 10px}
+#targets{flex:1;overflow-y:auto;min-height:60px;background:#0b151e;border-radius:10px;padding:6px 12px}
+h2{font-size:11px;color:#82d8f6;text-transform:uppercase;letter-spacing:1px;margin:10px 0 4px}
+#targets label{display:flex;gap:8px;align-items:center;padding:5px 0;cursor:pointer}
+input{accent-color:#21d4ff}
+footer{margin-top:auto;display:grid;gap:10px}
+#status{max-height:88px;overflow:auto;overflow-wrap:anywhere;font-size:12px;color:#92ecca}
+#status.error{color:#ffa799}
+#copy{width:100%;height:100px;border:1px solid #344858;background:#08121b;color:#eff8ff;border-radius:8px;resize:none;padding:8px}
+#run,.save{padding:12px;background:#39d1fc;color:#042236;text-align:center;text-decoration:none;border-radius:8px;font-weight:700}
+[hidden]{display:none!important}
+</style>
+<main>
+<header><h1>Bedrock Menu Studio</h1><small>DESIGN / 01</small></header>
+<nav aria-label="Operation">
+<button id="import">Import</button><button id="export">Export</button><button id="update">Update</button>
+</nav>
+<p id="help"></p>
+<section id="source">
+<strong id="filename">Bundled design</strong>
+<button id="choose" class="file">Choose JSON…</button><input id="file" type="file" accept=".json,application/json" hidden>
+<button id="reset">Use bundled</button>
+</section>
+<section id="targets" hidden aria-label="Update targets"></section>
+<footer>
+<div id="status" role="status" aria-live="polite"></div>
+<textarea readonly hidden id="copy" aria-label="Exported JSON"></textarea>
+<button id="show" hidden>Show JSON for copying</button>
+<a id="download" class="save" download="bedrock-menu.json" hidden>Save bedrock-menu.json</a>
+<button id="run"></button>
+</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const bundled = JSON.parse($('design').textContent);
+const help = {
+  import:'Create three pages in a new Design file with one empty page. Choose a previous export or start with the bundled design.',
+  export:'Read the current styles, components and screens. Save a portable JSON file including the images. Extra layers and custom prototype edits are outside the export. Keep a Figma copy as your full backup.',
+  update:'Replace supported values only in checked items. Shared styles and components affect their instances everywhere. Save a Figma copy first.'
+};
+let action, model = null, busy = false, url;
+function status(text,error = false) {
+  $('status').textContent = text;
+  $('status').classList.toggle('error',error);
+}
+function selected() {
+  return Array.from(document.querySelectorAll('#targets input:checked'),i => i.value);
+}
+function refresh() {
+  const count = selected().length;
+  $('run').textContent = busy ? 'Working…' : action === 'update' ? 'Update selected (' + count + ')' :
+    action === 'import' ? 'Import design' : 'Prepare JSON';
+  $('run').disabled = busy || (action === 'update' && count === 0);
+}
+function lock(value) {
+  busy = value;
+  document.querySelectorAll('button,input').forEach(el => el.disabled = value);
+  refresh();
+}
+function clearDownload() {
+  if (url) URL.revokeObjectURL(url);
+  url = null;
+  $('download').hidden = true;
+  $('show').hidden = $('copy').hidden = true;
+  $('copy').value = '';
+}
+function switchTo(next) {
+  action = next;
+  clearDownload();
+  for (const id of Object.keys(help)) $(id).setAttribute('aria-pressed',String(id === next));
+  $('source').hidden = next === 'export';
+  $('targets').hidden = next !== 'update';
+  $('help').textContent = help[next];
+  status('');
+  refresh();
+}
+function source(data,name) {
+  model = data;
+  $('filename').textContent = name;
+  document.querySelectorAll('#targets input').forEach(i => i.checked = false);
+  status('');
+  refresh();
+}
+for (const group of ['screens','components','colors','typography','effects']) {
+  const title = document.createElement('h2');
+  title.textContent = group;
+  $('targets').appendChild(title);
+  for (const name of Object.keys(bundled[group])) {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = group + '/' + name;
+    box.onchange = refresh;
+    label.append(box,document.createTextNode(name));
+    $('targets').appendChild(label);
+  }
+}
+for (const id of Object.keys(help)) $(id).onclick = () => switchTo(id);
+$('reset').onclick = () => source(null,'Bundled design');
+$('show').onclick = () => {
+  $('copy').hidden = false;
+  $('copy').focus();
+  $('copy').select();
+  status('Copy the selection and save it as a UTF-8 .json file.');
+};
+$('choose').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  lock(true);
+  try {
+    if (file.size > 16000000) throw Error('This file exceeds 16 MB.');
+    const data = JSON.parse(await file.text());
+    if (!data || data.schemaVersion !== 1) throw Error('Choose a Menu Studio JSON export, version 1.');
+    source(data,file.name);
+  } catch (e) { status('Source unchanged. ' + e.message,true); }
+  finally { $('file').value = ''; lock(false); }
+};
+$('run').onclick = () => {
+  if (busy) return;
+  status('');
+  clearDownload();
+  lock(true);
+  parent.postMessage({pluginMessage:{action,model:action === 'export' ? null : model,selection:selected()}},'*');
+};
+window.onmessage = event => {
+  const m = event.data && event.data.pluginMessage;
+  if (!m || !busy) return;
+  lock(false);
+  if (m.action === 'download') {
+    const text = JSON.stringify(m.model,null,2) + '\n';
+    $('copy').value = text;
+    $('show').hidden = false;
+    const blob = new Blob([text],{type:'application/json'});
+    url = URL.createObjectURL(blob);
+    $('download').href = url;
+    $('download').hidden = false;
+    status(m.extra ? 'Ready. Skipped ' + m.extra + ' additional layers in managed frames.' : 'Ready to save.');
+  } else status(m.text,m.action === 'error');
+};
+switchTo('import');
+</script>

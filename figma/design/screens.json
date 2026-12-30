@@ -1,0 +1,896 @@
+{
+  "Home": {
+    "name": "Home",
+    "type": "FRAME",
+    "x": 0,
+    "y": 0,
+    "width": 1672,
+    "height": 941,
+    "clipsContent": true,
+    "children": [
+      {
+        "slot": "background",
+        "name": "Background",
+        "type": "RECTANGLE",
+        "x": 0,
+        "y": 0,
+        "width": 1672,
+        "height": 941,
+        "constraints": {
+          "horizontal": "STRETCH",
+          "vertical": "STRETCH"
+        },
+        "fills": [
+          {
+            "type": "IMAGE",
+            "imageHash": "lake",
+            "scaleMode": "FILL"
+          }
+        ]
+      },
+      {
+        "slot": "navigation",
+        "name": "Navigation",
+        "type": "INSTANCE",
+        "x": 690,
+        "y": 122,
+        "component": "Dock",
+        "variant": "Home"
+      },
+      {
+        "slot": "glass-panel",
+        "name": "Glass panel",
+        "type": "FRAME",
+        "x": 256,
+        "y": 220,
+        "width": 1160,
+        "height": 591,
+        "cornerRadius": 40,
+        "fill": "Frost",
+        "effect": "Glass",
+        "children": [
+          {
+            "slot": "avatar",
+            "name": "Avatar",
+            "type": "INSTANCE",
+            "x": 508,
+            "y": 25,
+            "component": "Avatar"
+          },
+          {
+            "slot": "close",
+            "name": "Close",
+            "type": "SVG",
+            "x": 1084,
+            "y": 26,
+            "width": 42,
+            "height": 42,
+            "path": "Close",
+            "view": [
+              24,
+              24
+            ],
+            "filled": false,
+            "stroke": 4.5,
+            "color": "White"
+          },
+          {
+            "slot": "left-column",
+            "name": "Left column",
+            "type": "FRAME",
+            "x": 32,
+            "y": 192,
+            "width": 540,
+            "height": 322,
+            "layoutMode": "VERTICAL",
+            "itemSpacing": 14,
+            "children": [
+              {
+                "slot": "always-day",
+                "name": "Always Day",
+                "type": "INSTANCE",
+                "component": "Module row",
+                "variant": "On",
+                "properties": {
+                  "Label": "Always Day"
+                }
+              },
+              {
+                "slot": "fps",
+                "name": "FPS",
+                "type": "INSTANCE",
+                "component": "Module row",
+                "variant": "On",
+                "properties": {
+                  "Label": "FPS"
+                }
+              },
+              {
+                "slot": "nametag",
+                "name": "Nametag",
+                "type": "INSTANCE",
+                "component": "Module row",
+                "variant": "Off",
+                "properties": {
+                  "Label": "Nametag"
+                }
+              },
+              {
+                "slot": "pack-switcher",
+                "name": "Pack Switcher",
+                "type": "INSTANCE",
+                "component": "Module row",
+                "variant": "Off",
+                "properties": {
+                  "Label": "Pack Switcher"
+                }
+              }
+            ]
+          },
+          {
+            "slot": "right-column",
+            "name": "Right column",
+            "type": "FRAME",
+            "x": 590,
+            "y": 192,
+            "width": 540,
+            "height": 322,
+            "layoutMode": "VERTICAL",
+            "itemSpacing": 14,
+            "children": [
+              {
+                "slot": "auto-rq",
+                "name": "Auto RQ",
+                "type": "INSTANCE",
+                "component": "Module row",
+                "variant": "Off",
+                "properties": {
+                  "Label": "Auto RQ"
+                }
+              },
+              {
+                "slot": "full-bright",
+                "name": "Full Bright",
+                "type": "INSTANCE",
+                "component": "Module row",
+                "variant": "On",
+                "properties": {
+                  "Label": "Full Bright"
+                }
+              },
+              {
+                "slot": "toggle-sneak",
+                "name": "Toggle Sneak",
+                "type": "INSTANCE",
+                "component": "Module row",
+                "variant": "Off",
+                "properties": {
+                  "Label": "Toggle Sneak"
+                }
+              },
+              {
+                "slot": "zoom",
+                "name": "Zoom",
+                "type": "INSTANCE",
+                "component": "Module row",
+                "variant": "On",
+                "properties": {
+                  "Label": "Zoom"
+                },
+                "links": {
+                  "Label": "Zoom settings",
+                  "Next": "Zoom settings"
+                }
+              }
+            ]
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.9019607843137255,
+              "g": 0.9529411764705882,
+              "b": 1
+            },
+            "opacity": 0.72
+          }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "INSIDE"
+      }
+    ]
+  },
+  "Zoom settings": {
+    "name": "Zoom settings",
+    "type": "FRAME",
+    "x": 1792,
+    "y": 0,
+    "width": 1671,
+    "height": 941,
+    "clipsContent": true,
+    "children": [
+      {
+        "slot": "background",
+        "name": "Background",
+        "type": "RECTANGLE",
+        "x": 0,
+        "y": 0,
+        "width": 1671,
+        "height": 941,
+        "constraints": {
+          "horizontal": "STRETCH",
+          "vertical": "STRETCH"
+        },
+        "fills": [
+          {
+            "type": "IMAGE",
+            "imageHash": "lake",
+            "scaleMode": "FILL"
+          }
+        ]
+      },
+      {
+        "slot": "midnight-panel",
+        "name": "Midnight panel",
+        "type": "FRAME",
+        "x": 221,
+        "y": 28,
+        "width": 1229,
+        "height": 869,
+        "cornerRadius": 34,
+        "fill": "Deep",
+        "effect": "Midnight",
+        "children": [
+          {
+            "slot": "navigation",
+            "name": "Navigation",
+            "type": "INSTANCE",
+            "x": 0,
+            "y": 0,
+            "component": "Header",
+            "variant": "Home",
+            "links": {
+              "Home": "Home"
+            }
+          },
+          {
+            "slot": "back-to-home",
+            "name": "Back to Home",
+            "type": "FRAME",
+            "x": 34,
+            "y": 162,
+            "width": 81,
+            "height": 66,
+            "cornerRadius": 17,
+            "fill": "Input",
+            "children": [
+              {
+                "slot": "back",
+                "name": "Back",
+                "type": "SVG",
+                "x": 24,
+                "y": 16,
+                "width": 34,
+                "height": 34,
+                "path": "Back",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 3.2,
+                "color": "White"
+              }
+            ],
+            "strokes": [
+              {
+                "type": "SOLID",
+                "color": {
+                  "r": 0.19215686274509805,
+                  "g": 0.7372549019607844,
+                  "b": 0.9215686274509803
+                },
+                "opacity": 0.72
+              }
+            ],
+            "strokeWeight": 2,
+            "strokeAlign": "INSIDE",
+            "target": "Home"
+          },
+          {
+            "slot": "zoom",
+            "name": "Zoom",
+            "type": "SVG",
+            "x": 155,
+            "y": 167,
+            "width": 50,
+            "height": 50,
+            "path": "Zoom",
+            "view": [
+              24,
+              24
+            ],
+            "filled": false,
+            "stroke": 2.3,
+            "color": "White"
+          },
+          {
+            "slot": "module",
+            "name": "Module",
+            "type": "TEXT",
+            "x": 231,
+            "y": 160,
+            "width": 160,
+            "height": 62,
+            "fill": "White",
+            "characters": "Zoom",
+            "style": "Heading",
+            "textAlignHorizontal": "LEFT"
+          },
+          {
+            "slot": "module-enabled",
+            "name": "Module enabled",
+            "type": "INSTANCE",
+            "x": 396,
+            "y": 170,
+            "component": "Switch",
+            "variant": "On",
+            "scale": 1.141025641025641
+          },
+          {
+            "slot": "favorite",
+            "name": "Favorite",
+            "type": "INSTANCE",
+            "x": 1116,
+            "y": 162,
+            "component": "Favorite",
+            "variant": "Saved"
+          },
+          {
+            "slot": "zoom-options",
+            "name": "Zoom options",
+            "type": "FRAME",
+            "x": 34,
+            "y": 251,
+            "width": 1161,
+            "height": 562,
+            "cornerRadius": 16,
+            "layoutMode": "VERTICAL",
+            "itemSpacing": 0,
+            "fills": [
+              {
+                "type": "SOLID",
+                "color": {
+                  "r": 0.03529411764705882,
+                  "g": 0.09019607843137255,
+                  "b": 0.11372549019607843
+                },
+                "opacity": 0.28
+              }
+            ],
+            "children": [
+              {
+                "slot": "activation-key",
+                "name": "Activation key",
+                "type": "INSTANCE",
+                "component": "Setting",
+                "variant": "Key",
+                "properties": {
+                  "Label": "Activation key"
+                },
+                "nested": {
+                  "Value": {
+                    "Key": "T"
+                  }
+                },
+                "strokes": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.8549019607843137,
+                      "g": 0.9254901960784314,
+                      "b": 1
+                    },
+                    "opacity": 0.31
+                  }
+                ],
+                "strokeBottomWeight": 1.65
+              },
+              {
+                "slot": "first-person-fov",
+                "name": "First-person FOV",
+                "type": "INSTANCE",
+                "component": "Setting",
+                "variant": "FOV",
+                "properties": {
+                  "Label": "First-person FOV"
+                },
+                "nested": {
+                  "Slider": {
+                    "Position": "23%"
+                  },
+                  "Value": {
+                    "Value": "25°"
+                  }
+                },
+                "strokes": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.8549019607843137,
+                      "g": 0.9254901960784314,
+                      "b": 1
+                    },
+                    "opacity": 0.31
+                  }
+                ],
+                "strokeBottomWeight": 1.65
+              },
+              {
+                "slot": "third-person-fov",
+                "name": "Third-person FOV",
+                "type": "INSTANCE",
+                "component": "Setting",
+                "variant": "FOV",
+                "properties": {
+                  "Label": "Third-person FOV"
+                },
+                "nested": {
+                  "Slider": {
+                    "Position": "35%"
+                  },
+                  "Value": {
+                    "Value": "29°"
+                  }
+                },
+                "strokes": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.8549019607843137,
+                      "g": 0.9254901960784314,
+                      "b": 1
+                    },
+                    "opacity": 0.31
+                  }
+                ],
+                "strokeBottomWeight": 1.65
+              },
+              {
+                "slot": "zoom-in-time",
+                "name": "Zoom in time",
+                "type": "INSTANCE",
+                "component": "Setting",
+                "variant": "Enabled",
+                "properties": {
+                  "Label": "Zoom in time"
+                },
+                "nested": {
+                  "Slider": {
+                    "Position": "39%"
+                  },
+                  "Value": {
+                    "Value": "200 ms"
+                  }
+                },
+                "strokes": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.8549019607843137,
+                      "g": 0.9254901960784314,
+                      "b": 1
+                    },
+                    "opacity": 0.31
+                  }
+                ],
+                "strokeBottomWeight": 1.65
+              },
+              {
+                "slot": "zoom-out-time",
+                "name": "Zoom out time",
+                "type": "INSTANCE",
+                "component": "Setting",
+                "variant": "Enabled",
+                "properties": {
+                  "Label": "Zoom out time"
+                },
+                "nested": {
+                  "Slider": {
+                    "Position": "60%"
+                  },
+                  "Value": {
+                    "Value": "300 ms"
+                  }
+                },
+                "strokes": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.8549019607843137,
+                      "g": 0.9254901960784314,
+                      "b": 1
+                    },
+                    "opacity": 0.31
+                  }
+                ],
+                "strokeBottomWeight": 1.65
+              },
+              {
+                "slot": "45-fov-sensitivity",
+                "name": "45 FOV Sensitivity",
+                "type": "INSTANCE",
+                "component": "Setting",
+                "variant": "Toggle",
+                "properties": {
+                  "Label": "45 FOV Sensitivity"
+                },
+                "strokes": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.8549019607843137,
+                      "g": 0.9254901960784314,
+                      "b": 1
+                    },
+                    "opacity": 0.31
+                  }
+                ],
+                "strokeBottomWeight": 1.65
+              },
+              {
+                "slot": "camera-smoothing",
+                "name": "Camera smoothing",
+                "type": "INSTANCE",
+                "component": "Setting",
+                "variant": "Disabled",
+                "properties": {
+                  "Label": "Camera smoothing"
+                },
+                "nested": {
+                  "Value": {
+                    "Value": "5"
+                  }
+                }
+              }
+            ],
+            "strokes": [
+              {
+                "type": "SOLID",
+                "color": {
+                  "r": 0.6666666666666666,
+                  "g": 0.7686274509803922,
+                  "b": 0.8313725490196079
+                },
+                "opacity": 0.3
+              }
+            ],
+            "strokeWeight": 2,
+            "strokeAlign": "INSIDE"
+          },
+          {
+            "slot": "scroll-track",
+            "name": "Scroll track",
+            "type": "RECTANGLE",
+            "x": 1207,
+            "y": 252,
+            "width": 10,
+            "height": 549,
+            "cornerRadius": 5,
+            "fill": "Line"
+          },
+          {
+            "slot": "scroll-thumb",
+            "name": "Scroll thumb",
+            "type": "RECTANGLE",
+            "x": 1207,
+            "y": 252,
+            "width": 10,
+            "height": 259,
+            "cornerRadius": 5,
+            "fill": "Muted"
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.9019607843137255,
+              "g": 0.9529411764705882,
+              "b": 1
+            },
+            "opacity": 0.72
+          }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "INSIDE"
+      }
+    ]
+  },
+  "Zoom settings • Classic": {
+    "name": "Zoom settings • Classic",
+    "type": "FRAME",
+    "x": 3583,
+    "y": 0,
+    "width": 1998,
+    "height": 1122,
+    "clipsContent": true,
+    "children": [
+      {
+        "slot": "background",
+        "name": "Background",
+        "type": "RECTANGLE",
+        "x": 0,
+        "y": 0,
+        "width": 1998,
+        "height": 1122,
+        "constraints": {
+          "horizontal": "STRETCH",
+          "vertical": "STRETCH"
+        },
+        "fills": [
+          {
+            "type": "GRADIENT_LINEAR",
+            "gradientTransform": [
+              [
+                0.65,
+                -0.55,
+                0.45
+              ],
+              [
+                0.55,
+                0.65,
+                -0.1
+              ]
+            ],
+            "gradientStops": [
+              {
+                "position": 0,
+                "color": {
+                  "r": 0.12549019607843137,
+                  "g": 0.5568627450980392,
+                  "b": 0.49019607843137253,
+                  "a": 1
+                }
+              },
+              {
+                "position": 1,
+                "color": {
+                  "r": 0.19215686274509805,
+                  "g": 0.3215686274509804,
+                  "b": 0.7333333333333333,
+                  "a": 1
+                }
+              }
+            ]
+          },
+          {
+            "type": "IMAGE",
+            "imageHash": "tile",
+            "scaleMode": "TILE",
+            "scalingFactor": 1
+          }
+        ]
+      },
+      {
+        "slot": "navigation",
+        "name": "Navigation",
+        "type": "INSTANCE",
+        "x": 864,
+        "y": 187,
+        "component": "Classic dock",
+        "variant": "Tune",
+        "links": {
+          "Home": "Home"
+        }
+      },
+      {
+        "slot": "crystal-panel",
+        "name": "Crystal panel",
+        "type": "FRAME",
+        "x": 390,
+        "y": 286,
+        "width": 1220,
+        "height": 669,
+        "cornerRadius": 44,
+        "fill": "Clear",
+        "effect": "Crystal",
+        "children": [
+          {
+            "slot": "zoom",
+            "name": "ZOOM",
+            "type": "FRAME",
+            "x": 472,
+            "y": 37,
+            "width": 264,
+            "height": 75,
+            "children": [
+              {
+                "slot": "z",
+                "name": "Z",
+                "type": "SVG",
+                "x": 0,
+                "y": 0,
+                "width": 52.5,
+                "height": 75,
+                "path": "Z",
+                "view": [
+                  7,
+                  10
+                ],
+                "filled": true,
+                "stroke": 0,
+                "color": "FFFFFF"
+              },
+              {
+                "slot": "o",
+                "name": "O",
+                "type": "SVG",
+                "x": 63,
+                "y": 0,
+                "width": 52.5,
+                "height": 75,
+                "path": "O",
+                "view": [
+                  7,
+                  10
+                ],
+                "filled": true,
+                "stroke": 0,
+                "color": "FFFFFF"
+              },
+              {
+                "slot": "o-2",
+                "name": "O",
+                "type": "SVG",
+                "x": 126,
+                "y": 0,
+                "width": 52.5,
+                "height": 75,
+                "path": "O",
+                "view": [
+                  7,
+                  10
+                ],
+                "filled": true,
+                "stroke": 0,
+                "color": "FFFFFF"
+              },
+              {
+                "slot": "m",
+                "name": "M",
+                "type": "SVG",
+                "x": 189,
+                "y": 0,
+                "width": 75,
+                "height": 75,
+                "path": "M",
+                "view": [
+                  10,
+                  10
+                ],
+                "filled": true,
+                "stroke": 0,
+                "color": "FFFFFF"
+              }
+            ]
+          },
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "SVG",
+            "x": 1155,
+            "y": 14,
+            "width": 46,
+            "height": 46,
+            "path": "Star",
+            "view": [
+              24,
+              24
+            ],
+            "filled": true,
+            "stroke": 1,
+            "color": "White"
+          },
+          {
+            "slot": "classic-options",
+            "name": "Classic options",
+            "type": "FRAME",
+            "x": 28,
+            "y": 148,
+            "width": 1166,
+            "height": 368,
+            "layoutMode": "VERTICAL",
+            "itemSpacing": 12,
+            "children": [
+              {
+                "slot": "activation-key",
+                "name": "Activation key",
+                "type": "INSTANCE",
+                "component": "Classic setting",
+                "variant": "Key",
+                "properties": {
+                  "Label": "Activation key"
+                },
+                "nested": {
+                  "Value": {
+                    "Key": "T"
+                  }
+                }
+              },
+              {
+                "slot": "in-animation-time",
+                "name": "In animation time",
+                "type": "INSTANCE",
+                "component": "Classic setting",
+                "variant": "Idle",
+                "properties": {
+                  "Label": "In animation time"
+                },
+                "nested": {
+                  "Value": {
+                    "Value": "125"
+                  }
+                }
+              },
+              {
+                "slot": "smoothness-strength",
+                "name": "Smoothness strength",
+                "type": "INSTANCE",
+                "component": "Classic setting",
+                "variant": "Enabled",
+                "properties": {
+                  "Label": "Smoothness strength"
+                },
+                "nested": {
+                  "Value": {
+                    "Value": "5"
+                  }
+                }
+              },
+              {
+                "slot": "45-fov-sensitivity",
+                "name": "45 FOV Sensitivity",
+                "type": "INSTANCE",
+                "component": "Classic setting",
+                "variant": "Toggle",
+                "properties": {
+                  "Label": "45 FOV Sensitivity"
+                },
+                "nested": {
+                  "Value": {
+                    "Value": "45"
+                  }
+                }
+              },
+              {
+                "slot": "out-animation-time",
+                "name": "Out animation time",
+                "type": "INSTANCE",
+                "component": "Classic setting",
+                "variant": "Label",
+                "properties": {
+                  "Label": "Out animation time"
+                }
+              }
+            ]
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.9019607843137255,
+              "g": 0.9529411764705882,
+              "b": 1
+            },
+            "opacity": 0.43
+          }
+        ],
+        "strokeWeight": 3,
+        "strokeAlign": "INSIDE"
+      }
+    ]
+  }
+}

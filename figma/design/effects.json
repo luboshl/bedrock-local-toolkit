@@ -1,0 +1,154 @@
+{
+  "Glass": [
+    {
+      "type": "BACKGROUND_BLUR",
+      "radius": 34,
+      "visible": true
+    },
+    {
+      "type": "INNER_SHADOW",
+      "color": {
+        "r": 0.8901960784313725,
+        "g": 0.9686274509803922,
+        "b": 1,
+        "a": 0.28
+      },
+      "offset": {
+        "x": 0,
+        "y": 0
+      },
+      "radius": 32,
+      "visible": true,
+      "blendMode": "NORMAL"
+    },
+    {
+      "type": "DROP_SHADOW",
+      "color": {
+        "r": 0,
+        "g": 0.06274509803921569,
+        "b": 0.09411764705882353,
+        "a": 0.44
+      },
+      "offset": {
+        "x": 0,
+        "y": 6
+      },
+      "radius": 20,
+      "visible": true,
+      "blendMode": "NORMAL",
+      "showShadowBehindNode": false
+    }
+  ],
+  "Midnight": [
+    {
+      "type": "BACKGROUND_BLUR",
+      "radius": 25,
+      "visible": true
+    },
+    {
+      "type": "INNER_SHADOW",
+      "color": {
+        "r": 0.4470588235294118,
+        "g": 0.7764705882352941,
+        "b": 0.803921568627451,
+        "a": 0.14
+      },
+      "offset": {
+        "x": 0,
+        "y": 0
+      },
+      "radius": 38,
+      "visible": true,
+      "blendMode": "NORMAL"
+    },
+    {
+      "type": "DROP_SHADOW",
+      "color": {
+        "r": 0,
+        "g": 0.06274509803921569,
+        "b": 0.09411764705882353,
+        "a": 0.44
+      },
+      "offset": {
+        "x": 0,
+        "y": 6
+      },
+      "radius": 20,
+      "visible": true,
+      "blendMode": "NORMAL",
+      "showShadowBehindNode": false
+    }
+  ],
+  "Crystal": [
+    {
+      "type": "INNER_SHADOW",
+      "color": {
+        "r": 1,
+        "g": 1,
+        "b": 1,
+        "a": 0.45
+      },
+      "offset": {
+        "x": 0,
+        "y": 0
+      },
+      "radius": 28,
+      "visible": true,
+      "blendMode": "NORMAL"
+    },
+    {
+      "type": "DROP_SHADOW",
+      "color": {
+        "r": 0,
+        "g": 0,
+        "b": 0,
+        "a": 0.36
+      },
+      "offset": {
+        "x": 0,
+        "y": 0
+      },
+      "radius": 22,
+      "visible": true,
+      "blendMode": "NORMAL",
+      "showShadowBehindNode": false
+    }
+  ],
+  "Glow": [
+    {
+      "type": "INNER_SHADOW",
+      "color": {
+        "r": 1,
+        "g": 1,
+        "b": 1,
+        "a": 0.5
+      },
+      "offset": {
+        "x": 0,
+        "y": 0
+      },
+      "radius": 13,
+      "visible": true,
+      "blendMode": "NORMAL"
+    }
+  ],
+  "Raised": [
+    {
+      "type": "DROP_SHADOW",
+      "color": {
+        "r": 0,
+        "g": 0.07058823529411765,
+        "b": 0.13333333333333333,
+        "a": 0.34
+      },
+      "offset": {
+        "x": 0,
+        "y": 2
+      },
+      "radius": 4,
+      "visible": true,
+      "blendMode": "NORMAL",
+      "showShadowBehindNode": false
+    }
+  ]
+}

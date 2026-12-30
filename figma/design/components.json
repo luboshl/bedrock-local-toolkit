@@ -1,0 +1,3248 @@
+{
+  "Switch": {
+    "x": 56,
+    "y": 222,
+    "width": 372,
+    "height": 38,
+    "property": "State",
+    "variants": {
+      "Off": {
+        "name": "State=Off",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 78,
+        "height": 38,
+        "cornerRadius": 32,
+        "fill": "Inactive",
+        "children": [
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 4,
+            "y": 4,
+            "width": 30,
+            "height": 30,
+            "cornerRadius": 15,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "MIN",
+              "vertical": "CENTER"
+            }
+          }
+        ],
+        "target": "On"
+      },
+      "On": {
+        "name": "State=On",
+        "type": "COMPONENT",
+        "x": 98,
+        "y": 0,
+        "width": 78,
+        "height": 38,
+        "cornerRadius": 32,
+        "fill": "Cyan",
+        "children": [
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 44,
+            "y": 4,
+            "width": 30,
+            "height": 30,
+            "cornerRadius": 15,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "MAX",
+              "vertical": "CENTER"
+            }
+          }
+        ],
+        "target": "Off"
+      },
+      "Hover": {
+        "name": "State=Hover",
+        "type": "COMPONENT",
+        "x": 196,
+        "y": 0,
+        "width": 78,
+        "height": 38,
+        "cornerRadius": 32,
+        "fill": "Cyan",
+        "children": [
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 44,
+            "y": 4,
+            "width": 30,
+            "height": 30,
+            "cornerRadius": 15,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "MAX",
+              "vertical": "CENTER"
+            }
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 1,
+              "g": 1,
+              "b": 1
+            },
+            "opacity": 0.85
+          }
+        ],
+        "strokeWeight": 3,
+        "strokeAlign": "INSIDE"
+      },
+      "Pressed": {
+        "name": "State=Pressed",
+        "type": "COMPONENT",
+        "x": 294,
+        "y": 0,
+        "width": 78,
+        "height": 38,
+        "cornerRadius": 32,
+        "opacity": 0.78,
+        "fill": "Cyan",
+        "children": [
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 46,
+            "y": 6,
+            "width": 26,
+            "height": 26,
+            "cornerRadius": 13,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "MAX",
+              "vertical": "CENTER"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Square": {
+    "x": 56,
+    "y": 352,
+    "width": 232,
+    "height": 43,
+    "property": "State",
+    "variants": {
+      "Off": {
+        "name": "State=Off",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 43,
+        "height": 43,
+        "cornerRadius": 14,
+        "fill": "Keycap",
+        "target": "On"
+      },
+      "On": {
+        "name": "State=On",
+        "type": "COMPONENT",
+        "x": 63,
+        "y": 0,
+        "width": 43,
+        "height": 43,
+        "cornerRadius": 14,
+        "fill": "Cyan",
+        "effect": "Glow",
+        "target": "Off"
+      },
+      "Hover": {
+        "name": "State=Hover",
+        "type": "COMPONENT",
+        "x": 126,
+        "y": 0,
+        "width": 43,
+        "height": 43,
+        "cornerRadius": 14,
+        "fill": "Cyan",
+        "effect": "Glow",
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 1,
+              "g": 1,
+              "b": 1
+            },
+            "opacity": 0.85
+          }
+        ],
+        "strokeWeight": 3,
+        "strokeAlign": "INSIDE"
+      },
+      "Pressed": {
+        "name": "State=Pressed",
+        "type": "COMPONENT",
+        "x": 189,
+        "y": 0,
+        "width": 43,
+        "height": 43,
+        "cornerRadius": 14,
+        "opacity": 0.78,
+        "fill": "Cyan",
+        "effect": "Glow"
+      }
+    }
+  },
+  "Favorite": {
+    "x": 56,
+    "y": 487,
+    "width": 180,
+    "height": 66,
+    "property": "State",
+    "variants": {
+      "Empty": {
+        "name": "State=Empty",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 80,
+        "height": 66,
+        "cornerRadius": 16,
+        "fills": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.07058823529411765,
+              "g": 0.15294117647058825,
+              "b": 0.2
+            },
+            "opacity": 0.12
+          }
+        ],
+        "children": [
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "SVG",
+            "x": 20,
+            "y": 13,
+            "width": 39,
+            "height": 39,
+            "path": "Star",
+            "view": [
+              24,
+              24
+            ],
+            "filled": false,
+            "stroke": 2.3,
+            "color": "White"
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.6274509803921569,
+              "g": 0.6941176470588235,
+              "b": 0.7607843137254902
+            },
+            "opacity": 0.67
+          }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "INSIDE",
+        "target": "Saved"
+      },
+      "Saved": {
+        "name": "State=Saved",
+        "type": "COMPONENT",
+        "x": 100,
+        "y": 0,
+        "width": 80,
+        "height": 66,
+        "cornerRadius": 16,
+        "fills": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 1,
+              "g": 0.8,
+              "b": 0
+            },
+            "opacity": 0.12
+          }
+        ],
+        "children": [
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "SVG",
+            "x": 20,
+            "y": 13,
+            "width": 39,
+            "height": 39,
+            "path": "Star",
+            "view": [
+              24,
+              24
+            ],
+            "filled": true,
+            "stroke": 1,
+            "color": "Gold"
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 1,
+              "g": 0.8117647058823529,
+              "b": 0.07450980392156863
+            },
+            "opacity": 0.67
+          }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "INSIDE",
+        "target": "Empty"
+      }
+    }
+  },
+  "Field": {
+    "x": 490,
+    "y": 222,
+    "width": 310,
+    "height": 124,
+    "property": "State",
+    "variants": {
+      "Key": {
+        "name": "State=Key",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 145,
+        "height": 54,
+        "cornerRadius": 15,
+        "fill": "Input",
+        "children": [
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "TEXT",
+            "x": 0,
+            "y": 0,
+            "width": 145,
+            "height": 54,
+            "fill": "White",
+            "characters": "T",
+            "style": "Field",
+            "textAlignHorizontal": "CENTER",
+            "bind": "Key"
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.40784313725490196,
+              "g": 0.6078431372549019,
+              "b": 0.7254901960784313
+            },
+            "opacity": 0.85
+          }
+        ],
+        "strokeWeight": 2.4,
+        "strokeAlign": "INSIDE"
+      },
+      "Number": {
+        "name": "State=Number",
+        "type": "COMPONENT",
+        "x": 165,
+        "y": 0,
+        "width": 145,
+        "height": 54,
+        "cornerRadius": 15,
+        "fill": "Input",
+        "children": [
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "TEXT",
+            "x": 0,
+            "y": 0,
+            "width": 145,
+            "height": 54,
+            "fill": "White",
+            "characters": "5",
+            "style": "Field",
+            "textAlignHorizontal": "CENTER",
+            "bind": "Value"
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.40784313725490196,
+              "g": 0.6078431372549019,
+              "b": 0.7254901960784313
+            },
+            "opacity": 0.85
+          }
+        ],
+        "strokeWeight": 2.4,
+        "strokeAlign": "INSIDE"
+      },
+      "Focus": {
+        "name": "State=Focus",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 70,
+        "width": 145,
+        "height": 54,
+        "cornerRadius": 15,
+        "fill": "Input",
+        "children": [
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "TEXT",
+            "x": 0,
+            "y": 0,
+            "width": 145,
+            "height": 54,
+            "fill": "White",
+            "characters": "5",
+            "style": "Field",
+            "textAlignHorizontal": "CENTER",
+            "bind": "Value"
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0,
+              "g": 0.8313725490196079,
+              "b": 0.9725490196078431
+            },
+            "opacity": 0.85
+          }
+        ],
+        "strokeWeight": 2.4,
+        "strokeAlign": "INSIDE"
+      },
+      "Disabled": {
+        "name": "State=Disabled",
+        "type": "COMPONENT",
+        "x": 165,
+        "y": 70,
+        "width": 145,
+        "height": 54,
+        "cornerRadius": 15,
+        "fill": "Input",
+        "children": [
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "TEXT",
+            "x": 0,
+            "y": 0,
+            "width": 145,
+            "height": 54,
+            "fill": "Muted",
+            "characters": "5",
+            "style": "Field",
+            "textAlignHorizontal": "CENTER",
+            "bind": "Value"
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.40784313725490196,
+              "g": 0.6078431372549019,
+              "b": 0.7254901960784313
+            },
+            "opacity": 0.85
+          }
+        ],
+        "strokeWeight": 2.4,
+        "strokeAlign": "INSIDE"
+      }
+    }
+  },
+  "Keycap": {
+    "x": 490,
+    "y": 442,
+    "width": 304,
+    "height": 46,
+    "property": "State",
+    "variants": {
+      "Key": {
+        "name": "State=Key",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 88,
+        "height": 46,
+        "cornerRadius": 15,
+        "fill": "Keycap",
+        "children": [
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "TEXT",
+            "x": 0,
+            "y": 0,
+            "width": 88,
+            "height": 46,
+            "fill": "White",
+            "characters": "T",
+            "style": "Pixel",
+            "textAlignHorizontal": "CENTER",
+            "bind": "Key"
+          }
+        ]
+      },
+      "Number": {
+        "name": "State=Number",
+        "type": "COMPONENT",
+        "x": 108,
+        "y": 0,
+        "width": 88,
+        "height": 46,
+        "cornerRadius": 15,
+        "fill": "Keycap",
+        "children": [
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "TEXT",
+            "x": 0,
+            "y": 0,
+            "width": 88,
+            "height": 46,
+            "fill": "White",
+            "characters": "5",
+            "style": "Pixel",
+            "textAlignHorizontal": "CENTER",
+            "bind": "Value"
+          }
+        ]
+      },
+      "Focus": {
+        "name": "State=Focus",
+        "type": "COMPONENT",
+        "x": 216,
+        "y": 0,
+        "width": 88,
+        "height": 46,
+        "cornerRadius": 15,
+        "fill": "Keycap",
+        "children": [
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "TEXT",
+            "x": 0,
+            "y": 0,
+            "width": 88,
+            "height": 46,
+            "fill": "White",
+            "characters": "5",
+            "style": "Pixel",
+            "textAlignHorizontal": "CENTER",
+            "bind": "Value"
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0,
+              "g": 0.8313725490196079,
+              "b": 0.9725490196078431
+            },
+            "opacity": 0.85
+          }
+        ],
+        "strokeWeight": 2.4,
+        "strokeAlign": "INSIDE"
+      }
+    }
+  },
+  "Slider": {
+    "x": 56,
+    "y": 662,
+    "width": 414,
+    "height": 244,
+    "property": "Position",
+    "variants": {
+      "23%": {
+        "name": "Position=23%",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 414,
+        "height": 36,
+        "children": [
+          {
+            "slot": "track",
+            "name": "Track",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 414,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Rail",
+            "constraints": {
+              "horizontal": "STRETCH",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "progress",
+            "name": "Progress",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 95.22,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Ice",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 82.22,
+            "y": 5,
+            "width": 26,
+            "height": 26,
+            "cornerRadius": 13,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          }
+        ]
+      },
+      "35%": {
+        "name": "Position=35%",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 52,
+        "width": 414,
+        "height": 36,
+        "children": [
+          {
+            "slot": "track",
+            "name": "Track",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 414,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Rail",
+            "constraints": {
+              "horizontal": "STRETCH",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "progress",
+            "name": "Progress",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 144.89999999999998,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Ice",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 131.89999999999998,
+            "y": 5,
+            "width": 26,
+            "height": 26,
+            "cornerRadius": 13,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          }
+        ]
+      },
+      "39%": {
+        "name": "Position=39%",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 104,
+        "width": 414,
+        "height": 36,
+        "children": [
+          {
+            "slot": "track",
+            "name": "Track",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 414,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Rail",
+            "constraints": {
+              "horizontal": "STRETCH",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "progress",
+            "name": "Progress",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 161.46,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Ice",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 148.46,
+            "y": 5,
+            "width": 26,
+            "height": 26,
+            "cornerRadius": 13,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          }
+        ]
+      },
+      "60%": {
+        "name": "Position=60%",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 156,
+        "width": 414,
+        "height": 36,
+        "children": [
+          {
+            "slot": "track",
+            "name": "Track",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 414,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Rail",
+            "constraints": {
+              "horizontal": "STRETCH",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "progress",
+            "name": "Progress",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 248.39999999999998,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Ice",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 235.39999999999998,
+            "y": 5,
+            "width": 26,
+            "height": 26,
+            "cornerRadius": 13,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          }
+        ]
+      },
+      "Disabled": {
+        "name": "Position=Disabled",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 208,
+        "width": 414,
+        "height": 36,
+        "children": [
+          {
+            "slot": "track",
+            "name": "Track",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 414,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Rail",
+            "constraints": {
+              "horizontal": "STRETCH",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 194,
+            "y": 5,
+            "width": 26,
+            "height": 26,
+            "cornerRadius": 13,
+            "fill": "Muted",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Classic slider": {
+    "x": 545,
+    "y": 662,
+    "width": 470,
+    "height": 88,
+    "property": "Position",
+    "variants": {
+      "30%": {
+        "name": "Position=30%",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 470,
+        "height": 36,
+        "children": [
+          {
+            "slot": "track",
+            "name": "Track",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 470,
+            "height": 11,
+            "cornerRadius": 6,
+            "constraints": {
+              "horizontal": "STRETCH",
+              "vertical": "CENTER"
+            },
+            "fills": [
+              {
+                "type": "SOLID",
+                "color": {
+                  "r": 0.6352941176470588,
+                  "g": 0.6352941176470588,
+                  "b": 0.6352941176470588
+                },
+                "opacity": 1
+              }
+            ]
+          },
+          {
+            "slot": "progress",
+            "name": "Progress",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 141,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Cyan",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 127,
+            "y": 4,
+            "width": 28,
+            "height": 28,
+            "cornerRadius": 14,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          }
+        ]
+      },
+      "56%": {
+        "name": "Position=56%",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 52,
+        "width": 470,
+        "height": 36,
+        "children": [
+          {
+            "slot": "track",
+            "name": "Track",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 470,
+            "height": 11,
+            "cornerRadius": 6,
+            "constraints": {
+              "horizontal": "STRETCH",
+              "vertical": "CENTER"
+            },
+            "fills": [
+              {
+                "type": "SOLID",
+                "color": {
+                  "r": 0.6352941176470588,
+                  "g": 0.6352941176470588,
+                  "b": 0.6352941176470588
+                },
+                "opacity": 1
+              }
+            ]
+          },
+          {
+            "slot": "progress",
+            "name": "Progress",
+            "type": "RECTANGLE",
+            "x": 0,
+            "y": 12.5,
+            "width": 263.20000000000005,
+            "height": 11,
+            "cornerRadius": 6,
+            "fill": "Cyan",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          },
+          {
+            "slot": "thumb",
+            "name": "Thumb",
+            "type": "RECTANGLE",
+            "x": 249.20000000000005,
+            "y": 4,
+            "width": 28,
+            "height": 28,
+            "cornerRadius": 14,
+            "fill": "White",
+            "effect": "Raised",
+            "constraints": {
+              "horizontal": "SCALE",
+              "vertical": "CENTER"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Dock": {
+    "x": 56,
+    "y": 1023,
+    "width": 292,
+    "height": 260,
+    "property": "Tab",
+    "variants": {
+      "Home": {
+        "name": "Tab=Home",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 292,
+        "height": 76,
+        "cornerRadius": 60,
+        "fill": "Dock",
+        "children": [
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 35,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Cyan",
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 10,
+                "y": 10,
+                "width": 32,
+                "height": 32,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "Ink"
+              }
+            ]
+          },
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "FRAME",
+            "x": 120.5,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 6,
+                "y": 6,
+                "width": 40,
+                "height": 40,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 206,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 6,
+                "y": 6,
+                "width": 40,
+                "height": 40,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              }
+            ]
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.8823529411764706,
+              "g": 0.9372549019607843,
+              "b": 1
+            },
+            "opacity": 0.72
+          }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "INSIDE"
+      },
+      "Star": {
+        "name": "Tab=Star",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 92,
+        "width": 292,
+        "height": 76,
+        "cornerRadius": 60,
+        "fill": "Dock",
+        "children": [
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 35,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 6,
+                "y": 6,
+                "width": 40,
+                "height": 40,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "FRAME",
+            "x": 120.5,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Cyan",
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 10,
+                "y": 10,
+                "width": 32,
+                "height": 32,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "Ink"
+              }
+            ]
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 206,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 6,
+                "y": 6,
+                "width": 40,
+                "height": 40,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              }
+            ]
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.8823529411764706,
+              "g": 0.9372549019607843,
+              "b": 1
+            },
+            "opacity": 0.72
+          }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "INSIDE"
+      },
+      "Settings": {
+        "name": "Tab=Settings",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 184,
+        "width": 292,
+        "height": 76,
+        "cornerRadius": 60,
+        "fill": "Dock",
+        "children": [
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 35,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 6,
+                "y": 6,
+                "width": 40,
+                "height": 40,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "FRAME",
+            "x": 120.5,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 6,
+                "y": 6,
+                "width": 40,
+                "height": 40,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 206,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Cyan",
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 10,
+                "y": 10,
+                "width": 32,
+                "height": 32,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "Ink"
+              }
+            ]
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.8823529411764706,
+              "g": 0.9372549019607843,
+              "b": 1
+            },
+            "opacity": 0.72
+          }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "INSIDE"
+      }
+    }
+  },
+  "Classic dock": {
+    "x": 416,
+    "y": 1023,
+    "width": 276,
+    "height": 352,
+    "property": "Tab",
+    "variants": {
+      "Home": {
+        "name": "Tab=Home",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 276,
+        "height": 76,
+        "cornerRadius": 60,
+        "fill": "Classic",
+        "children": [
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 15,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "effect": "Glow",
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "Cyan"
+              }
+            ],
+            "strokes": [
+              {
+                "type": "SOLID",
+                "color": {
+                  "r": 0.8980392156862745,
+                  "g": 0.9294117647058824,
+                  "b": 1
+                },
+                "opacity": 0.72
+              }
+            ],
+            "strokeWeight": 4,
+            "strokeAlign": "OUTSIDE"
+          },
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "FRAME",
+            "x": 80,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 145,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "tune",
+            "name": "Tune",
+            "type": "FRAME",
+            "x": 210,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "tune",
+                "name": "Tune",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Tune",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              }
+            ]
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.8823529411764706,
+              "g": 0.9372549019607843,
+              "b": 1
+            },
+            "opacity": 0.72
+          }
+        ],
+        "strokeWeight": 3,
+        "strokeAlign": "INSIDE"
+      },
+      "Star": {
+        "name": "Tab=Star",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 92,
+        "width": 276,
+        "height": 76,
+        "cornerRadius": 60,
+        "fill": "Classic",
+        "children": [
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 15,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "FRAME",
+            "x": 80,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "effect": "Glow",
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "Cyan"
+              }
+            ],
+            "strokes": [
+              {
+                "type": "SOLID",
+                "color": {
+                  "r": 0.8980392156862745,
+                  "g": 0.9294117647058824,
+                  "b": 1
+                },
+                "opacity": 0.72
+              }
+            ],
+            "strokeWeight": 4,
+            "strokeAlign": "OUTSIDE"
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 145,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "tune",
+            "name": "Tune",
+            "type": "FRAME",
+            "x": 210,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "tune",
+                "name": "Tune",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Tune",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              }
+            ]
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.8823529411764706,
+              "g": 0.9372549019607843,
+              "b": 1
+            },
+            "opacity": 0.72
+          }
+        ],
+        "strokeWeight": 3,
+        "strokeAlign": "INSIDE"
+      },
+      "Settings": {
+        "name": "Tab=Settings",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 184,
+        "width": 276,
+        "height": 76,
+        "cornerRadius": 60,
+        "fill": "Classic",
+        "children": [
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 15,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "FRAME",
+            "x": 80,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 145,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "effect": "Glow",
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "Cyan"
+              }
+            ],
+            "strokes": [
+              {
+                "type": "SOLID",
+                "color": {
+                  "r": 0.8980392156862745,
+                  "g": 0.9294117647058824,
+                  "b": 1
+                },
+                "opacity": 0.72
+              }
+            ],
+            "strokeWeight": 4,
+            "strokeAlign": "OUTSIDE"
+          },
+          {
+            "slot": "tune",
+            "name": "Tune",
+            "type": "FRAME",
+            "x": 210,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "tune",
+                "name": "Tune",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Tune",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              }
+            ]
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.8823529411764706,
+              "g": 0.9372549019607843,
+              "b": 1
+            },
+            "opacity": 0.72
+          }
+        ],
+        "strokeWeight": 3,
+        "strokeAlign": "INSIDE"
+      },
+      "Tune": {
+        "name": "Tab=Tune",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 276,
+        "width": 276,
+        "height": 76,
+        "cornerRadius": 60,
+        "fill": "Classic",
+        "children": [
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 15,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "star",
+            "name": "Star",
+            "type": "FRAME",
+            "x": 80,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 145,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": true,
+                "stroke": 1,
+                "color": "White"
+              }
+            ]
+          },
+          {
+            "slot": "tune",
+            "name": "Tune",
+            "type": "FRAME",
+            "x": 210,
+            "y": 12,
+            "width": 52,
+            "height": 52,
+            "cornerRadius": 26,
+            "fill": "Tile",
+            "effect": "Glow",
+            "children": [
+              {
+                "slot": "tune",
+                "name": "Tune",
+                "type": "SVG",
+                "x": 11,
+                "y": 11,
+                "width": 30,
+                "height": 30,
+                "path": "Tune",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "Cyan"
+              }
+            ],
+            "strokes": [
+              {
+                "type": "SOLID",
+                "color": {
+                  "r": 0.8980392156862745,
+                  "g": 0.9294117647058824,
+                  "b": 1
+                },
+                "opacity": 0.72
+              }
+            ],
+            "strokeWeight": 4,
+            "strokeAlign": "OUTSIDE"
+          }
+        ],
+        "strokes": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.8823529411764706,
+              "g": 0.9372549019607843,
+              "b": 1
+            },
+            "opacity": 0.72
+          }
+        ],
+        "strokeWeight": 3,
+        "strokeAlign": "INSIDE"
+      }
+    }
+  },
+  "Avatar": {
+    "name": "Avatar",
+    "type": "COMPONENT",
+    "x": 946,
+    "y": 223,
+    "width": 144,
+    "height": 144,
+    "cornerRadius": 72,
+    "fills": [
+      {
+        "type": "IMAGE",
+        "imageHash": "avatar",
+        "scaleMode": "FILL"
+      }
+    ],
+    "caption": {
+      "x": 944,
+      "y": 170
+    }
+  },
+  "Module row": {
+    "x": 56,
+    "y": 1532,
+    "width": 1100,
+    "height": 70,
+    "property": "State",
+    "variants": {
+      "Off": {
+        "name": "State=Off",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 540,
+        "height": 70,
+        "cornerRadius": 27,
+        "fill": "Tile",
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 26,
+        "paddingLeft": 26,
+        "paddingRight": 26,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 300,
+            "height": 70,
+            "fill": "White",
+            "characters": "Always Day",
+            "style": "Module",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "enabled",
+            "name": "Enabled",
+            "type": "INSTANCE",
+            "component": "Switch",
+            "variant": "Off"
+          },
+          {
+            "slot": "divider",
+            "name": "Divider",
+            "type": "RECTANGLE",
+            "width": 3,
+            "height": 45,
+            "cornerRadius": 2,
+            "fill": "Muted"
+          },
+          {
+            "slot": "next",
+            "name": "Next",
+            "type": "SVG",
+            "width": 32,
+            "height": 32,
+            "path": "Next",
+            "view": [
+              24,
+              24
+            ],
+            "filled": false,
+            "stroke": 4,
+            "color": "White"
+          }
+        ]
+      },
+      "On": {
+        "name": "State=On",
+        "type": "COMPONENT",
+        "x": 560,
+        "y": 0,
+        "width": 540,
+        "height": 70,
+        "cornerRadius": 27,
+        "fill": "Tile",
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 26,
+        "paddingLeft": 26,
+        "paddingRight": 26,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 300,
+            "height": 70,
+            "fill": "White",
+            "characters": "Always Day",
+            "style": "Module",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "enabled",
+            "name": "Enabled",
+            "type": "INSTANCE",
+            "component": "Switch",
+            "variant": "On"
+          },
+          {
+            "slot": "divider",
+            "name": "Divider",
+            "type": "RECTANGLE",
+            "width": 3,
+            "height": 45,
+            "cornerRadius": 2,
+            "fill": "Muted"
+          },
+          {
+            "slot": "next",
+            "name": "Next",
+            "type": "SVG",
+            "width": 32,
+            "height": 32,
+            "path": "Next",
+            "view": [
+              24,
+              24
+            ],
+            "filled": false,
+            "stroke": 4,
+            "color": "White"
+          }
+        ]
+      }
+    }
+  },
+  "Header": {
+    "x": 1370,
+    "y": 222,
+    "width": 1229,
+    "height": 446,
+    "property": "Tab",
+    "variants": {
+      "Home": {
+        "name": "Tab=Home",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 1229,
+        "height": 138,
+        "children": [
+          {
+            "slot": "avatar",
+            "name": "Avatar",
+            "type": "INSTANCE",
+            "x": 52,
+            "y": 22,
+            "component": "Avatar",
+            "scale": 0.6666666666666666
+          },
+          {
+            "slot": "divider",
+            "name": "Divider",
+            "type": "RECTANGLE",
+            "x": 196,
+            "y": 38,
+            "width": 2,
+            "height": 63,
+            "fill": "Muted"
+          },
+          {
+            "slot": "divider-2",
+            "name": "Divider",
+            "type": "RECTANGLE",
+            "x": 1098,
+            "y": 38,
+            "width": 2,
+            "height": 63,
+            "fill": "Muted"
+          },
+          {
+            "slot": "rule",
+            "name": "Rule",
+            "type": "RECTANGLE",
+            "x": 33,
+            "y": 135,
+            "width": 1164,
+            "height": 2,
+            "fill": "Muted"
+          },
+          {
+            "slot": "close",
+            "name": "Close",
+            "type": "SVG",
+            "x": 1141,
+            "y": 49,
+            "width": 40,
+            "height": 40,
+            "path": "Close",
+            "view": [
+              24,
+              24
+            ],
+            "filled": false,
+            "stroke": 3,
+            "color": "White"
+          },
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 242,
+            "y": 35,
+            "width": 187,
+            "height": 78,
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 12,
+                "y": 11,
+                "width": 45,
+                "height": 45,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "Ice"
+              },
+              {
+                "slot": "label",
+                "name": "Label",
+                "type": "TEXT",
+                "x": 74,
+                "y": 0,
+                "width": 124,
+                "height": 66,
+                "fill": "Ice",
+                "characters": "Home",
+                "style": "Tab",
+                "textAlignHorizontal": "LEFT"
+              },
+              {
+                "slot": "active",
+                "name": "Active",
+                "type": "RECTANGLE",
+                "x": 0,
+                "y": 72,
+                "width": 187,
+                "height": 5,
+                "cornerRadius": 3,
+                "fill": "Ice"
+              }
+            ]
+          },
+          {
+            "slot": "favorites",
+            "name": "Favorites",
+            "type": "FRAME",
+            "x": 485,
+            "y": 35,
+            "width": 252,
+            "height": 78,
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 12,
+                "y": 11,
+                "width": 45,
+                "height": 45,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              },
+              {
+                "slot": "label",
+                "name": "Label",
+                "type": "TEXT",
+                "x": 74,
+                "y": 0,
+                "width": 189,
+                "height": 66,
+                "fill": "White",
+                "characters": "Favorites",
+                "style": "Tab",
+                "textAlignHorizontal": "LEFT"
+              }
+            ]
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 791,
+            "y": 35,
+            "width": 224,
+            "height": 78,
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 12,
+                "y": 11,
+                "width": 45,
+                "height": 45,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              },
+              {
+                "slot": "label",
+                "name": "Label",
+                "type": "TEXT",
+                "x": 74,
+                "y": 0,
+                "width": 161,
+                "height": 66,
+                "fill": "White",
+                "characters": "Settings",
+                "style": "Tab",
+                "textAlignHorizontal": "LEFT"
+              }
+            ]
+          }
+        ]
+      },
+      "Favorites": {
+        "name": "Tab=Favorites",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 154,
+        "width": 1229,
+        "height": 138,
+        "children": [
+          {
+            "slot": "avatar",
+            "name": "Avatar",
+            "type": "INSTANCE",
+            "x": 52,
+            "y": 22,
+            "component": "Avatar",
+            "scale": 0.6666666666666666
+          },
+          {
+            "slot": "divider",
+            "name": "Divider",
+            "type": "RECTANGLE",
+            "x": 196,
+            "y": 38,
+            "width": 2,
+            "height": 63,
+            "fill": "Muted"
+          },
+          {
+            "slot": "divider-2",
+            "name": "Divider",
+            "type": "RECTANGLE",
+            "x": 1098,
+            "y": 38,
+            "width": 2,
+            "height": 63,
+            "fill": "Muted"
+          },
+          {
+            "slot": "rule",
+            "name": "Rule",
+            "type": "RECTANGLE",
+            "x": 33,
+            "y": 135,
+            "width": 1164,
+            "height": 2,
+            "fill": "Muted"
+          },
+          {
+            "slot": "close",
+            "name": "Close",
+            "type": "SVG",
+            "x": 1141,
+            "y": 49,
+            "width": 40,
+            "height": 40,
+            "path": "Close",
+            "view": [
+              24,
+              24
+            ],
+            "filled": false,
+            "stroke": 3,
+            "color": "White"
+          },
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 242,
+            "y": 35,
+            "width": 187,
+            "height": 78,
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 12,
+                "y": 11,
+                "width": 45,
+                "height": 45,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              },
+              {
+                "slot": "label",
+                "name": "Label",
+                "type": "TEXT",
+                "x": 74,
+                "y": 0,
+                "width": 124,
+                "height": 66,
+                "fill": "White",
+                "characters": "Home",
+                "style": "Tab",
+                "textAlignHorizontal": "LEFT"
+              }
+            ]
+          },
+          {
+            "slot": "favorites",
+            "name": "Favorites",
+            "type": "FRAME",
+            "x": 485,
+            "y": 35,
+            "width": 252,
+            "height": 78,
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 12,
+                "y": 11,
+                "width": 45,
+                "height": 45,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "Ice"
+              },
+              {
+                "slot": "label",
+                "name": "Label",
+                "type": "TEXT",
+                "x": 74,
+                "y": 0,
+                "width": 189,
+                "height": 66,
+                "fill": "Ice",
+                "characters": "Favorites",
+                "style": "Tab",
+                "textAlignHorizontal": "LEFT"
+              },
+              {
+                "slot": "active",
+                "name": "Active",
+                "type": "RECTANGLE",
+                "x": 0,
+                "y": 72,
+                "width": 252,
+                "height": 5,
+                "cornerRadius": 3,
+                "fill": "Ice"
+              }
+            ]
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 791,
+            "y": 35,
+            "width": 224,
+            "height": 78,
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 12,
+                "y": 11,
+                "width": 45,
+                "height": 45,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              },
+              {
+                "slot": "label",
+                "name": "Label",
+                "type": "TEXT",
+                "x": 74,
+                "y": 0,
+                "width": 161,
+                "height": 66,
+                "fill": "White",
+                "characters": "Settings",
+                "style": "Tab",
+                "textAlignHorizontal": "LEFT"
+              }
+            ]
+          }
+        ]
+      },
+      "Settings": {
+        "name": "Tab=Settings",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 308,
+        "width": 1229,
+        "height": 138,
+        "children": [
+          {
+            "slot": "avatar",
+            "name": "Avatar",
+            "type": "INSTANCE",
+            "x": 52,
+            "y": 22,
+            "component": "Avatar",
+            "scale": 0.6666666666666666
+          },
+          {
+            "slot": "divider",
+            "name": "Divider",
+            "type": "RECTANGLE",
+            "x": 196,
+            "y": 38,
+            "width": 2,
+            "height": 63,
+            "fill": "Muted"
+          },
+          {
+            "slot": "divider-2",
+            "name": "Divider",
+            "type": "RECTANGLE",
+            "x": 1098,
+            "y": 38,
+            "width": 2,
+            "height": 63,
+            "fill": "Muted"
+          },
+          {
+            "slot": "rule",
+            "name": "Rule",
+            "type": "RECTANGLE",
+            "x": 33,
+            "y": 135,
+            "width": 1164,
+            "height": 2,
+            "fill": "Muted"
+          },
+          {
+            "slot": "close",
+            "name": "Close",
+            "type": "SVG",
+            "x": 1141,
+            "y": 49,
+            "width": 40,
+            "height": 40,
+            "path": "Close",
+            "view": [
+              24,
+              24
+            ],
+            "filled": false,
+            "stroke": 3,
+            "color": "White"
+          },
+          {
+            "slot": "home",
+            "name": "Home",
+            "type": "FRAME",
+            "x": 242,
+            "y": 35,
+            "width": 187,
+            "height": 78,
+            "children": [
+              {
+                "slot": "home",
+                "name": "Home",
+                "type": "SVG",
+                "x": 12,
+                "y": 11,
+                "width": 45,
+                "height": 45,
+                "path": "Home",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              },
+              {
+                "slot": "label",
+                "name": "Label",
+                "type": "TEXT",
+                "x": 74,
+                "y": 0,
+                "width": 124,
+                "height": 66,
+                "fill": "White",
+                "characters": "Home",
+                "style": "Tab",
+                "textAlignHorizontal": "LEFT"
+              }
+            ]
+          },
+          {
+            "slot": "favorites",
+            "name": "Favorites",
+            "type": "FRAME",
+            "x": 485,
+            "y": 35,
+            "width": 252,
+            "height": 78,
+            "children": [
+              {
+                "slot": "star",
+                "name": "Star",
+                "type": "SVG",
+                "x": 12,
+                "y": 11,
+                "width": 45,
+                "height": 45,
+                "path": "Star",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "White"
+              },
+              {
+                "slot": "label",
+                "name": "Label",
+                "type": "TEXT",
+                "x": 74,
+                "y": 0,
+                "width": 189,
+                "height": 66,
+                "fill": "White",
+                "characters": "Favorites",
+                "style": "Tab",
+                "textAlignHorizontal": "LEFT"
+              }
+            ]
+          },
+          {
+            "slot": "settings",
+            "name": "Settings",
+            "type": "FRAME",
+            "x": 791,
+            "y": 35,
+            "width": 224,
+            "height": 78,
+            "children": [
+              {
+                "slot": "settings",
+                "name": "Settings",
+                "type": "SVG",
+                "x": 12,
+                "y": 11,
+                "width": 45,
+                "height": 45,
+                "path": "Settings",
+                "view": [
+                  24,
+                  24
+                ],
+                "filled": false,
+                "stroke": 2.3,
+                "color": "Ice"
+              },
+              {
+                "slot": "label",
+                "name": "Label",
+                "type": "TEXT",
+                "x": 74,
+                "y": 0,
+                "width": 161,
+                "height": 66,
+                "fill": "Ice",
+                "characters": "Settings",
+                "style": "Tab",
+                "textAlignHorizontal": "LEFT"
+              },
+              {
+                "slot": "active",
+                "name": "Active",
+                "type": "RECTANGLE",
+                "x": 0,
+                "y": 72,
+                "width": 224,
+                "height": 5,
+                "cornerRadius": 3,
+                "fill": "Ice"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "Setting": {
+    "x": 1370,
+    "y": 782,
+    "width": 1160,
+    "height": 464,
+    "property": "Control",
+    "variants": {
+      "Key": {
+        "name": "Control=Key",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 1160,
+        "height": 80,
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 38,
+        "paddingLeft": 30,
+        "paddingRight": 26,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 80,
+            "fill": "White",
+            "characters": "Setting name",
+            "style": "Label",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "INSTANCE",
+            "component": "Field",
+            "variant": "Key",
+            "properties": {
+              "Key": "T"
+            }
+          }
+        ]
+      },
+      "FOV": {
+        "name": "Control=FOV",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 96,
+        "width": 1160,
+        "height": 80,
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 38,
+        "paddingLeft": 30,
+        "paddingRight": 26,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 80,
+            "fill": "White",
+            "characters": "Setting name",
+            "style": "Label",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "slider",
+            "name": "Slider",
+            "type": "INSTANCE",
+            "component": "Slider",
+            "variant": "23%"
+          },
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "INSTANCE",
+            "component": "Field",
+            "variant": "Number",
+            "properties": {
+              "Value": "5"
+            }
+          }
+        ]
+      },
+      "Enabled": {
+        "name": "Control=Enabled",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 192,
+        "width": 1160,
+        "height": 80,
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 38,
+        "paddingLeft": 30,
+        "paddingRight": 26,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 80,
+            "fill": "White",
+            "characters": "Setting name",
+            "style": "Label",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "toggle-column",
+            "name": "Toggle column",
+            "type": "FRAME",
+            "width": 96,
+            "height": 42,
+            "children": [
+              {
+                "slot": "enabled",
+                "name": "Enabled",
+                "type": "INSTANCE",
+                "x": 0,
+                "y": 2,
+                "component": "Switch",
+                "variant": "On"
+              }
+            ]
+          },
+          {
+            "slot": "slider",
+            "name": "Slider",
+            "type": "INSTANCE",
+            "component": "Slider",
+            "variant": "39%"
+          },
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "INSTANCE",
+            "component": "Field",
+            "variant": "Number",
+            "properties": {
+              "Value": "5"
+            }
+          }
+        ]
+      },
+      "Toggle": {
+        "name": "Control=Toggle",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 288,
+        "width": 1160,
+        "height": 80,
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 38,
+        "paddingLeft": 30,
+        "paddingRight": 26,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 80,
+            "fill": "White",
+            "characters": "Setting name",
+            "style": "Label",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "toggle-column",
+            "name": "Toggle column",
+            "type": "FRAME",
+            "width": 96,
+            "height": 42,
+            "children": [
+              {
+                "slot": "enabled",
+                "name": "Enabled",
+                "type": "INSTANCE",
+                "x": 0,
+                "y": 2,
+                "component": "Switch",
+                "variant": "On"
+              }
+            ]
+          },
+          {
+            "slot": "reserved-for-slider-and-field",
+            "name": "Reserved for slider and field",
+            "type": "FRAME",
+            "width": 597,
+            "height": 42
+          }
+        ]
+      },
+      "Disabled": {
+        "name": "Control=Disabled",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 384,
+        "width": 1160,
+        "height": 80,
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 38,
+        "paddingLeft": 30,
+        "paddingRight": 26,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 80,
+            "fill": "White",
+            "characters": "Setting name",
+            "style": "Label",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "toggle-column",
+            "name": "Toggle column",
+            "type": "FRAME",
+            "width": 96,
+            "height": 42,
+            "children": [
+              {
+                "slot": "enabled",
+                "name": "Enabled",
+                "type": "INSTANCE",
+                "x": 0,
+                "y": 2,
+                "component": "Switch",
+                "variant": "Off"
+              }
+            ]
+          },
+          {
+            "slot": "slider",
+            "name": "Slider",
+            "type": "INSTANCE",
+            "component": "Slider",
+            "variant": "Disabled"
+          },
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "INSTANCE",
+            "component": "Field",
+            "variant": "Disabled",
+            "properties": {
+              "Value": "5"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Classic setting": {
+    "x": 1370,
+    "y": 1362,
+    "width": 1166,
+    "height": 384,
+    "property": "Control",
+    "variants": {
+      "Key": {
+        "name": "Control=Key",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 0,
+        "width": 1166,
+        "height": 64,
+        "cornerRadius": 25,
+        "fill": "Classic",
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 13,
+        "paddingLeft": 16,
+        "paddingRight": 8,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 64,
+            "fill": "White",
+            "characters": "Setting name",
+            "style": "Classic",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "INSTANCE",
+            "component": "Keycap",
+            "variant": "Key",
+            "properties": {
+              "Key": "T"
+            }
+          }
+        ]
+      },
+      "Idle": {
+        "name": "Control=Idle",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 80,
+        "width": 1166,
+        "height": 64,
+        "cornerRadius": 25,
+        "fill": "Classic",
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 13,
+        "paddingLeft": 16,
+        "paddingRight": 8,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 64,
+            "fill": "White",
+            "characters": "Setting name",
+            "style": "Classic",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "enabled",
+            "name": "Enabled",
+            "type": "INSTANCE",
+            "component": "Square",
+            "variant": "Off"
+          },
+          {
+            "slot": "slider",
+            "name": "Slider",
+            "type": "INSTANCE",
+            "component": "Classic slider",
+            "variant": "30%"
+          },
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "INSTANCE",
+            "component": "Keycap",
+            "variant": "Number",
+            "properties": {
+              "Value": "5"
+            }
+          }
+        ]
+      },
+      "Enabled": {
+        "name": "Control=Enabled",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 160,
+        "width": 1166,
+        "height": 64,
+        "cornerRadius": 25,
+        "fill": "Classic",
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 13,
+        "paddingLeft": 16,
+        "paddingRight": 8,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 64,
+            "fill": "Cyan",
+            "characters": "Setting name",
+            "style": "Classic",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "enabled",
+            "name": "Enabled",
+            "type": "INSTANCE",
+            "component": "Square",
+            "variant": "On"
+          },
+          {
+            "slot": "slider",
+            "name": "Slider",
+            "type": "INSTANCE",
+            "component": "Classic slider",
+            "variant": "56%"
+          },
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "INSTANCE",
+            "component": "Keycap",
+            "variant": "Number",
+            "properties": {
+              "Value": "5"
+            }
+          }
+        ]
+      },
+      "Toggle": {
+        "name": "Control=Toggle",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 240,
+        "width": 1166,
+        "height": 64,
+        "cornerRadius": 25,
+        "fill": "Classic",
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 13,
+        "paddingLeft": 16,
+        "paddingRight": 8,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 64,
+            "fill": "Cyan",
+            "characters": "Setting name",
+            "style": "Classic",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          },
+          {
+            "slot": "enabled",
+            "name": "Enabled",
+            "type": "INSTANCE",
+            "component": "Square",
+            "variant": "On"
+          },
+          {
+            "slot": "value",
+            "name": "Value",
+            "type": "INSTANCE",
+            "component": "Keycap",
+            "variant": "Number",
+            "properties": {
+              "Value": "5"
+            }
+          }
+        ]
+      },
+      "Label": {
+        "name": "Control=Label",
+        "type": "COMPONENT",
+        "x": 0,
+        "y": 320,
+        "width": 1166,
+        "height": 64,
+        "cornerRadius": 25,
+        "fill": "Classic",
+        "layoutMode": "HORIZONTAL",
+        "itemSpacing": 13,
+        "paddingLeft": 16,
+        "paddingRight": 8,
+        "children": [
+          {
+            "slot": "label",
+            "name": "Label",
+            "type": "TEXT",
+            "width": 360,
+            "height": 64,
+            "fill": "White",
+            "characters": "Setting name",
+            "style": "Classic",
+            "textAlignHorizontal": "LEFT",
+            "layoutGrow": 1,
+            "bind": "Label"
+          }
+        ]
+      }
+    }
+  }
+}

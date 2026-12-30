@@ -165,9 +165,11 @@ applies explicit source overrides on top. If the live variant cannot show a
 supplied text binding, Update uses the source child variant. An explicit nested
 variant takes precedence. Import and Update set the variant first and reapply
 active text after a swap, even when the previous property value matches.
-Before swapping a linked Module row, Header or Classic dock, Update reads the
-live reactions on the linked children. It restores missing reactions on the
-corresponding children of the new variant and keeps reactions already present.
+For a linked Module row, Header or Classic dock swap, Update checks each link
+slot on the current instance, its master and the destination master before
+writing styles, legacy tags or layers. This includes screen-only selections.
+It saves the live instance reactions during this check, then restores missing
+reactions on the corresponding new children and keeps reactions already present.
 If a variant-only override activates a binding absent from the local master,
 the text follows the property value Figma supplies after the swap.
 Update leaves unrelated overrides alone.

@@ -134,7 +134,9 @@ would leave different images, the plugin stops before changing any selection.
 You can rename the Zoom label, arrow and Home link layers in the main components.
 Import reconnects those links even when two layers have the same display name.
 When Update changes a row or navigation variant, it carries the existing links
-on those buttons to the new variant.
+on those buttons to the new variant. It checks the linked layers on the screen
+and in both component variants before applying any selection. If a link layer
+is missing, duplicated or the wrong type, restore the original layer and retry.
 
 Installed fonts can vary by computer. The plugin tries the selected face and its
 fallbacks, including Inter Bold. Update also checks the existing fonts of the

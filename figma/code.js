@@ -371,29 +371,29 @@ function linkLayer(instance,component,variant,key,main = null) {
   const index = base.children.findIndex(c => c.name === key);
   const spec = base.children[index];
   const id = scope('components',component) + '/' + variant + '/' + spec.slot;
+  const type = spec.type === 'SVG' ? 'FRAME' : spec.type;
+  // Only legacy masters and instance copies can lack a managed child tag.
+  if (instance.type === 'COMPONENT' && instance.getPluginData(tag)) {
+    return locate(instance,id,spec.name,type,false);
+  }
   const children = instance.children;
   const tagged = children.filter(c => c.getPluginData(tag) === id);
   if (!tagged.length && children.length !== base.children.length && main && main.getPluginData(tag)) {
-    const source = locate(main,id,spec.name,spec.type === 'SVG' ? 'FRAME' : spec.type,false);
+    const source = locate(main,id,spec.name,type,false);
     return instanceChild(instance,main,source,id);
   }
   const layer = tagged.length ? unique(tagged,id) :
     children.length === base.children.length && children[index];
-  check(layer && layer.type === (spec.type === 'SVG' ? 'FRAME' : spec.type),'Missing prototype layer ' + id);
+  check(layer && layer.type === type && (!layer.getPluginData(tag) || layer.getPluginData(tag) === id),
+    'Missing prototype layer ' + id);
   return layer;
 }
-async function applyLayer(ctx, n, s, creating, controls = []) {
+async function applyLayer(ctx, n, s, creating, controls = [], links = []) {
   const styles = ctx.styles;
   if (s.type === 'INSTANCE') {
     const set = ctx.model.components[s.component];
-    // A swap can replace the instance children. Save the actual screen
-    // reactions before changing the variant, including local edits.
     const previous = !creating && set.variants && n.componentProperties[set.property].value;
     const swapping = previous && previous !== s.variant;
-    const oldMain = swapping && s.links && await n.getMainComponentAsync();
-    const links = swapping && s.links ? keys(s.links).map(key => ({
-      key, reactions: linkLayer(n,s.component,previous,key,oldMain).reactions || []
-    })) : [];
     // A replacement control inherits from the new variant unless the previous
     // control had its own override or the incoming file supplies one.
     const savedOpacity = new Map();
@@ -736,11 +736,12 @@ async function inspect(model,selected,updating = false) {
     check(active && own(set.variants,active.value),'Unexpected component on ' + n.name);
     // Resolve both sides before Update writes even a legacy tag or a style.
     // A screen-only selection also depends on the unselected live masters.
-    const variants = [active.value];
-    if (updating && active.value !== s.variant) variants.push(s.variant);
+    const swapping = updating && active.value !== s.variant;
+    const variants = swapping ? [active.value,s.variant] : [active.value];
+    const links = swapping && s.links ? keys(s.links) : [];
     for (const variant of variants) {
       const base = set.variants[variant];
-      if (!descendants(base).some(c => c.type === 'INSTANCE')) continue;
+      if (!links.length && !descendants(base).some(c => c.type === 'INSTANCE')) continue;
       const id = scope('components',s.component) + '/' + variant;
       const source = locate(main.parent,id,base.name,'COMPONENT',legacy);
       const current = variant === active.value;
@@ -751,6 +752,12 @@ async function inspect(model,selected,updating = false) {
         if (target) await checkFamily(target,child.component);
       }
       if (current) pair.controls = controls;
+      // Check both masters even when the instance has its own tags. A swap
+      // replaces its children, so preserve the live reactions before any edits.
+      for (const key of links) linkLayer(source,s.component,variant,key);
+      if (current && links.length) pair.links = links.map(key => ({
+        key, reactions: linkLayer(n,s.component,variant,key,source).reactions || []
+      }));
     }
   }
   return ctx;
@@ -970,7 +977,7 @@ async function updateDesign(model,selection) {
   }
   for (const pair of ctx.pairs) {
     if (pair.s.variants) geometry(pair.n,pair.s);
-    else await applyLayer(ctx,pair.n,pair.s,false,pair.controls);
+    else await applyLayer(ctx,pair.n,pair.s,false,pair.controls,pair.links);
   }
   for (const {label,value} of samples) label.characters = value;
   return selected.size;

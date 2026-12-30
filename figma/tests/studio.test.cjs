@@ -668,6 +668,65 @@ for (const legacy of [false,true]) {
   });
 }
 
+for (const [family,index,name,variant,key] of [
+  ['Module row',0,'Zoom','Off','Next'],
+  ['Header',1,'Navigation','Favorites','Home'],
+  ['Classic dock',2,'Navigation','Home','Home']
+]) {
+  test(family+' checks both link endpoints before writes and retries after repair',async () => {
+    for (const legacy of [false,true]) {
+      const f=legacy ? await legacyFixture() : fixture();
+      if (!legacy) await f.run('import');
+      const screen=f.figma.currentPage.children[index], instance=find(screen,name);
+      const next=structuredClone(design), source=next.screens[screen.name];
+      const spec=index===0 ? zoomRow(next) : child(index===1 ? child(source,'Midnight panel') : source,name);
+      const property=next.components[family].property, initial=spec.variant;
+      const destination=find(instance.main.parent,property+'='+variant);
+      const reactions=find(instance,key).reactions;
+      const cyan=style(f,'Cyan'), before=cyan.paints;
+      spec.variant=variant;
+      next.colors.Cyan=['FF0000',0.5];
+      source.x+=10;
+      const selection=['colors/Cyan','screens/'+screen.name];
+      const reject=async error=>{
+        await f.run('update',next,selection,error);
+        assert.equal(cyan.paints,before);
+        assert.equal(screen.x,design.screens[screen.name].x);
+        assert.equal(instance.componentProperties[property].value,initial);
+        if (legacy) assert.ok(Object.values(f.nodes).every(n=>!n.getPluginData(tag)));
+      };
+      for (const parent of [instance,instance.main,destination]) {
+        const layer=child(parent,key), type=layer.type;
+        parent.appendChild(layer.copy());
+        await reject(legacy ? /Missing prototype layer/ : /Ambiguous/);
+        parent.children.pop();
+        layer.type='RECTANGLE';
+        await reject(/Unexpected layer type|Missing prototype layer/);
+        layer.type=type;
+        const slot=parent.children.indexOf(layer);
+        parent.children.splice(slot,1);
+        await reject(/Missing/);
+        parent.children.splice(slot,0,layer);
+        if (!legacy && parent!==instance) {
+          const id=layer.getPluginData(tag);
+          layer.setPluginData(tag,'');
+          await reject(/Missing/);
+          layer.setPluginData(tag,id);
+        }
+        assert.equal(find(instance,key).reactions,reactions);
+      }
+      // Unlike tagged masters, valid instance copies may lack child tags.
+      child(instance,key).setPluginData(tag,'');
+      await f.run('update',next,selection);
+      assert.notEqual(cyan.paints,before);
+      assert.equal(screen.x,source.x);
+      assert.equal(instance.componentProperties[property].value,variant);
+      assert.deepEqual(find(instance,key).reactions,reactions);
+      assert.ok(screen.getPluginData(tag));
+    }
+  });
+}
+
 test('Missing Foundations fonts stop Update before styles, captions, screens and tags change',async () => {
   const f=fixture();
   const inter=f.figma.listAvailableFontsAsync;

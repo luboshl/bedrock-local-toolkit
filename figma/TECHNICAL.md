@@ -80,8 +80,10 @@ A representative instance in the right column of Home looks like this.
 }
 ```
 
-- A child `slot` is a stable identifier within its parent. The display name can
-  change independently where the layer is not also a binding or navigation target.
+- A child `slot` is a stable identifier within its parent. Import resolves
+  version 1 `links` keys against the bundled variant, then uses the matching
+  slot's position in the newly created instance. Text bindings use layer tags.
+  Renaming a click layer or repeating a display name preserves its destination.
   The bundled hierarchy defines the supported slots, order, node types, component
   families and variant names. Structural changes require updating the bundled
   template and testing a migration for existing documents.
@@ -122,17 +124,25 @@ It does not annotate, rebuild or select objects. Different bitmaps cannot occupy
 the same portable image slot in one export.
 
 **Update** validates a complete input, then resolves the checked targets and
-required fonts before writing. It applies supported properties to existing nodes,
+required fonts before writing. For the shared `lake` slot it compares the
+incoming image hashes for checked backgrounds with the live hashes for unchecked
+backgrounds. A conflict stops the operation before any style or layer write.
+It applies supported properties to existing nodes,
 preserving their Figma IDs, prototype links and extra children. Selecting a set
 updates all its variants. Selecting a screen applies its instance values using
-the current document's styles and masters. Updating shared resources propagates
-through Figma's normal inheritance. The relevant Foundations captions are refreshed
-when possible. This is an explicit overwrite within the selected scope. There is
-no background sync, conflict detection or general three-way merge.
+the current document's styles and masters. After setting the parent variant,
+Update reads the managed nested properties from its live main component and
+applies explicit source overrides on top. It leaves unrelated overrides alone.
+Updating shared resources propagates through Figma's normal inheritance.
+There is no background sync or general three-way merge.
 
 ### Identity, compatibility and limitations
 
 - New files use `bedrock-menu-layer` plugin data for the library and layer paths.
+  The Foundations page uses `bedrock-menu-samples = 1` to require tags on the
+  board and its paint, size and face captions, even if the board is replaced.
+  Sample refresh skips ambiguous pages, boards and captions. For older boards
+  it checks unique style samples and the original offsets of repeated captions.
   The Screens page holds `bedrock-menu-screens = 1` and the imported path table.
   The original generator only wrote the screens marker. Its fallback uses the
   original Components page, names, node types and sibling order for repeated
@@ -155,7 +165,8 @@ no background sync, conflict detection or general three-way merge.
 
 [Document tests](tests/studio.test.cjs) run the shipped JavaScript in a Node VM
 against a [Figma API double](tests/fixture.cjs). They cover blank-file protection,
-prototype wiring, a manual-edit round trip, selective updates, invalid data,
+prototype wiring after renames, a manual-edit round trip, selective updates,
+nested defaults, conflicting backgrounds, sample identities, invalid data,
 duplicate targets and the original marker. The [panel test](tests/panel.test.cjs)
 runs the packaged UI script against a small DOM double and exercises its JSON
 download and selection messages.

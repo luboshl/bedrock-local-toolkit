@@ -46,7 +46,8 @@ If Import refuses a non-empty document, open a fresh draft. Keep your existing w
 
 - **Foundations** shows the local Bedrock colors, typography and effects. Edit a
   local style to change all linked objects. Typing a new hex code into a sample
-  caption only changes the caption.
+  caption only changes the caption. Update refreshes the matching sample captions
+  when it can identify them uniquely. Duplicated samples may keep their old text.
 - **Components** holds the main components and their variants. Edit a master
   to change its instances. For a single row, select its instance on **Screens**
   and change **Label**. Select the nested Field or Keycap for **Value** or **Key**,
@@ -86,14 +87,24 @@ to the other person. The recipient can load that JSON in **Update**, check only
 **Update can replace hand edits inside a checked item.** Shared styles and master
 components also affect their linked instances on unchecked screens. An update to
 one screen uses the existing local styles and components. Select those separately
-when you also want their new definitions. Update keeps existing objects and leaves
-extra layers in place. It does not merge competing edits or continuously sync files.
+when you also want their new definitions. If the source omits a nested value,
+Update restores the value from the active local variant. For example, updating
+Home from the bundle resets the Zoom switch to the state in the local
+**Module row → On** variant. An explicit switch value in the source takes precedence.
+
+Update keeps existing objects and leaves extra layers in place. It does not merge
+competing edits or continuously sync files.
 
 ## What the JSON keeps
 
 The export covers the supplied hierarchy, style values, supported geometry and
 Auto Layout spacing, text, variant choices, nested control values and image slots.
 For the shared lake background, use the same image on Home and Zoom settings.
+To replace it, select **Home** and **Zoom settings** together. If the update
+would leave different images, the plugin stops before changing any selection.
+You can rename the Zoom label, arrow and Home link layers in the main components.
+Import reconnects those links even when two layers have the same display name.
+
 Installed fonts can vary by computer. The plugin tries the selected face and its
 fallbacks, including Inter Bold.
 

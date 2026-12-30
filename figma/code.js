@@ -249,6 +249,19 @@ function nested(node,name) {
   check(child, 'Missing nested control ' + name + ' on ' + node.name);
   return child;
 }
+async function applyNested(model,node,s,creating) {
+  const controls = descendants(master(model,s.component,s.variant)).filter(c => c.type === 'INSTANCE');
+  if (!controls.length) return;
+  // The parent variant has already been applied. Read its live master, which
+  // may include local edits or component updates made earlier in this operation.
+  const main = creating ? null : await node.getMainComponentAsync();
+  for (const child of controls) {
+    const overrides = s.nested && s.nested[child.name];
+    if (creating && !overrides) continue;
+    const defaults = main ? values(model,nested(main,child.name),child) : {};
+    properties(nested(node,child.name),Object.assign(defaults,overrides));
+  }
+}
 function svg(model, spec) {
   const color = '#' + (own(model.colors,spec.color) ? model.colors[spec.color][0] : spec.color);
   const frame = figma.createNodeFromSvg('<svg width="' + spec.view[0] + '" height="' + spec.view[1] +
@@ -273,7 +286,7 @@ async function applyLayer(ctx, n, s, creating) {
     if (!creating && set.variants) properties(n,{ [set.property]: s.variant });
     if (creating && s.scale) n.rescale(s.scale);
     properties(n,s.properties);
-    for (const name of keys(s.nested || {})) properties(nested(n,name),s.nested[name]);
+    await applyNested(ctx.model,n,s,creating);
   } else if (s.type === 'SVG') {
     if (own(styles.colors,s.color)) {
       const style = styles.colors[s.color].id;
@@ -340,7 +353,14 @@ async function draw(ctx,parent,s,id) {
   await applyLayer(ctx,n,s,true);
   for (const child of s.children || []) await draw(ctx,n,child,id + '/' + child.slot);
   if (s.target && s.type !== 'COMPONENT') ctx.links.push([n,s.target]);
-  for (const k of keys(s.links || {})) ctx.links.push([n.findOne(c => c.name === k),s.links[k]]);
+  // Version 1 link keys refer to the original direct child slots. Fresh
+  // instances follow the validated master order even with duplicate names.
+  for (const k of keys(s.links || {})) {
+    const base = master(bundled,s.component,s.variant);
+    const slot = base.children.find(c => c.name === k).slot;
+    const children = master(ctx.model,s.component,s.variant).children;
+    ctx.links.push([n.children[children.findIndex(c => c.slot === slot)],s.links[k]]);
+  }
   return n;
 }
 async function tap(node, target, variant = false) {
@@ -376,7 +396,7 @@ async function component(ctx,parent,name,set) {
     geometry(n,s);
     for (const child of s.children || []) {
       if (!child.bind) continue;
-      const label = n.findOne(c => c.type === 'TEXT' && c.name === child.name);
+      const label = locate(n,id + '/' + v + '/' + child.slot,child.name,'TEXT',false);
       if (!bindings[child.bind]) bindings[child.bind] = group.addComponentProperty(child.bind,'TEXT',child.characters);
       label.componentPropertyReferences = { characters: bindings[child.bind] };
     }
@@ -442,18 +462,23 @@ async function gallery(ctx, page, library) {
   }
   function foundations(page) {
     const art = board(page, 'Foundations', 1410, 1320);
+    page.setPluginData('bedrock-menu-samples','1');
+    art.setPluginData(tag,'foundations/board');
     Object.keys(colors).forEach((key, i) => {
       const x = 56 + i % 6 * 218, y = 172 + Math.floor(i / 6) * 146;
       const swatch = rect(art, key, x, y, 198, 64, key, 14);
       border(swatch, 'FFFFFF', .17, 1);
       text(art, 'Name', key, x, y + 68, 208, 30, 'Caption');
-      text(art, 'Paint', '#' + colors[key][0] + '  ' + Math.round(colors[key][1] * 100) + '%', x, y + 96, 214, 30, 'Caption', 'Muted');
+      text(art, 'Paint', '#' + colors[key][0] + '  ' + Math.round(colors[key][1] * 100) + '%', x, y + 96, 214, 30, 'Caption', 'Muted')
+        .setPluginData(tag,scope('colors',key) + '/paint');
     });
     text(art, 'Typography', 'Typography', 56, 636, 560, 56, 'Label', 'Ice');
     Object.keys(typography).forEach((key, i) => {
       const style = typography[key];
-      text(art, key, key + '   ' + style.fontSize, 56, 710 + i * 62, 420, 60, key);
-      text(art, 'Face', style.fontName.family, 480, 710 + i * 62, 270, 60, 'Caption', 'Muted');
+      text(art, key, key + '   ' + style.fontSize, 56, 710 + i * 62, 420, 60, key)
+        .setPluginData(tag,scope('typography',key) + '/size');
+      text(art, 'Face', style.fontName.family, 480, 710 + i * 62, 270, 60, 'Caption', 'Muted')
+        .setPluginData(tag,scope('typography',key) + '/face');
     });
     text(art, 'Effects', 'Glass and shadows', 770, 636, 550, 56, 'Label', 'Ice');
     const scene = rect(art, 'Landscape', 770, 710, 580, 542, '', 24);
@@ -700,24 +725,47 @@ async function exportDesign() {
   return { model, extra: ctx.extra };
 }
 
+function only(matches) {
+  return matches.length === 1 ? matches[0] : null;
+}
+function legacyCaption(ctx,labels,group,key,role) {
+  const color = group === 'colors';
+  const anchor = only(labels.filter(n => n.name === key && n.type === (color ? 'RECTANGLE' : 'TEXT')));
+  if (!anchor) return null;
+  if (color) {
+    if (anchor.fillStyleId !== ctx.styles.colors[key].id) return null;
+  } else {
+    if (anchor.textStyleId !== ctx.styles.typography[key].id) return null;
+    if (role === 'size') return anchor;
+  }
+  // Paint and Face repeat across the board. Only refresh a unique match
+  // at the original offset from the matching swatch or type sample.
+  return only(labels.filter(n => n.type === 'TEXT' && n.name === (color ? 'Paint' : 'Face') &&
+    n.textStyleId === ctx.styles.typography.Caption.id &&
+    n.x === anchor.x + (color ? 0 : 424) && n.y === anchor.y + (color ? 96 : 0)));
+}
 async function refreshSamples(ctx,selected) {
-  const page = figma.root.children.find(p => ctx.legacy ? p.name === 'Foundations' : p.getPluginData(tag) === 'foundations');
+  const page = only(figma.root.children.filter(p => ctx.legacy ? p.name === 'Foundations' : p.getPluginData(tag) === 'foundations'));
   if (!page) return;
   await page.loadAsync();
-  const board = page.children.find(c => c.name === 'Foundations');
-  if (!board || !('children' in board)) return;
+  const tagged = page.children.filter(c => c.getPluginData(tag) === 'foundations/board');
+  // A deleted tagged board must not turn a replacement into a legacy sample.
+  if (!tagged.length && page.getPluginData('bedrock-menu-samples')) return;
+  const board = only(tagged.length ? tagged : page.children.filter(c => c.name === 'Foundations'));
+  if (!board || board.type !== 'FRAME') return;
   const labels = board.children;
   for (const g of ['colors','typography']) {
     for (const key of keys(bundled[g])) {
       if (!selected.has(scope(g,key))) continue;
-      const i = labels.findIndex(c => c.name === key && c.type === (g === 'colors' ? 'RECTANGLE' : 'TEXT'));
-      if (i < 0) continue;
       const color = ctx.model.colors[key], style = ctx.styles.typography[key];
       const changes = g === 'colors' ?
-        [[labels[i+2],'Paint','#' + color[0] + '  ' + Math.round(color[1]*100) + '%']] :
-        [[labels[i],key,key + '   ' + style.fontSize],[labels[i+1],'Face',style.fontName.family]];
-      for (const [label,name,value] of changes) {
-        if (label && label.type === 'TEXT' && label.name === name && label.fontName !== figma.mixed) {
+        [['paint','#' + color[0] + '  ' + Math.round(color[1]*100) + '%']] :
+        [['size',key + '   ' + style.fontSize],['face',style.fontName.family]];
+      for (const [role,value] of changes) {
+        const label = tagged.length ?
+          only(labels.filter(c => c.getPluginData(tag) === scope(g,key) + '/' + role)) :
+          legacyCaption(ctx,labels,g,key,role);
+        if (label && label.type === 'TEXT' && label.fontName !== figma.mixed) {
           await figma.loadFontAsync(label.fontName);
           label.characters = value;
         }
@@ -726,6 +774,30 @@ async function refreshSamples(ctx,selected) {
   }
 }
 
+
+// The two lake backgrounds are the only shared bitmap slot in version 1.
+// Compare the projected paints, including any screen that will stay untouched.
+function checkLake(ctx,selected) {
+  const owners = ['Home','Zoom settings'];
+  if (!owners.some(name => selected.has(scope('screens',name)))) return;
+  const hashes = new Set();
+  for (const name of owners) {
+    const id = scope('screens',name);
+    const screen = bundled.screens[name];
+    const base = screen.children.find(c => c.slot === 'background');
+    let paint;
+    if (selected.has(id)) {
+      const spec = ctx.model.screens[name].children.find(c => c.slot === base.slot);
+      if (!spec.fill && spec.fills) paint = paintsWithHashes(spec.fills,ctx.images)[0];
+    } else {
+      const frame = locate(ctx.screens,id,screen.name,screen.type,ctx.legacy);
+      const background = locate(frame,id + '/' + base.slot,base.name,base.type,ctx.legacy);
+      if (!background.fillStyleId) paint = background.fills[0];
+    }
+    if (paint && paint.type === 'IMAGE') hashes.add(paint.imageHash);
+  }
+  check(hashes.size <= 1, 'The lake image is shared. Select Home and Zoom settings together or use the same bitmap on both screens.');
+}
 
 async function updateDesign(model,selection) {
   const allowed = allScopes();
@@ -747,6 +819,7 @@ async function updateDesign(model,selection) {
   }
   for (const f of required.values()) await figma.loadFontAsync(f);
   ctx.images = ctx.pairs.length ? imageHashes(model) : {};
+  checkLake(ctx,selected);
   for (const group of styleGroups) {
     for (const name of keys(model[group])) {
       if (selected.has(scope(group,name))) writeStyle(group,name,ctx.styles[group][name],model[group][name],fonts);

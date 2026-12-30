@@ -98,6 +98,165 @@ test('Update changes only checked targets in place, preserving IDs and extra lay
   assert.equal(zoomRow((await f.run('export')).model).properties.Label,'Zoom');
 });
 
+test('A selected screen restores omitted nested values from its current local variant',async () => {
+  const f=fixture();
+  await f.run('import');
+  const [home,zoom]=f.figma.currentPage.children;
+  const row=find(home,'Zoom'), enabled=find(row,'Enabled');
+  const local=find(find(f.root,'Module row'),'State=On');
+  const slider=find(find(zoom,'Third-person FOV'),'Slider');
+  slider.setProperties({Position:'60%'});
+  enabled.setProperties({State:'Off'});
+  enabled.opacity=0.4;
+  await f.run('update',null,['screens/Home']);
+  assert.equal(enabled.componentProperties.State.value,'On');
+  assert.equal(enabled.opacity,0.4);
+  assert.equal(slider.componentProperties.Position.value,'60%');
+
+  find(local,'Enabled').setProperties({State:'Off'});
+  await f.run('update',null,['screens/Home']);
+  assert.equal(enabled.componentProperties.State.value,'Off');
+  const next=structuredClone(design);
+  zoomRow(next).nested={Enabled:{State:'On'}};
+  await f.run('update',next,['screens/Home']);
+  assert.equal(enabled.componentProperties.State.value,'On');
+  assert.equal(find(local,'Enabled').componentProperties.State.value,'Off');
+  // Updating the master in the same operation must use its new state.
+  enabled.setProperties({State:'Off'});
+  await f.run('update',null,['components/Module row','screens/Home']);
+  assert.equal(find(local,'Enabled').componentProperties.State.value,'On');
+  assert.equal(enabled.componentProperties.State.value,'On');
+  row.setProperties({State:'Off'});
+  await f.run('update',null,['screens/Home']);
+  assert.equal(row.componentProperties.State.value,'On');
+  assert.equal(find(row,'Enabled').componentProperties.State.value,'On');
+});
+
+test('A conflicting lake is rejected before selected writes and can be applied to both screens',async () => {
+  const f=fixture();
+  await f.run('import');
+  const before=(await f.run('export')).model;
+  const next=structuredClone(design);
+  next.images.lake=design.images.avatar;
+  next.colors.Cyan=['FF0000',0.5];
+  zoomRow(next).properties.Label='Changed';
+  for (const screen of ['Home','Zoom settings']) {
+    await f.run('update',next,['colors/Cyan','screens/'+screen],/lake.*Home.*Zoom settings/);
+    assert.deepEqual((await f.run('export')).model,before);
+  }
+  await f.run('update',next,['screens/Home','screens/Zoom settings','colors/Cyan']);
+  const {model}=await f.run('export');
+  assert.equal(model.images.lake,next.images.lake);
+  assert.deepEqual(model.colors.Cyan,next.colors.Cyan);
+  assert.equal(zoomRow(model).properties.Label,'Changed');
+  await f.run('update',next,['screens/Home']);
+});
+
+test('Renamed and duplicate click layer names round-trip with the original destinations',async () => {
+  const f=fixture();
+  await f.run('import');
+  const row=find(find(f.root,'Module row'),'State=On');
+  find(row,'Next').name='Chevron';
+  find(row,'Divider').name='Chevron';
+  find(row,'Label').name='Chevron';
+  for (const [family,variant] of [['Header','Home'],['Classic dock','Tune']]) {
+    const master=find(f.root,family).children.find(c=>c.name.endsWith('='+variant));
+    find(master,'Home').name='Settings';
+  }
+  const {model}=await f.run('export');
+  const other=fixture();
+  await other.run('import',model);
+  const [home,zoom,classic]=other.figma.currentPage.children;
+  const destination=n=>n.reactions[0].actions[0].destinationId;
+  const [label,,divider,arrow]=find(home,'Zoom').children;
+  assert.equal(label.characters,'Zoom');
+  assert.equal(destination(label),zoom.id);
+  assert.equal(destination(arrow),zoom.id);
+  assert.equal(divider.reactions,undefined);
+  assert.equal(destination(find(zoom,'Back to Home')),home.id);
+  for (const screen of [zoom,classic]) {
+    const nav=find(screen,'Navigation');
+    const button=nav.children.find(c=>c.getPluginData('bedrock-menu-layer').endsWith('/home'));
+    assert.equal(button.name,'Settings');
+    assert.equal(destination(button),home.id);
+    assert.equal(nav.children.filter(c=>c.reactions).length,1);
+  }
+  assert.deepEqual((await other.run('export')).model,model);
+});
+
+test('Foundations updates only uniquely tagged samples, including color captions',async () => {
+  const f=fixture();
+  await f.run('import');
+  const board=f.root.children[0].children[0];
+  const heading=find(board,'Heading'), cyan=find(board,'Cyan');
+  const face=board.children[board.children.indexOf(heading)+1];
+  face.characters='Old font';
+  const paint=board.children[board.children.indexOf(cyan)+2];
+  const manual=f.figma.createText();
+  manual.name='Heading';
+  manual.characters='My heading';
+  manual.fontName=heading.fontName;
+  board.children.unshift(manual);
+  const next=structuredClone(design);
+  next.typography.Heading.size=42;
+  next.colors.Cyan=['FF0000',0.5];
+  const selection=['typography/Heading','colors/Cyan'];
+  await f.run('update',next,selection);
+  assert.equal(manual.characters,'My heading');
+  assert.equal(heading.characters,'Heading   42');
+  assert.equal(face.characters,'Inter');
+  assert.equal(paint.characters,'#FF0000  50%');
+  const duplicate=heading.copy(), otherPaint=paint.copy();
+  face.characters='Keep this face';
+  board.appendChild(face.copy());
+  board.appendChild(duplicate);
+  board.appendChild(otherPaint);
+  await f.run('update',null,selection);
+  for (const n of [heading,duplicate]) assert.equal(n.characters,'Heading   42');
+  for (const n of [paint,otherPaint]) assert.equal(n.characters,'#FF0000  50%');
+  assert.equal(face.characters,'Keep this face');
+  const page=f.root.children[0];
+  page.appendChild(board.copy());
+  const tab=find(board,'Tab');
+  const original=tab.characters;
+  next.typography.Tab.size=41;
+  await f.run('update',next,['typography/Tab']);
+  assert.equal(tab.characters,original);
+  const replacement=f.figma.createFrame();
+  replacement.name='Foundations';
+  const custom=tab.copy();
+  custom.tags={};
+  custom.characters='Custom title';
+  replacement.appendChild(custom);
+  page.children=[replacement];
+  await f.run('update',next,['typography/Tab']);
+  assert.equal(custom.characters,'Custom title');
+});
+
+test('Legacy sample refresh skips ambiguous rows and preserves unambiguous ones',async () => {
+  const f=fixture();
+  await f.run('import');
+  for (const n of Object.values(f.nodes)) n.tags={};
+  f.figma.currentPage.setPluginData('bedrock-menu-screens','1');
+  const board=f.root.children[0].children[0];
+  const heading=find(board,'Heading'), original=heading.characters;
+  const manual=heading.copy();
+  manual.characters='My heading';
+  board.children.unshift(manual);
+  const paint=board.children[board.children.indexOf(find(board,'Cyan'))+2];
+  const oldPaint=paint.characters;
+  board.appendChild(paint.copy());
+  const next=structuredClone(design);
+  next.typography.Heading.size=42;
+  next.typography.Tab.size=41;
+  next.colors.Cyan=['FF0000',0.5];
+  await f.run('update',next,['typography/Heading','typography/Tab','colors/Cyan']);
+  assert.equal(manual.characters,'My heading');
+  assert.equal(heading.characters,original);
+  assert.equal(paint.characters,oldPaint);
+  assert.equal(find(board,'Tab').characters,'Tab   41');
+});
+
 test('Invalid input and ambiguous targets fail before any selected write',async () => {
   const f=fixture();
   for (const corrupt of [

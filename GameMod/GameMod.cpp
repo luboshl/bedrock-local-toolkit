@@ -3406,23 +3406,58 @@ namespace
         uintptr_t options{};
         std::wstring path;
         packs::Selection selection;
-        std::optional<packs::SavedSelection> pending;
-        std::atomic<bool> requested{false};
 
-        bool Current() const
+        bool Current() const noexcept
         {
-            return generation == g_packGeneration.load() && g_packsEnabled.load() &&
-                options && options == g_sneakOptions.load() && CurrentSneakPath(options) == path;
+            try
+            {
+                return generation == g_packGeneration.load() && g_packsEnabled.load() &&
+                    options && options == g_sneakOptions.load() && CurrentSneakPath(options) == path;
+            }
+            catch (...) { return false; }
         }
     };
     std::mutex g_packBaselineMutex;
     std::shared_ptr<PackBaseline> g_packBaseline;
-    packs::SavedSelection g_nativeSelection;
+    // Publish the value snapshot with Requested. The worker owns it from
+    // Save through completion. No UI, row or serializer pointer is retained.
+    struct NativePackChange
+    {
+        std::shared_ptr<const PackBaseline> baseline;
+        packs::native::Session session;
+        packs::native::Snapshot snapshot;
+        packs::SavedSelection written;
+        ULONGLONG captured{};
+        bool committed{};
+
+        bool Cancelled() const noexcept
+        {
+            try
+            {
+                return g_workerState != WorkerActive || !g_packSettingsReady.load() ||
+                    !baseline || !baseline->Current() || !session.Current() ||
+                    GetTickCount64() - captured >= 60000;
+            }
+            catch (...) { return true; }
+        }
+
+        void Retire()
+        {
+            // A completed user save is independent of renderer readiness.
+            // Roll back only a cancellation during the write transaction.
+            if (!committed && baseline && written.reader)
+            {
+                packs::Restore(baseline->selection, written);
+                g_packSaveUnconfirmed.store(true);
+            }
+            *this = {};
+        }
+    } g_packChange;
     // The following context is confined to the verified game window thread.
     struct PackContext
     {
         packs::native::Session session;
-        uintptr_t general{};
+        std::shared_ptr<const PackBaseline> baseline;
         unsigned generation{};
         ULONGLONG checked{}, moved{}, saving{};
     } g_packContext;
@@ -3442,8 +3477,7 @@ namespace
             const auto now = GetTickCount64();
             if (!context.checked || now - context.checked > 1000 || context.generation != g_packGeneration.load() ||
                 !context.session.Current() || !Owned(owner, context.session.client)) return false;
-            std::unique_lock lock(g_packBaselineMutex, std::try_to_lock);
-            if (!lock || !g_packBaseline || !g_packBaseline->Current() ||
+            if (!context.baseline || !context.baseline->Current() ||
                 !packs::profile::Matches(g_gameModuleBase)) return false;
             const auto manager = context.session.manager;
             if (gate == Gate::Available || gate == Gate::Selected || gate == Gate::Move)
@@ -3457,36 +3491,28 @@ namespace
                 if (!screens::Type(callback, 0x10576A88)) return false;
                 context.moved = now;
                 g_packSaveUnconfirmed.store(true);
-                if (!g_packBaseline->requested.exchange(true)) g_fpsCounter.RequestSettingsPoll();
                 return true; // Observe only. The native action still makes its own decision.
             }
-            if (!context.moved || now - context.moved > 300000 || !g_packBaseline->pending) return false;
-            const auto& file = g_packBaseline->selection.file;
-            if (gate == Gate::Exit)
-            {
-                uintptr_t general{};
-                uint32_t type{};
-                uint16_t flags{};
-                if (!screens::Type(owner, 0x1055B2B0) || !Field(owner, 0xDB0, type) || type ||
-                    !Field(owner, 0x1089, flags) || flags || !Field(owner, 0x14E0, general) ||
-                    !Owned(general, context.session.client) || !Selection(general, manager, file)) return false;
-                context.general = general;
-                return true;
-            }
-            if (gate != Gate::Save || caller != g_gameModuleBase + 0x66491C5 ||
-                owner != context.general || !Selection(owner, manager, file)) return false;
-            context.general = 0;
+            if (gate != Gate::Exit || !context.moved || now - context.moved > 300000) return false;
             context.moved = 0;
+            uintptr_t general{};
+            uint32_t type{};
+            uint16_t flags{};
+            Snapshot captured;
+            if (!screens::Type(owner, 0x1055B2B0) || !Field(owner, 0xDB0, type) || type ||
+                !Field(owner, 0x1089, flags) || flags || !Field(owner, 0x14E0, general) ||
+                !Owned(general, context.session.client) ||
+                !Selection(general, manager, context.baseline->selection.file, captured) ||
+                !context.session.Current() || !context.baseline->Current()) return false;
             context.saving = now;
-            // Keep the verified parent directories pinned. Release only the
-            // read guard just before Minecraft opens the selection for output.
-            g_packBaseline->pending->reader.close();
-            // Leave D61 clear. The original controller serializes synchronously.
-            // A later game update performs the existing loader preflight.
+            g_packChange.baseline = context.baseline;
+            g_packChange.session = context.session;
+            g_packChange.snapshot = std::move(captured);
+            g_packChange.captured = now;
             g_packRequest.client = context.session.client;
-            g_packRequest.phase.store(packs::Phase::Requested);
             g_packApplying.store(true);
-            return true;
+            g_packRequest.phase.store(packs::Phase::Requested);
+            return false; // Preserve gameplay's skip of the native file writer.
         }
         catch (...) { return false; }
     }
@@ -3497,25 +3523,18 @@ namespace
         using packs::Phase;
         const auto phase = g_packRequest.phase.load();
         if (phase == Phase::Written || phase == Phase::Requested) return;
-        g_nativeSelection.Release();
-        if (phase == Phase::Resuming) return;
-        std::shared_ptr<PackBaseline> previous;
-        {
-            std::lock_guard lock(g_packBaselineMutex);
-            previous = g_packBaseline;
-        }
         if (phase == Phase::Save)
         {
             try
             {
-                if (previous && previous->Current())
+                if (!g_packChange.Cancelled())
                 {
-                    auto selection = packs::GuardNativeChange(packs::Roaming(), previous->selection, [] {
-                        return g_workerState != WorkerActive || !g_packsEnabled.load();
-                    }, previous->path);
-                    if (previous->Current())
+                    const auto& original = *g_packChange.baseline;
+                    g_packChange.written = packs::native::SaveSnapshot(packs::Roaming(), original.path,
+                        original.selection, std::move(g_packChange.snapshot), [] { return g_packChange.Cancelled(); });
+                    if (!g_packChange.Cancelled())
                     {
-                        g_nativeSelection = std::move(selection);
+                        g_packChange.committed = true;
                         g_packSaveUnconfirmed.store(false);
                         g_packRequest.phase.store(Phase::Written);
                         return;
@@ -3528,34 +3547,20 @@ namespace
         }
         if (phase != Phase::Idle)
         {
+            g_packChange.Retire();
+            if (phase == Phase::Resuming) return;
             ++g_packGeneration;
             g_packRequest.phase.store(Phase::Idle);
             g_packApplying.store(false);
-        }
-        // Drop stale read guards before scanning a new account or session.
-        if (previous && !previous->Current())
-        {
-            std::lock_guard lock(g_packBaselineMutex);
-            if (g_packApplying.load()) return;
-            g_packBaseline.reset();
-            previous.reset();
         }
         std::shared_ptr<PackBaseline> next;
         try
         {
             if (g_packsEnabled.load() && g_packSettingsReady.load())
             {
-                if (previous && previous->Current())
-                {
-                    if (previous->requested.load() && !previous->pending)
-                    {
-                        auto pending = packs::PrepareNativeSave(previous->selection);
-                        std::lock_guard lock(g_packBaselineMutex);
-                        if (!g_packApplying.load() && previous->Current())
-                            previous->pending = std::move(pending);
-                    }
-                    return;
-                }
+                // This worker is the sole publisher. Game updates take a
+                // short try-lock to acquire a complete, immutable baseline.
+                if (g_packBaseline && g_packBaseline->Current()) return;
                 auto candidate = std::make_shared<PackBaseline>();
                 candidate->generation = g_packGeneration.load();
                 candidate->options = g_sneakOptions.load();
@@ -3609,6 +3614,17 @@ namespace
                 context = {};
                 g_fpsCounter.RequestSettingsPoll();
             }
+            if (!context.baseline || !context.baseline->Current())
+            {
+                std::unique_lock lock(g_packBaselineMutex, std::try_to_lock);
+                if (!lock) return;
+                context.baseline = g_packBaseline;
+                if (context.moved)
+                {
+                    context = {};
+                    return;
+                }
+            }
             if (context.checked && now - context.checked < 500) return;
             if (!context.session.Read(game) || !g_packRuntime.CanOpenSettings(g_gameModuleBase, game, reason))
             {
@@ -3626,18 +3642,16 @@ namespace
         if (phase != Phase::Resuming)
         {
             valid = valid && g_packsEnabled.load() && context.generation == g_packGeneration.load() &&
-                context.saving && now - context.saving < 60000 && !g_menuOpen.load() && MenuFocused(host);
-            if (valid && phase == Phase::Requested && !screens::AllowsShortcuts()) return;
-            if (valid)
-            {
-                std::unique_lock lock(g_packBaselineMutex, std::try_to_lock);
-                if (!lock) return;
-                valid = screens::AllowsShortcuts() && g_packBaseline && g_packBaseline->Current();
-            }
+                context.saving && now - context.saving < 60000 && !g_packChange.Cancelled();
+            // The user already confirmed the native selection on Back.
+            // Only dispatching graphics work requires an unobstructed HUD.
+            if (phase == Phase::Written && valid && (g_menuOpen.load() || !MenuFocused(host) ||
+                !screens::AllowsShortcuts())) return;
         }
         const auto next = valid ? g_packRuntime.Advance(request, g_gameModuleBase, game, reason) :
             (phase == Phase::Resuming ? Phase::TimedOut : Phase::Refused);
-        if (next == phase) return;
+        if (next == phase || (valid && next == Phase::Refused &&
+            std::strcmp(reason, "packs-renderer-busy") == 0)) return;
         if (!g_statusLogPath.empty())
         {
             char line[120]{};
@@ -6884,7 +6898,7 @@ namespace
             const auto& layout = input.geometry->layout;
             const float px = ToMenuCoordinate(event.x, width, input.opacity, input.geometry->pose);
             const float py = ToMenuCoordinate(event.y, height, input.opacity, input.geometry->pose);
-            if (!layout.panel.Contains(px, py) && !layout.bar.Contains(px, py))
+            if (!layout.OnGlass(px, py))
             {
                 if (g_menuEditing) ApplyMenuKey(VK_ESCAPE, g_menuFpsReady);
                 else DismissMenu(true);
@@ -8060,7 +8074,8 @@ namespace
         }
 
         while (!packs::native::Shutdown()) waitOnce();
-        g_nativeSelection.Release();
+        g_packChange.Retire();
+        g_packContext = {};
         g_packBaseline.reset();
         FlushZoomStatusLogs();
         g_diagnosticWriter.BeginShutdown();

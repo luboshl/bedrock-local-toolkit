@@ -429,7 +429,7 @@ namespace packs
         catch (...) { return false; }
     }
 
-    inline SavedSelection ReplaceSelection(const Selection& before, std::string bytes)
+    inline SavedSelection ReplaceSelection(const Selection& before, std::string bytes, bool (*cancelled)() = nullptr)
     {
         if (bytes.empty() || bytes.size() > SelectionFile::limit) throw std::runtime_error("Invalid selection size");
         ProfileScope scope(before.file);
@@ -449,6 +449,13 @@ namespace packs
                 copy.emplace(scope, prior, true);
                 if ((prior && !(FileIdentity::Read(copy->file.get()) == backupId)) || !copy->Change(*before.original))
                     throw std::runtime_error("Selection backup failed");
+            }
+            // Recheck the owning generation after backup while retaining
+            // the same exclusive target handle used for the comparison.
+            if (cancelled && cancelled())
+            {
+                if (!before.original) target.Remove();
+                throw std::runtime_error("Cancelled");
             }
             if (!target.Change(saved.bytes)) throw std::runtime_error("Selection write failed");
         }
@@ -545,60 +552,6 @@ namespace packs
         }
     }
 
-    inline SavedSelection PrepareNativeSave(const Selection& before)
-    {
-        if (!before.ready) throw ScanError{};
-        ProfileScope scope(before.file);
-        if (scope.identities != before.profile) throw ScanError{};
-        SavedSelection pending;
-        if (before.original)
-        {
-            pending.bytes = *before.original;
-            pending.identity = before.source;
-            pending.Guard(std::move(scope));
-            FileIdentity id{};
-            const auto prior = ReadFileBytes(before.file + L".blt.bak", SelectionFile::limit, &id);
-            SelectionFile copy(*pending.scope, prior, true);
-            if ((prior && !(FileIdentity::Read(copy.file.get()) == id)) || !copy.Change(pending.bytes))
-                throw ScanError{};
-        }
-        else
-        {
-            if (ReadFileBytes(scope.file)) throw ScanError{};
-            pending.scope.emplace(std::move(scope));
-        }
-        return pending;
-    }
-
-    // The global settings controller owns persistence. Reopen what Minecraft
-    // actually saved and keep that exact file stable while the loader reads it.
-    inline SavedSelection GuardNativeChange(const Text& roaming, const Selection& before, bool (*cancelled)(),
-        const Text& options = {})
-    {
-        Apartment apartment;
-        const auto current = ScanInApartment(roaming, options);
-        if (!before.ready || !current.ready || before.file != current.file || before.profile != current.profile ||
-            !current.original || current.saved == before.saved || cancelled()) throw ScanError{};
-        TextureCheck textures;
-        textures.cancelled = cancelled;
-        for (const auto& id : current.saved)
-        {
-            if (std::find(before.saved.begin(), before.saved.end(), id) != before.saved.end()) continue;
-            const auto entry = std::find_if(current.entries.begin(), current.entries.end(),
-                [&](const auto& pack) { return pack.id == id && pack.supported; });
-            if (entry == current.entries.end()) throw ScanError{};
-            textures.Visit(entry->path.substr(0, entry->path.find_last_of(L'\\')) + L"\\textures");
-        }
-        CheckScan(current, ScanInApartment(roaming, options));
-        ProfileScope scope(current.file);
-        if (scope.identities != current.profile || cancelled()) throw ScanError{};
-        SavedSelection saved;
-        saved.bytes = *current.original;
-        saved.identity = current.source;
-        saved.Guard(std::move(scope));
-        return saved;
-    }
-
     template<class ScanPacks>
     inline SavedSelection SaveChecked(const Selection& request, ScanPacks scan, bool (*cancelled)() = nullptr)
     {
@@ -635,7 +588,7 @@ namespace packs
         }
         auto bytes = winrt::to_string(next.Stringify());
         if (cancelled && cancelled()) throw std::runtime_error("Cancelled");
-        return ReplaceSelection(request, std::move(bytes));
+        return ReplaceSelection(request, std::move(bytes), cancelled);
     }
 
     inline SavedSelection Save(const Text& roaming, const Selection& request, bool (*cancelled)() = nullptr)

@@ -2716,7 +2716,7 @@ namespace
             ++calls;
             return permit && object == receiver && gate == expected &&
                 (gate != Gate::Available || (caller == 123 && source == 456)) &&
-                (gate != Gate::Save || caller == 123) && (gate != Gate::Move || source == receiver);
+                (gate != Gate::Move || source == receiver);
         });
         std::array<unsigned char, 0x1100> owner{};
         receiver = reinterpret_cast<uintptr_t>(owner.data());
@@ -2766,8 +2766,9 @@ namespace
                 permit = false;
                 Check(!run(receiver, 0, 123, 456) && calls == 1, "a refused check preserves the original branch");
                 permit = true;
-                Check(run(receiver, 0, 123, 456) && calls == 2, "an owned decision continues exactly once");
-                if (expected == Gate::Available || expected == Gate::Save)
+                Check(run(receiver, 0, 123, 456) == (expected != Gate::Exit) && calls == 2,
+                    "Back never enables the main-menu writer even after a successful capture");
+                if (expected == Gate::Available)
                     Check(!run(receiver, 0, 987, 456), "the callback sees the native return address");
                 if (expected == Gate::Available)
                     Check(!run(receiver, 0, 123, 999), "the shared callback cannot confuse the two row sources");
@@ -2810,10 +2811,39 @@ namespace
             pack[0xDA0] = static_cast<unsigned char>(suffix);
             Check(!Global(address(pack), 123), "world and addon lists keep their native decisions");
         }
-        const auto allowed = [&] { return Selection(address(general), 123, path.wstring()); };
-        Check(allowed() && !Selection(address(general), 124, path.wstring()) &&
-            !Selection(address(general), 123, L"C:\\other\\global_resource_packs.json"),
+        Snapshot snapshot;
+        const auto allowed = [&] { return Selection(address(general), 123, path.wstring(), snapshot); };
+        Check(allowed() && !Selection(address(general), 124, path.wstring(), snapshot) &&
+            !Selection(address(general), 123, L"C:\\other\\global_resource_packs.json", snapshot),
             "only one writable global path belonging to the active profile");
+        std::array<unsigned char, 0x390> active{}, inactive{}, meta{}, states{}, previous{}, refs{};
+        store(rows, 0x30, address(refs));
+        store(rows, 0x38, address(refs) + 32);
+        store(refs, 0, address(inactive));
+        store(refs, 16, address(active));
+        store(inactive, 0x378, address(states));
+        store(active, 0x378, address(states) + 16);
+        store(active, 0x90, address(meta));
+        store(states, 16, 1);
+        store(states, 24, 74);
+        store(meta, 0x150, 0x472a174cd44142b9);
+        store(meta, 0x158, 0xbc4bad367a0a23db);
+        store(meta, 0x160, 0x000300020001);
+        store(rows, 0x60, address(previous));
+        store(rows, 0x68, address(previous) + 0x50);
+        store(previous, 0, 42);
+        Check(allowed() && snapshot.previous.size() == 1 && snapshot.previous[0].high == 42 &&
+            snapshot.active.size() == 1 && snapshot.active[0].priority == 74 &&
+            Identifier(snapshot.active[0].id) == L"472a174c-d441-42b9-bc4b-ad367a0a23db" &&
+            VersionOf(snapshot.active[0].id) == L"[1,2,3]", "copy native previous and active rows at Back");
+        store(meta, 0x150, 0);
+        Check(snapshot.active[0].id.high == 0x472a174cd44142b9, "no borrowed pointer survives Back");
+        store(active, 0x318, 0x48);
+        Check(!allowed(), "reject native subpack choices");
+        store(active, 0x318, 0);
+        store(rows, 0x38, address(refs) + 31);
+        Check(!allowed(), "reject malformed vectors");
+        store(rows, 0x38, address(refs) + 32);
         general[0xD61] = 1;
         Check(!allowed(), "the native main-menu reload path is never enabled in gameplay");
         general[0xD61] = 0;
@@ -3095,29 +3125,101 @@ namespace
         bool rejected = false;
         try { packs::Save(root.wstring(), selection); } catch (const packs::TextureError&) { rejected = true; }
         Check(rejected && !std::filesystem::exists(selectionFile), "corrupt texture rejected before writing");
+        using namespace packs::native;
+        const PackKey baseKey{0x472a174cd44142b9, 0xbc4bad367a0a23db, {1, 0, 0}};
+        const Snapshot enable{{}, {{baseKey, 7}}};
+        const auto firstOptions = (profileDir / "options.txt").wstring();
+        const auto never = +[] { return false; };
+        const auto refuses = [&](const auto& baseline, const auto& captured, const auto& options) {
+            try { SaveSnapshot(root.wstring(), options, baseline, captured, never); }
+            catch (...) { return true; }
+            return false;
+        };
+        Check(refuses(selection, enable, firstOptions) && !std::filesystem::exists(selectionFile),
+            "native activate validates PNGs before creating the selection");
         TestPackScanCompleteness(root, packsRoot, selectionFile);
-        std::fputs("Pack Switcher: checking save and recovery\n", stderr);
-        auto selected = packs::Save(root.wstring(), selection);
-        const auto& selectedBytes = selected.bytes;
-        selected.Release();
+        const auto backupFile = selectionFile.wstring() + L".blt.bak";
+        { std::ofstream(std::filesystem::path(backupFile)) << "[  ]"; }
+        { std::ofstream(selectionFile) << "[ ]"; }
+        Check(refuses(selection, enable, firstOptions) && packs::ReadFileBytes(selection.file) == "[ ]" &&
+            packs::ReadFileBytes(backupFile) == "[  ]", "competing creation wins and the existing backup survives");
+        std::filesystem::remove(selectionFile);
+        // Simulate each competing writer after the last clean inventory
+        // read, immediately before SaveChecked opens the exclusive target.
+        for (int race = 0; race < 3; ++race)
         {
-            const auto unchanged = [&] {
-                try { packs::GuardNativeChange(root.wstring(), packs::Scan(root.wstring()), [] { return false; }); }
-                catch (const packs::ScanError&) { return true; }
-                return false;
-            };
-            auto guarded = packs::GuardNativeChange(root.wstring(), selection, [] { return false; });
-            Check(guarded.reader && guarded.bytes == selectedBytes && unchanged(),
-                "guard the changed native bytes and ignore an unchanged selection");
-            guarded.Release();
-            for (int i = 0; i < 2; ++i)
-                Check(packs::Scan(root.wstring()).saved == selection.order,
-                    "independent profile readers see the same saved global selection");
+            if (race) { std::ofstream(selectionFile) << "[]"; }
+            auto before = packs::Scan(root.wstring(), firstOptions);
+            Check(before.Toggle(0), "prepare native selection for a late writer");
+            packs::Apartment apartment;
+            int scans = 0;
+            bool failed = false;
+            const auto replacement = profileDir / L"competing.json";
+            packs::FileIdentity competitor;
+            try
+            {
+                packs::SaveChecked(before, [&] {
+                    auto clean = packs::ScanInApartment(root.wstring(), firstOptions);
+                    if (++scans == 2)
+                    {
+                        if (race == 2)
+                        {
+                            { std::ofstream(replacement) << "[]"; }
+                            Check(MoveFileExW(replacement.c_str(), selectionFile.c_str(), MOVEFILE_REPLACE_EXISTING),
+                                "install a competing file with identical bytes");
+                        }
+                        else { std::ofstream(selectionFile) << "[ ]"; }
+                        packs::ReadFileBytes(before.file, packs::SelectionFile::limit, &competitor);
+                    }
+                    return clean;
+                });
+            }
+            catch (const std::runtime_error&) { failed = true; }
+            packs::FileIdentity actual;
+            const auto bytes = packs::ReadFileBytes(before.file, packs::SelectionFile::limit, &actual);
+            Check(failed && scans == 2 && actual == competitor && (race != 2 || !(actual == before.source)) &&
+                bytes == (race == 2 ? "[]" : "[ ]") && packs::ReadFileBytes(backupFile) == "[  ]",
+                "last-moment create, edit or identical-byte replacement preserves both files");
+            std::filesystem::remove(selectionFile);
         }
+        auto invalidChoice = enable;
+        invalidChoice.active[0].id.version[0] = 2;
+        Check(refuses(selection, invalidChoice, firstOptions), "activation requires a matching manifest version");
+        invalidChoice = enable;
+        invalidChoice.active.push_back({baseKey, 3});
+        Check(refuses(selection, invalidChoice, firstOptions), "duplicate native rows are rejected");
+        const auto manifest = packsRoot / "Base/manifest.json";
+        const auto contents = packs::ReadFileBytes(manifest.wstring()).value();
+        { std::ofstream(manifest, std::ios::binary) << contents.substr(0, contents.rfind('}')) <<
+            R"(,"dependencies":[{}]})"; }
+        Check(refuses(packs::Scan(root.wstring()), enable, firstOptions) && !std::filesystem::exists(selectionFile) &&
+            packs::ReadFileBytes(backupFile) == "[  ]", "dependency rejection happens before any write");
+        { std::ofstream(manifest, std::ios::binary) << contents; }
+        std::filesystem::remove(backupFile);
+        std::fputs("Pack Switcher: checking save and recovery\n", stderr);
+        // Back publishes only value data. Finish the callback while the
+        // worker is deliberately stopped before any backup or disk access.
+        std::promise<void> start;
+        auto work = std::async(std::launch::async, [&, captured = enable, gate = start.get_future()] {
+            gate.wait();
+            return SaveSnapshot(root.wstring(), firstOptions, selection, captured, never);
+        });
+        const bool untouched = !std::filesystem::exists(selectionFile) && !std::filesystem::exists(backupFile);
+        start.set_value();
+        auto selected = work.get();
+        const auto& selectedBytes = selected.bytes;
+        Check(untouched && selected.reader && packs::ReadFileBytes(selection.file) == selectedBytes,
+            "an immediate Back does not need worker preflight to capture and later save");
+        selected.Release();
+        for (int i = 0; i < 2; ++i)
+            Check(packs::Scan(root.wstring()).saved == selection.order,
+                "independent profile readers see the same saved global selection");
         auto active = packs::Scan(root.wstring());
         Check(active.saved == selection.order && active.Toggle(0) && active.order.empty(),
             "a newly selected pack can be turned off");
-        auto cleared = packs::Save(root.wstring(), active);
+        const Snapshot disable{{baseKey}, {}};
+        Check(refuses(active, enable, firstOptions), "a stale previous model cannot drive another save");
+        auto cleared = SaveSnapshot(root.wstring(), firstOptions, active, disable, never);
         Check(cleared.bytes == "[]" && packs::ReadFileBytes(active.file + L".blt.bak") == selectedBytes &&
             packs::Restore(active, cleared), "selection backup and checked restoration");
         { std::ofstream(selectionFile) << "[]"; }
@@ -3135,6 +3237,43 @@ namespace
         }
         const auto validUnlisted = unlisted + R"(,"version":[1,2,3]})";
         { std::ofstream(selectionFile) << prefix << validUnlisted << "]"; }
+        // Native model iteration order is unrelated to enabled priority.
+        // Keep the unlisted item intact and sort by unsigned rank.
+        const PackKey otherKey{0x773b3bb445ed4126, 0x93fa972c24507b18, {1, 2, 3}};
+        const Snapshot reordered{{baseKey, otherKey}, {{baseKey, UINT64_MAX - 1}, {otherKey, 3}}};
+        {
+            const auto before = packs::Scan(root.wstring(), firstOptions);
+            auto invalid = reordered;
+            invalid.active[0].priority = 3;
+            Check(refuses(before, invalid, firstOptions), "ambiguous priority cannot determine a native order");
+            invalid = reordered;
+            invalid.active.pop_back();
+            Check(refuses(before, invalid, firstOptions), "an unrelated row cannot be removed");
+            auto ordered = SaveSnapshot(root.wstring(), firstOptions, before, reordered, never);
+            const auto after = packs::Scan(root.wstring(), firstOptions);
+            Check(after.saved == std::vector<packs::Text>{Identifier(otherKey), Identifier(baseKey)} &&
+                ordered.bytes.find("keep") != std::string::npos && packs::ReadFileBytes(backupFile) == before.original,
+                "sort by ascending unsigned priority and preserve unlisted metadata");
+            auto baseline = std::make_shared<PackBaseline>();
+            baseline->selection = before;
+            NativePackChange transaction;
+            transaction.baseline = baseline;
+            transaction.written = std::move(ordered);
+            transaction.committed = true;
+            transaction.Retire();
+            Check(packs::ReadFileBytes(before.file) == after.original,
+                "navigation or a rendering refusal after commit cannot reverse the selection");
+            baseline->selection = after;
+            transaction.baseline = baseline;
+            transaction.written = SaveSnapshot(root.wstring(), firstOptions, after,
+                {{otherKey, baseKey}, {{baseKey, 1}, {otherKey, 2}}}, never);
+            const auto priorStatus = g_packSaveUnconfirmed.load();
+            transaction.Retire();
+            Check(g_packSaveUnconfirmed.load() && packs::ReadFileBytes(before.file) == after.original,
+                "rollback is limited to an uncommitted write cancelled before publication");
+            g_packSaveUnconfirmed.store(priorStatus);
+            { std::ofstream(selectionFile) << *before.original; }
+        }
         auto mixed = packs::Scan(root.wstring());
         Check(mixed.ready && mixed.saved.size() == 2 && mixed.Toggle(0),
             "valid unlisted selections permit editing a discovered pack");
@@ -3159,7 +3298,6 @@ namespace
         std::filesystem::create_directories(root / "Minecraft Bedrock/Users/Second/games/com.mojang/minecraftpe");
         Check(!packs::Scan(root.wstring()).ready, "ambiguous account cannot be edited");
         const auto other = root / "Minecraft Bedrock/Users/Second/games/com.mojang/minecraftpe";
-        const auto firstOptions = (profileDir / "options.txt").wstring();
         const auto secondOptions = (other / "options.txt").wstring();
         const auto otherFile = other / "global_resource_packs.json";
         { std::ofstream(otherFile) << selectedBytes; std::ofstream(selectionFile) << "[]"; }
@@ -3169,18 +3307,17 @@ namespace
             !packs::Scan(root.wstring(), L"C:\\unknown\\options.txt").ready,
             "profiles with different saved selections resolve only through active options");
         {
-            auto pending = packs::PrepareNativeSave(first);
-            Check(pending.reader && packs::ReadFileBytes(first.file + L".blt.bak") == "[]",
-                "save the previous bytes before the native serializer runs");
-            pending.reader.close();
-            { std::ofstream(selectionFile) << selectedBytes; }
-            auto pinned = packs::GuardNativeChange(root.wstring(), first, [] { return false; }, firstOptions);
-            Check(pinned.reader && pinned.bytes == selectedBytes, "read the actual change from the same profile");
-            bool denied = false;
-            try { packs::GuardNativeChange(root.wstring(), first, [] { return false; }, secondOptions); }
-            catch (...) { denied = true; }
-            Check(denied && packs::ReadFileBytes(otherFile.wstring()) == selectedBytes,
+            Check(refuses(first, enable, secondOptions) && packs::ReadFileBytes(otherFile.wstring()) == selectedBytes,
                 "account changes cannot replay a selection into the new account");
+            { std::ofstream(std::filesystem::path(backupFile)) << "[  ]"; }
+            { std::ofstream(selectionFile) << "[ ]"; }
+            Check(refuses(first, enable, firstOptions) && packs::ReadFileBytes(first.file) == "[ ]" &&
+                packs::ReadFileBytes(backupFile) == "[  ]", "concurrent edits preserve the live selection and backup");
+            { std::ofstream(selectionFile) << "[]"; }
+            auto pinned = SaveSnapshot(root.wstring(), firstOptions, first, enable, never);
+            Check(pinned.reader && pinned.bytes == selectedBytes && packs::ReadFileBytes(backupFile) == "[]",
+                "only the captured account is updated with a backup of its previous bytes");
+            pinned.Release();
         }
         // Symbolic links require Developer Mode or the create-link privilege.
         std::error_code linkError;
@@ -3690,10 +3827,23 @@ namespace
             Check(g_menuNavigation.page == Page::General && !g_pendingNavigation,
                 "a module's Settings tab selects General without an intermediate Home page");
             CommitMenuPage({MenuView(), 0, 0});
+            menuOpacity.store(cycle & 8 ? .4f : 1.f);
             PrepareFixtureBitmap();
             PresentFixtureBitmap();
-            const auto outside = MenuMouseEvent{cycle % 2 ? MenuMouseEvent::Left : MenuMouseEvent::Right,
-                1, 1, 0, presentedMenu.Read()};
+            const auto shown = presentedMenu.Read();
+            const auto& layout = shown.geometry->layout;
+            const auto& glass = cycle & 4 ? layout.bar : layout.panel;
+            const auto radius = cycle & 4 ? layout.BarRadius() : layout.PanelRadius();
+            const auto x = [&](float distance) { return cycle & 1 ? glass.GetRight() - distance : glass.X + distance; };
+            const auto y = [&](float distance) { return cycle & 2 ? glass.GetBottom() - distance : glass.Y + distance; };
+            Check(!layout.OnGlass(x(radius * .2f), y(radius * .2f)) &&
+                layout.OnGlass(x(radius * .4f), y(radius * .4f)), "round corners distinguish glow from painted glass");
+            const float scale = shown.geometry->pose.At(shown.opacity);
+            const auto screen = [scale](float value, int extent) {
+                return int(std::lround((value - extent / 2.f) * scale + extent / 2.f));
+            };
+            const auto outside = MenuMouseEvent{cycle & 8 ? MenuMouseEvent::Left : MenuMouseEvent::Right,
+                screen(x(2), shown.geometry->width), screen(y(2), shown.geometry->height), 0, shown};
             const auto key = g_zoomConfig.menuKey;
             g_menuNavigation.index = 1;
             ActivateMenuControl(OpenKey);
@@ -6901,6 +7051,35 @@ namespace
             leg(normal);
             Check(!g_zoom.active, "the release fully restores the native option");
         }
+        // Compare the same checked native writes under the two measured
+        // response models. A read of the option cannot tell them apart.
+        g_zoomConfig.easeOutStrength = zoom::motion::kDefaultStrength;
+        begin(110, kZoomMaximumFov);
+        int clampedFrames = 0;
+        float onFoot = 110, inFlight = 107.5f;
+        for (int tick = 1; tick <= 24; ++tick)
+        {
+            AdvanceZoomTransition(tick * 200. / 24);
+            const auto option = fixture.Value();
+            const auto flight = (std::min)(option, 107.5f);
+            Check(option <= onFoot && flight <= inFlight && (tick != 1 || option < onFoot),
+                "110 to 107.4 starts immediately on a responsive camera");
+            if (flight == 107.5f) ++clampedFrames;
+            onFoot = option;
+            inFlight = flight;
+        }
+        Check(onFoot == kZoomMaximumFov && inFlight == onFoot && clampedFrames == 14,
+            "the measured flight clamp hides the first 14 of 24 samples despite changing FOV writes");
+        BeginZoomRestoreTransition(200);
+        for (int tick = 1; tick < 24; ++tick)
+        {
+            AdvanceZoomTransition(200 + tick * 200. / 24);
+            const auto option = fixture.Value();
+            Check(option >= onFoot && option < 110 && (std::min)(option, 107.5f) == 107.5f,
+                "a responsive return keeps widening after the flight model reaches its clamp");
+            onFoot = option;
+        }
+        finish(110);
         // Sample actual option writes at 60 Hz and just before the deadline.
         for (const int strength : {0, 1, 5, 10})
         {

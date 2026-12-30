@@ -61,6 +61,8 @@ class BuildComparisonTests(unittest.TestCase):
         # Independent samples from the retail image, including a branch target,
         # a separate output, and a wait that can skip the queue entirely.
         samples = {
+            0x2DE27F2: bytes.fromhex("4c 8b 7f 30 4c 8b 77 38"),
+            0x2E8E84F: bytes.fromhex("49 8b 85 78 03 00 00 48 8b 48 08 48 8b 06 48 8b 80 78 03 00 00 48 3b 48 08 73 56"),
             0x66491B0: bytes.fromhex("80 be 8a 10 00 00 01 75 0c 48 8b 8e e0 14 00 00 e8 6b ed 12 00"),
             0x6779CE5: bytes.fromhex("48 8b 01 48 8b 40 18 ff 15 4e 60 57 0a 80 be 61 0d 00 00 01 75 69"),
             0x103EE318: struct.pack("<Q", 0x142DE2760),

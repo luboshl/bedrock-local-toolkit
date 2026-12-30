@@ -87,6 +87,8 @@ The named FOV option is an input to the camera. Extending its bounds alone canno
 - After walking and stopping, 117° to 118° gave a scale of about 0.976 and 118° to 119° gave about 0.995. In both first and third person there was no further widening from 119° through 140°.
 - In stationary creative flight, 105° to 106°, 106° to 107° and 107° to 107.4° yielded about 0.974, 0.973 and 0.989. The view stopped widening by 107.5° and stayed unchanged through 130°. Use 107.4° as the highest demonstrated responsive shared Zoom endpoint. The original Minecraft option can still be as high as 110°.
 
+The same verified FOV writes have different visible timing under those two response models. For a 200 ms transition from 110° to 107.4° at strength 7, a 107.5° clamp hides the first 14 of 24 samples at 120 Hz. On release the same model reaches its ceiling in the first sample. This is a synthetic comparison using the measured threshold. It does not establish a per-frame camera signal. Skipping the first 2.5° unconditionally would cause a jump on foot.
+
 The different thresholds are consistent with a clamp after gameplay modifiers. The supported profiles verify the named option and mouse rotation, with no verified final camera projection or modifier control. The HUD reports the applied option. Do not infer a universal projection angle, a safe replacement camera hook or a limit for every possible gameplay effect from these samples.
 
 ## Local Rendering

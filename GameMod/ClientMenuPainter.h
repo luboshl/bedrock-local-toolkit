@@ -100,6 +100,18 @@ namespace clientmenu
         static constexpr int kVisibleSettingsRows = 6;
         Gdiplus::RectF panel, bar, tabs[3], favorite;
         float toastHeight;
+        float PanelRadius() const { return (std::min)(panel.Width, panel.Height) * .06f; }
+        float BarRadius() const { return bar.Height / 2; }
+        bool OnGlass(float x, float y) const
+        {
+            const auto inside = [&](const Gdiplus::RectF& box, float r) {
+                if (!box.Contains(x, y)) return false;
+                const float dx = (std::max)(0.f, std::abs(x - (box.X + box.Width / 2)) - (box.Width / 2 - r));
+                const float dy = (std::max)(0.f, std::abs(y - (box.Y + box.Height / 2)) - (box.Height / 2 - r));
+                return dx * dx + dy * dy <= r * r;
+            };
+            return inside(panel, PanelRadius()) || inside(bar, BarRadius());
+        }
         static Gdiplus::RectF Gear(const Gdiplus::RectF& rect, Control)
         {
             const float h = rect.Height;
@@ -455,7 +467,7 @@ namespace clientmenu
             using namespace Gdiplus;
             if (!ready_) return false;
             const auto& panel = layout.panel;
-            const float radius = (std::min)(panel.Width, panel.Height) * .06f;
+            const float radius = layout.PanelRadius();
             auto& glass = background ? *background : target;
             if (!PaintPanel(glass, panel, radius)) return false;
             DrawNavigation(glass, layout, view);
@@ -471,7 +483,7 @@ namespace clientmenu
             graphics.SetSmoothingMode(SmoothingModeAntiAlias);
             graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
             GraphicsPath clip;
-            Rounded(clip, layout.panel, layout.panel.Height * .06f);
+            Rounded(clip, layout.panel, layout.PanelRadius());
             graphics.SetClip(&clip);
             DrawPage(graphics, layout, view, background, showToast);
             graphics.Flush(FlushIntentionSync);
@@ -562,10 +574,10 @@ namespace clientmenu
                 graphics.DrawPath(&pen, &path);
             };
             GraphicsPath path;
-            Rounded(path, layout.bar, layout.bar.Height / 2);
+            Rounded(path, layout.bar, layout.BarRadius());
             SolidBrush fill(Color(184, 0, 0, 0));
             graphics.FillPath(&fill, &path);
-            edge(layout.bar, layout.bar.Height / 2, 4 * u, Color(110, 255, 255, 255));
+            edge(layout.bar, layout.BarRadius(), 4 * u, Color(110, 255, 255, 255));
             for (int i = 0; i < 3; ++i)
             {
                 auto bounds = layout.tabs[i];

@@ -111,7 +111,7 @@ def pack_switcher_evidence(read, image_base):
     header = (Path(__file__).resolve().parents[1] / "GameMod" / "PackSwitcherProfile.h").read_text()
     sites = re.findall(r"\{(0x\w+), (\d+), \{([^}]+)\}\}, // (.+)", header)
     bindings = re.findall(r"\{(0x\w+), (0x\w+)\}", header)
-    if len(sites) != 97 or len(bindings) != 29:
+    if len(sites) != 112 or len(bindings) != 29:
         raise ValueError("Incomplete Pack Switcher profile")
     for address, length, values, label in sites:
         expected = bytes(int(value, 16) for value in values.split(","))

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PackInventory.h"
+#include "SneakBinding.h"
 #include <roapi.h>
 #include <wincodec.h>
 #pragma comment(lib, "windowscodecs.lib")
@@ -201,7 +202,7 @@ namespace packs
         result.original = ReadFileBytes(scope.file, 256 * 1024, &result.source);
     }
 
-    inline Text ProfileFile(const Text& users)
+    inline Text ProfileFile(const Text& users, const Text& options = {})
     {
         WIN32_FIND_DATAW entry{};
         const HANDLE search = FindFirstFileW((users + L"\\*").c_str(), &entry);
@@ -217,6 +218,7 @@ namespace packs
             const auto games = users + L"\\" + entry.cFileName + L"\\games";
             const auto root = games + L"\\com.mojang";
             const auto settings = root + L"\\minecraftpe";
+            if (!options.empty() && !sneak::SameOptionsPath(options, settings + L"\\options.txt")) continue;
             if (!Directory(games) || !Directory(root) || !Directory(settings)) continue;
             if (!result.empty()) { result.clear(); break; }
             result = settings + L"\\global_resource_packs.json";
@@ -256,7 +258,7 @@ namespace packs
         return text;
     }
 
-    inline Selection ScanInApartment(const Text& roaming)
+    inline Selection ScanInApartment(const Text& roaming, const Text& options = {})
     {
         Selection result;
         result.status = L"Pack folders unavailable";
@@ -305,7 +307,7 @@ namespace packs
         std::sort(result.entries.begin(), result.entries.end(), [](const Entry& a, const Entry& b) {
             return a.name != b.name ? a.name < b.name : a.path < b.path;
         });
-        result.file = ProfileFile(roaming + L"\\Minecraft Bedrock\\Users");
+        result.file = ProfileFile(roaming + L"\\Minecraft Bedrock\\Users", options);
         if (result.file.empty()) { result.status = L"Need one local Minecraft profile"; return result; }
         try
         {
@@ -335,10 +337,10 @@ namespace packs
         return result;
     }
 
-    inline Selection Scan(const Text& roaming)
+    inline Selection Scan(const Text& roaming, const Text& options = {})
     {
         Apartment apartment;
-        return ScanInApartment(roaming);
+        return ScanInApartment(roaming, options);
     }
 
     // Keep write and delete sharing denied from the final comparison through
@@ -427,7 +429,7 @@ namespace packs
         catch (...) { return false; }
     }
 
-    inline SavedSelection ReplaceSelection(const Selection& before, std::string bytes)
+    inline SavedSelection ReplaceSelection(const Selection& before, std::string bytes, bool (*cancelled)() = nullptr)
     {
         if (bytes.empty() || bytes.size() > SelectionFile::limit) throw std::runtime_error("Invalid selection size");
         ProfileScope scope(before.file);
@@ -447,6 +449,13 @@ namespace packs
                 copy.emplace(scope, prior, true);
                 if ((prior && !(FileIdentity::Read(copy->file.get()) == backupId)) || !copy->Change(*before.original))
                     throw std::runtime_error("Selection backup failed");
+            }
+            // Recheck the owning generation after backup while retaining
+            // the same exclusive target handle used for the comparison.
+            if (cancelled && cancelled())
+            {
+                if (!before.original) target.Remove();
+                throw std::runtime_error("Cancelled");
             }
             if (!target.Change(saved.bytes)) throw std::runtime_error("Selection write failed");
         }
@@ -579,7 +588,7 @@ namespace packs
         }
         auto bytes = winrt::to_string(next.Stringify());
         if (cancelled && cancelled()) throw std::runtime_error("Cancelled");
-        return ReplaceSelection(request, std::move(bytes));
+        return ReplaceSelection(request, std::move(bytes), cancelled);
     }
 
     inline SavedSelection Save(const Text& roaming, const Selection& request, bool (*cancelled)() = nullptr)

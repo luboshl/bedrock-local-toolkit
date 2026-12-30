@@ -5,6 +5,7 @@
 
 namespace packs
 {
+    inline constexpr ULONGLONG kSelectionTimeoutMs = 60000;
     enum class Phase { Idle, Requested, Save, Written, Resuming, Finished, Refused, Failed, TimedOut };
     struct Request
     {
@@ -113,25 +114,57 @@ namespace packs
             return true;
         }
 
-        bool Check(uintptr_t base, uintptr_t game, uintptr_t& manager, const char*& reason)
+        struct Native
+        {
+            static bool Matches(uintptr_t base) { return profile::Matches(base); }
+            static bool Excluded(uintptr_t base, uintptr_t game)
+            {
+                return reinterpret_cast<bool(*)(uintptr_t)>(base + 0x12515A0)(game);
+            }
+            static Phase Dispatch(Runtime& runtime, uintptr_t base, uintptr_t game, uintptr_t manager, const char*& reason)
+            {
+                if (!runtime.PrepareGraphics(base, game, reason)) return Phase::Refused;
+                if (!runtime.Reload(base, game, manager, reason))
+                {
+                    runtime.disabled = true;
+                    return Phase::Failed;
+                }
+                return Phase::Resuming;
+            }
+        };
+
+        // Global selection policy also applies while Minecraft is rendering
+        // a transition. Do not query or prepare a graphics device here.
+        template<class Access>
+        bool CheckSelection(uintptr_t base, uintptr_t game, uintptr_t& manager, const char*& reason)
         {
             reason = "packs-profile-mismatch";
-            if (disabled || !profile::Matches(base) || Pointer(game) != base + 0x10346FC0 ||
+            if (disabled || !Access::Matches(base) || Pointer(game) != base + 0x10346FC0 ||
                 Pointer(game + 0x38) != base + 0x10347810 ||
                 Pointer(game + 0x90) != base + 0x10347940 || Pointer(game + 0xC0) != base + 0x10347AF0) return false;
-            reason = "packs-renderer-busy";
-            unsigned state{};
-            if (!nametag::Read(game + 0x2DC, &state, sizeof(state)) || state != 3) return false;
-            const auto loader = Pointer(game + 0x6A8);
-            unsigned char ready{};
-            if (!loader || Pointer(loader + 0x40) || !Pointer(game + 0x14D0) || !Pointer(game + 0x14D8) ||
-                !nametag::Read(loader + 0x48, &ready, 1) || ready != 1) return false;
             reason = "packs-global-disabled";
-            if (reinterpret_cast<bool(*)(uintptr_t)>(base + 0x12515A0)(game)) return false;
+            if (Access::Excluded(base, game)) return false;
             manager = Pointer(game + 0x230);
             unsigned char flags[3]{};
             if (!manager || !Pointer(manager + 0x138) || !Pointer(manager + 0x58) ||
                 !nametag::Read(manager + 0x188, flags, 3) || flags[0] || flags[1] || flags[2] != 1) return false;
+            return true;
+        }
+
+        static bool GraphicsReady(uintptr_t game)
+        {
+            unsigned state{};
+            if (!nametag::Read(game + 0x2DC, &state, sizeof(state)) || state != 3) return false;
+            const auto loader = Pointer(game + 0x6A8);
+            unsigned char ready{};
+            uintptr_t pending{};
+            return loader && nametag::Read(loader + 0x40, &pending, sizeof(pending)) && !pending &&
+                Pointer(game + 0x14D0) && Pointer(game + 0x14D8) &&
+                nametag::Read(loader + 0x48, &ready, 1) && ready == 1;
+        }
+
+        bool PrepareGraphics(uintptr_t base, uintptr_t game, const char*& reason)
+        {
             reason = "packs-platform-unverified";
             device = Pointer(game + 0x188);
             const auto table = Pointer(device);
@@ -144,6 +177,19 @@ namespace packs
                 policy != base + 0x21E410) return false;
             return listener.Prepare(base + 0x10347AF0, 7, 2, base + 0x21E410) &&
                 platform.Prepare(table, 512, 0x8C0 / 8, base + 0x21E410);
+        }
+
+        template<class Access = Native>
+        bool CanOpenSettings(uintptr_t base, uintptr_t game, const char*& reason)
+        {
+            uintptr_t manager{};
+            __try { return CheckSelection<Access>(base, game, manager, reason); }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                reason = "packs-native-fault";
+                disabled = true;
+                return false;
+            }
         }
 
         bool Reload(uintptr_t base, uintptr_t game, uintptr_t manager, const char*& reason)
@@ -236,7 +282,8 @@ namespace packs
             return Phase::Finished;
         }
 
-        Phase Advance(Request& op, uintptr_t base, uintptr_t game, const char*& reason)
+        template<class Access = Native>
+        Phase Advance(Request& op, uintptr_t base, uintptr_t game, ULONGLONG age, bool gameplay, const char*& reason)
         {
             const auto phase = op.phase.load();
             __try
@@ -260,7 +307,13 @@ namespace packs
                     return phase;
                 }
                 uintptr_t manager{};
-                if (!Check(base, game, manager, reason)) return Phase::Refused;
+                if (age >= kSelectionTimeoutMs)
+                {
+                    reason = phase == Phase::Written ? "packs-refresh-timeout" : "packs-selection-timeout";
+                    return phase == Phase::Written ? Phase::TimedOut : Phase::Refused;
+                }
+                if (phase == Phase::Written && !gameplay) return phase;
+                if (!CheckSelection<Access>(base, game, manager, reason)) return Phase::Refused;
                 if (phase == Phase::Requested)
                 {
                     op.game = game;
@@ -269,11 +322,15 @@ namespace packs
                     return Phase::Save;
                 }
                 if (phase != Phase::Written || op.game != game || op.manager != manager) return Phase::Refused;
-                if (!Reload(base, game, manager, reason))
+                // A saved choice survives a deferred or refused refresh.
+                // Never enter the loader while it or the renderer is busy.
+                if (!GraphicsReady(game))
                 {
-                    disabled = true;
-                    return Phase::Failed;
+                    reason = "packs-renderer-busy";
+                    return Phase::Written;
                 }
+                const auto dispatched = Access::Dispatch(*this, base, game, manager, reason);
+                if (dispatched != Phase::Resuming) return dispatched;
                 op.began = false;
                 op.atlasLoader = 0;
                 op.started = GetTickCount64();

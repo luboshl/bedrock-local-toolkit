@@ -106,9 +106,7 @@ namespace clientmenu
     // geometry without keeping any raster pixels or graphics resources alive.
     struct MenuGeometry
     {
-        uint64_t session, packRevision;
-        int packFocus;
-        std::vector<bool> packActions;
+        uint64_t session;
         int width, height;
         Page page;
         Layout layout;
@@ -123,8 +121,7 @@ namespace clientmenu
 
         MenuGeometry(uint64_t generation, int clientWidth, int clientHeight, const View& view, Layout bounds,
             const HomeMotion& tiles, float pageOffset, bool enabled, const View* outgoing)
-            : session(generation), packRevision(view.packRevision), packFocus(view.packFocus), packActions(view.packActions),
-              width(clientWidth), height(clientHeight), page(view.navigation.page),
+            : session(generation), width(clientWidth), height(clientHeight), page(view.navigation.page),
               layout(std::move(bounds)), home(tiles), offset(pageOffset), interactive(enabled)
         {
             favorites = view.navigation.favorites;
@@ -207,31 +204,6 @@ namespace clientmenu
             const float px = ToMenuCoordinate(x, geometry->width, opacity, geometry->pose);
             const float py = ToMenuCoordinate(y, geometry->height, opacity, geometry->pose);
             return Layout::Gear(item->Scaled(geometry->home.scale[key]), key).Contains(PageX(px), py);
-        }
-
-        bool PackAction(int row) const
-        {
-            return geometry && geometry->interactive && geometry->page == Page::Packs && std::abs(Offset()) < 1.f &&
-                row >= 0 && row < int(geometry->packActions.size()) && geometry->packActions[row];
-        }
-
-        bool FocusedPack(int row) const
-        {
-            if (!PackAction(row) || geometry->packFocus != row) return false;
-            const auto& layout = geometry->layout;
-            return row * WHEEL_DELTA >= layout.scroll && (row + 1 - layout.slots) * WHEEL_DELTA <= layout.scroll;
-        }
-
-        int PackAt(int x, int y, int width, int height) const
-        {
-            if (!Fits(width, height) || geometry->page != Page::Packs) return -1;
-            const auto& layout = geometry->layout;
-            const float px = ToMenuCoordinate(x, width, opacity, geometry->pose);
-            const float py = ToMenuCoordinate(y, height, opacity, geometry->pose);
-            if (!layout.panel.Contains(px, py) || !layout.viewport.Contains(PageX(px), py)) return -1;
-            const float position = py - layout.viewport.Y + layout.scroll * layout.rowPitch / WHEEL_DELTA;
-            const int row = int(position / layout.rowPitch);
-            return position - row * layout.rowPitch < layout.rowHeight && PackAction(row) ? row : -1;
         }
     };
 

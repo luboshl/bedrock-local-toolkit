@@ -15,10 +15,14 @@ SPECIFICATION.md and FINDINGS.md. Check regressions, restoration and safety. Dis
 cumulative GameInput state from actual deltas. Recheck earlier findings, resolved threads,
 disputes and any regressions from fixes. Preserve IDs by cause. Never invent findings.
 
-Return a draft summary and inline comments, base and head SHAs, verdict, IDs, disposition of
-earlier findings and verification gaps. Screen every draft for secrets, private information
-and sensitive security details. Return only a sanitized NeedsDecision blocker for sensitive
-findings and flag the need for private maintainer review. Never copy sensitive evidence.
+Return a public draft summary and inline comments, base and head SHAs, verdict, stable IDs,
+disposition of earlier findings and verification gaps. Separately explain the cause, impact,
+proposed fix and tests for each finding to the maintainer in the current chat. Do not ask
+for another channel. Independently screen both outputs. Never include credentials, private
+data or exploit instructions. Omit sensitive details and revealing locations from the public
+draft and ledger, using the same stable ID in a sanitized summary. Apply normal verdicts.
+Redacted actionable blockers still require ChangesRequested. Reserve NeedsDecision for a
+genuine unresolved decision. Require fresh verification before clearing a blocker.
 """
 
 [features]

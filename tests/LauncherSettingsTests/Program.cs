@@ -128,7 +128,8 @@ try
           Find(defaults.FpsFields, "x_position").Value == "0" && Find(defaults.FpsFields, "y_position").Value == "0",
           "fresh menu shortcut, easing and HUD positions");
     Check(Find(defaults.FpsFields, "font_size").Value == "32", "missing FPS font size defaults to 32 pixels");
-    Check(Find(defaults.ZoomFields, "ZoomInDurationMs").Value == "20" &&
+    Check(Find(defaults.ZoomFields, "MinimumFov").Value == "5" &&
+          Find(defaults.ZoomFields, "ZoomInDurationMs").Value == "20" &&
           Find(defaults.ZoomFields, "ZoomOutDurationMs").Value == "30" &&
           Find(defaults.ZoomFields, "ZoomInAnimationEnabled").Checked == true &&
           Find(defaults.ZoomFields, "ZoomOutAnimationEnabled").Checked == true &&
@@ -143,6 +144,7 @@ try
     Check(!defaults.Validate(), "the duration editor requires at least one unit");
     Find(defaults.ZoomFields, "ZoomInDurationMs").Value = "25";
     Find(defaults.ZoomFields, "EaseOutStrength").Value = "10";
+    Find(defaults.ZoomFields, "MinimumFov").Value = "7.5";
     Find(defaults.FpsFields, "x_position").Value = "100";
     Find(defaults.FpsFields, "y_position").Value = "37";
     Check(defaults.Validate(), "signed endpoints and whole duration units are valid");
@@ -150,6 +152,7 @@ try
     Check(File.ReadAllText(path).Contains("ZoomInDurationMs=250") &&
           Find(savedDefaults.ZoomFields, "ZoomInDurationMs").Value == "25" &&
           Find(savedDefaults.ZoomFields, "EaseOutStrength").Value == "10" &&
+          Find(savedDefaults.ZoomFields, "MinimumFov").Value == "7.5" &&
           Find(savedDefaults.FpsFields, "x_position").Value == "100" &&
           Find(savedDefaults.FpsFields, "y_position").Value == "37", "new values survive a round trip");
     File.WriteAllText(path, "[ToggleSneak]\nCustom=obsolete\n[Shortcuts]\nZoom=V\n");

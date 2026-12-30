@@ -405,26 +405,4 @@ namespace autoreq::overview
             }
         }
     };
-
-    // Stack-scoped arguments for this controller's collection handler only.
-    // Minecraft owns the conversion to option_index, response and dismissal.
-    inline bool SelectNewGame(uintptr_t base, const Screen& screen)
-    {
-        struct Context
-        {
-            uintptr_t reserved = 0;
-            uint64_t object[2]{};
-            ~Context() { reinterpret_cast<void(*)(void*)>(screens::moduleBase + kDestroyRva)(object); }
-        } context;
-        auto* index = reinterpret_cast<void*(*)(void*, const char*)>(base + kMemberRva)(
-            context.object, "#collection_index");
-        if (!index) return false;
-        reinterpret_cast<void*(*)(void*, int)>(base + kIntegerRva)(index, 1);
-        const uintptr_t callback[] = {base + 0x1055CE10, screen.controller};
-        const auto* argument = &context;
-        const auto invoke = reinterpret_cast<int(*)(const uintptr_t*, const Context**)>(base + kSelectRva);
-        uint8_t sent = 0, closing = 0;
-        return invoke(callback, &argument) == 16 && profile::Field(screen.controller, 0xD91, sent) && sent == 1 &&
-            profile::Field(screen.controller, 0xC90, closing) && closing == 1;
-    }
 }

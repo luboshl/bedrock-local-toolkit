@@ -8,7 +8,11 @@ replacement IDs or create another branch to evade limits.
 ## Response to a review
 
 Use stable IDs from the [review policy](review-policy.md). Match duplicates to the original
-ID. Separate actionable fixes from evidence-only disputes. Reserve the complete batch once:
+ID. Discuss causes, impact, fixes and tests in the current maintainer chat, separately
+from the sanitized public draft. Redaction alone does not pause work or require another
+channel or `NeedsDecision`. Apply normal verdicts and limits, reserve by stable ID only,
+and require fresh verification. Separate actionable fixes from evidence-only disputes.
+Reserve the complete batch once:
 
 - `python $wf fix 135 R001 R003` for two fixes.
 - `python $wf fix 135 --dispute R002` for a rebuttal without code changes.

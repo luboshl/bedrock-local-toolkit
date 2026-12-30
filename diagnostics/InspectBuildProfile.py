@@ -111,7 +111,7 @@ def pack_switcher_evidence(read, image_base):
     header = (Path(__file__).resolve().parents[1] / "GameMod" / "PackSwitcherProfile.h").read_text()
     sites = re.findall(r"\{(0x\w+), (\d+), \{([^}]+)\}\}, // (.+)", header)
     bindings = re.findall(r"\{(0x\w+), (0x\w+)\}", header)
-    if len(sites) != 56 or len(bindings) != 19:
+    if len(sites) != 119 or len(bindings) != 29:
         raise ValueError("Incomplete Pack Switcher profile")
     for address, length, values, label in sites:
         expected = bytes(int(value, 16) for value in values.split(","))
@@ -335,6 +335,10 @@ def inspect(path, compare_reference=False):
                                   ("Perspective wrapper", nametag["kEnumVtableRva"], 0x1741140)):
         check(f"{label} binding", table, struct.pack("<Q", image_base + method))
 
+    check("Options path binding", fov["kOptionsVtableRva"] + 0x90, struct.pack("<Q", image_base + 0x3833720))
+    check("Options path setter", 0x3833744, bytes.fromhex("48 8d b9 70 1a 00 00 48 89 55 b8"))
+    check("Options path load", 0x383386E, bytes.fromhex("48 8b 9e 80 1a 00 00 48 83 be 88 1a 00 00 10"))
+    check("Options path save", 0x3835B65, bytes.fromhex("48 8b be 80 1a 00 00 48 83 be 88 1a 00 00 10"))
     constants, arrays = source("ScreenInputProfile.h")
     for key, expected in arrays.items():
         check(key, constants[key.removesuffix("Bytes") + "Rva"], expected)

@@ -265,7 +265,7 @@ void TestLayout()
     }
     for (const auto& item : layout.items)
     {
-        if (item.control == Avatar || item.control == MenuPacks) continue;
+        if (item.control == Avatar) continue;
         const auto& rect = item.rect;
         for (const float edge : {.22f,.84f})
             Check(layout.Hit(rect.GetRight() - edge * rect.Height, rect.Y + rect.Height * .5f) == item.index,
@@ -675,23 +675,6 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
         !select(false, false, false).name, "menu selects installed bold faces in preference order");
     TestMenuOverlay(painter);
     {
-        View packs;
-        packs.navigation.Show(Page::Packs);
-        packs.packs = {L"Apply", L"On  #1", L"Off", L"Unavailable"};
-        packs.packActions = {true, true, true, false};
-        packs.packEnabled = {false, true, false, false};
-        packs.navigation.packRows = int(packs.packs.size());
-        Layout list(1280,720,packs.navigation);
-        Gdiplus::Bitmap target(1280,720,PixelFormat32bppPARGB);
-        Check(painter.Draw(target, list, packs), "draw pack controls");
-        Gdiplus::Color centers[4];
-        for (int i = 0; i < 4; ++i)
-            target.GetPixel(int(list.viewport.GetRight() - list.rowHeight * .44f),
-                int(list.viewport.Y + i * list.rowPitch + list.rowHeight / 2), &centers[i]);
-        Check(centers[0].GetValue() == centers[3].GetValue() && centers[1].GetValue() == 0xff00bfff &&
-            centers[2].GetR() > centers[0].GetR() && centers[2].GetR() < 100,
-            "only toggleable packs have the common on and off squares");
-
         View home, settings;
         settings.navigation.Show(Page::Zoom);
         Layout page(1280, 720, settings.navigation);

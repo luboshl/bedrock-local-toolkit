@@ -17,6 +17,9 @@ if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
         }
     }
 }
+if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuMinimumFov\b' -Quiet) {
+    $options += '/DVISUAL_ANGULAR_FOV'
+}
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bBlurEnabled\b' -Quiet) {
     $options += '/DVISUAL_ICON_MENU'
     if (!(Test-Path -LiteralPath (Join-Path $Module 'ClientMenuSkin.h'))) {

@@ -80,6 +80,44 @@ namespace
             Check(controller.Update(enabled, Playing(code), 0).command.empty(), "known mode needs no probe");
             Check(controller.Update({true, 0}, Results(), 1).command == std::string("/q ") + code,
                 "zero delay preserves the exact game and variant");
+
+            for (const bool overview : {false, true})
+            for (const auto outcome : {Outcome::FinalDeath, Outcome::Eliminated})
+            for (const auto settings : {instant, enabled})
+            {
+                Controller round;
+                auto match = Playing(code);
+                round.Update(settings, match, 1);
+                match.mode = {}; // No variant is repeated at elimination.
+                match.result = {4, 7, outcome, ResultSource::PlayerResults};
+                auto decision = round.Update(settings, match, 100);
+                const auto due = 100 + settings.delaySeconds * 1000;
+                match.result = {};
+                if (settings.delaySeconds)
+                {
+                    Check(decision.command.empty(), "honor positive delay at the event");
+                    if (overview) match.phase = Phase::Results;
+                    Check(round.Update(settings, match, due - 1).command.empty(),
+                        "opening an overview never moves the delay");
+                    decision = round.Update(settings, match, due);
+                }
+                Check(decision.command == QueueCommand(code), "terminal event queues with or without a form");
+                auto interrupted = round;
+                match.respawning = true;
+                Check(!interrupted.TryDispatch(decision, settings, match, due, Accept),
+                    "a fresh respawn vetoes even a due request");
+                match.respawning = false;
+                unsigned count = 0;
+                Check(round.TryDispatch(decision, settings, match, due, [&](std::string_view command) {
+                    ++count;
+                    return command == QueueCommand(code);
+                }), "submit the same exact game and variant");
+                match.result = {4, 7, outcome, ResultSource::PlayerResults};
+                if (overview) match.phase = Phase::Results;
+                Check(round.Update(settings, match, due + 3000).command.empty() &&
+                    !round.TryDispatch(decision, settings, match, due + 3000, Accept) && count == 1,
+                    "a delayed menu or duplicate death cannot trigger another queue");
+            }
         }
         for (auto bad : {"", "HUB", "HUB-BED", "REPLAY", "RANDOM", "RANDOM DUOS", "SKY-", "SKY-TRIOS",
             "SKY-KITS", "WARS", "BUILDX-DUOS", "SKY-DUOS123", "sky", "SKY\n/q BED", "SKY ", "/q SKY"})
@@ -98,9 +136,9 @@ namespace
             Controller controller;
             auto frame = Playing("SKY-DUOS");
             frame.result = {4, 7, outcome, ResultSource::PlayerResults};
-            Check(controller.Update({true, 0}, frame, 0).command.empty(), "still playing never triggers replay");
+            Check(controller.Update(enabled, frame, 0).command.empty(), "delay starts on the verified result");
             frame.result = {};
-            Check(controller.Update(enabled, frame, 1000).command.empty(), "wait for the results UI");
+            Check(controller.Update(enabled, frame, 1000).command.empty(), "honor the configured delay");
             frame.phase = Phase::Results;
             frame.replay = {4, 7, ReplayState::Offered};
             Check(controller.Update(enabled, frame, 1999).command.empty() &&

@@ -49,6 +49,7 @@ internal sealed class ToolkitSettings
             Add(Zoom, "Fov", "Legacy FOV fallback (5–107.4°)", "25", fov);
         Add(Zoom, "FirstPersonFov", "First-person FOV (5–107.4°)", legacyFov ?? "25", fov);
         Add(Zoom, "ThirdPersonFov", "Third-person FOV (5–107.4°)", legacyFov ?? "29", fov);
+        Add(Zoom, "MinimumFov", "Minimum FOV (5–107.4°)", "5", fov);
         Add(Zoom, "EaseOut", "Ease out", "true", NormalizeBoolean, toggle: true);
         Add(Zoom, "EaseOutStrength", "Ease out strength (1–10)", "7", IntegerInRange(1, 10));
         Add(Zoom, "ShowCurrentFov", "Show current FOV", "false", NormalizeBoolean, toggle: true);

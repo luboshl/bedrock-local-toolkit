@@ -195,16 +195,46 @@ namespace packs::native
         uint64_t high{}, low{};
         uint16_t version[3]{};
     };
+    struct Previous
+    {
+        PackKey id;
+        std::string subpack;
+    };
     struct Choice
     {
         PackKey id;
         uint64_t priority{};
+        std::string subpack;
+        bool offersVariants{};
     };
     struct Snapshot
     {
-        std::vector<PackKey> previous;
+        std::vector<Previous> previous;
         std::vector<Choice> active;
     };
+
+    // The serializer reads an MSVC UTF-8 string, including inline names.
+    // Copy its header once, then only the selected bytes and terminator.
+    inline bool SubpackName(uintptr_t address, std::string& value)
+    {
+        struct Header { char data[16]; size_t size, capacity; } name{};
+        constexpr size_t limit = 1024;
+        if (!screens::Read(address, name) || name.capacity < 15 || name.size > name.capacity ||
+            name.size > limit || name.capacity > PTRDIFF_MAX) return false;
+        if (name.capacity == 15)
+            value.assign(name.data, name.size + 1);
+        else
+        {
+            uintptr_t text{};
+            std::memcpy(&text, name.data, sizeof(text));
+            value.resize(name.size + 1);
+            if (!screens::Read(text, value.data(), value.size())) return false;
+        }
+        if (value.find('\0') != name.size) return false;
+        value.pop_back();
+        return value.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+            value.data(), int(value.size()), nullptr, 0) > 0;
+    }
 
     inline bool Capture(uintptr_t row, Snapshot& result)
     {
@@ -218,11 +248,10 @@ namespace packs::native
         if (!range(0x60, 0x50)) return false;
         for (auto item = first; item < end; item += 0x50)
         {
-            PackKey id{};
-            size_t subpack{};
-            if (!Field(item, 0, id) || !(id.high || id.low) ||
-                !Field(item, 0x40, subpack) || subpack) return false;
-            result.previous.push_back(id);
+            Previous previous{};
+            if (!Field(item, 0, previous.id) || !(previous.id.high || previous.id.low) ||
+                !SubpackName(item + 0x30, previous.subpack)) return false;
+            result.previous.push_back(std::move(previous));
         }
         // The native writer filters shared entries by the enabled flag, then
         // sorts by unsigned priority. Never infer priority from vector order.
@@ -234,11 +263,20 @@ namespace packs::native
             if (!Field(item, 0, pack) || !Field(pack, 0x378, entryState) || !Field(entryState, 0, enabled)) return false;
             if (enabled != 1) continue;
             Choice choice{};
+            int32_t index{};
             if (!Field(entryState, 8, choice.priority) || !Field(pack, 0x90, metadata) ||
                 !Field(metadata, 0x150, choice.id) || !(choice.id.high || choice.id.low) ||
                 !Field(pack, 0x310, variants) || !Field(pack, 0x318, variantsEnd) ||
-                variants != variantsEnd) return false;
-            result.active.push_back(choice);
+                !Field(entryState, 4, index) || variants > variantsEnd || (!variants && variantsEnd) ||
+                (variantsEnd - variants) % 0x48 || variantsEnd - variants > limit * 0x48) return false;
+            const size_t count = (variantsEnd - variants) / 0x48;
+            choice.offersVariants = count != 0;
+            // A negative index with variants omits this row entirely. For
+            // nonnegative indices past the list the writer uses an empty name.
+            if (index < 0 && count) return false;
+            if (index >= 0 && size_t(index) < count &&
+                !SubpackName(variants + size_t(index) * 0x48, choice.subpack)) return false;
+            result.active.push_back(std::move(choice));
         }
         return true;
     }
@@ -304,14 +342,22 @@ namespace packs::native
         };
         // Require the old native model, baseline and on-disk generation to
         // agree. Preserve the relative order and metadata of unrelated rows.
-        std::vector<Text> retained;
+        std::set<Text> locked;
+        for (const auto& choice : snapshot.active)
+            if (choice.offersVariants || !choice.subpack.empty()) locked.insert(Identifier(choice.id));
+        std::vector<size_t> retained;
         for (size_t i = 0; i < snapshot.previous.size(); ++i)
         {
             const auto& id = baseline.saved[i];
-            const auto version = Version(old.GetObjectAt(uint32_t(i)));
-            if (id != Identifier(snapshot.previous[i]) || version != VersionOf(snapshot.previous[i]))
-                throw ScanError{};
-            if (!supported(id, version)) retained.push_back(id);
+            const auto& previous = snapshot.previous[i];
+            const auto row = old.GetObjectAt(uint32_t(i));
+            const auto version = Version(row);
+            const bool named = row.HasKey(L"subpack");
+            const auto subpack = named ? winrt::to_string(row.GetNamedString(L"subpack")) : std::string{};
+            if (id != Identifier(previous.id) || version != VersionOf(previous.id) ||
+                previous.subpack != subpack) throw ScanError{};
+            if (named || !supported(id, version)) locked.insert(id);
+            if (locked.count(id)) retained.push_back(i);
         }
         std::sort(snapshot.active.begin(), snapshot.active.end(), [](const Choice& a, const Choice& b) {
             return a.priority < b.priority;
@@ -326,11 +372,13 @@ namespace packs::native
             const auto id = Identifier(choice.id);
             if (last == choice.priority || !seen.insert(id).second) throw ScanError{};
             last = choice.priority;
-            if (!supported(id, VersionOf(choice.id)))
+            if (locked.count(id) || !supported(id, VersionOf(choice.id)))
             {
-                if (kept == retained.size() || retained[kept++] != id) throw ScanError{};
-                const auto index = std::find(baseline.saved.begin(), baseline.saved.end(), id) - baseline.saved.begin();
-                if (VersionOf(snapshot.previous[index]) != VersionOf(choice.id)) throw ScanError{};
+                if (kept == retained.size()) throw ScanError{};
+                const auto index = retained[kept++];
+                const auto& previous = snapshot.previous[index];
+                if (baseline.saved[index] != id || VersionOf(previous.id) != VersionOf(choice.id) ||
+                    previous.subpack != choice.subpack) throw ScanError{};
             }
             request.order.push_back(id);
         }

@@ -2832,15 +2832,71 @@ namespace
         store(rows, 0x60, address(previous));
         store(rows, 0x68, address(previous) + 0x50);
         store(previous, 0, 42);
-        Check(allowed() && snapshot.previous.size() == 1 && snapshot.previous[0].high == 42 &&
+        store(previous, 0x48, 15);
+        Check(allowed() && snapshot.previous.size() == 1 && snapshot.previous[0].id.high == 42 &&
             snapshot.active.size() == 1 && snapshot.active[0].priority == 74 &&
             Identifier(snapshot.active[0].id) == L"472a174c-d441-42b9-bc4b-ad367a0a23db" &&
             VersionOf(snapshot.active[0].id) == L"[1,2,3]", "copy native previous and active rows at Back");
         store(meta, 0x150, 0);
         Check(snapshot.active[0].id.high == 0x472a174cd44142b9, "no borrowed pointer survives Back");
-        store(active, 0x318, 0x48);
-        Check(!allowed(), "reject native subpack choices");
+        std::array<unsigned char, 0x90> variants{};
+        store(active, 0x310, address(variants));
+        store(active, 0x318, address(variants) + variants.size());
+        const auto name = [&](auto& object, size_t offset, const std::string& value) {
+            if (value.size() < 16)
+                std::memcpy(object.data() + offset, value.c_str(), value.size() + 1);
+            else store(object, offset, address(value));
+            store(object, offset + 0x10, value.size());
+            store(object, offset + 0x18, (std::max)(value.size(), size_t(15)));
+        };
+        name(variants, 0, "wrong");
+        for (std::string value : { "HD", "a long subpack name", "Caf\xC3\xA9" })
+        {
+            name(variants, 0x48, value);
+            name(previous, 0x30, value);
+            store(states, 16, (uint64_t(1) << 32) | 1);
+            Check(allowed() && snapshot.previous[0].subpack == value && snapshot.active[0].offersVariants &&
+                snapshot.active[0].subpack == value, "match the native index and previous selection by value");
+            const auto original = value;
+            value[0] = '!';
+            previous[0x30] = variants[0x48] = '!';
+            Check(snapshot.previous[0].subpack == original && snapshot.active[0].subpack == original,
+                "neither inline nor heap-backed subpack names depend on native storage after Back");
+        }
+        name(previous, 0x30, "");
+        store(states, 16, (uint64_t(2) << 32) | 1);
+        Check(allowed() && snapshot.active[0].offersVariants && snapshot.active[0].subpack.empty(),
+            "a variant list can use the native empty default");
+        store(states, 16, (uint64_t(UINT32_MAX) << 32) | 1);
+        Check(!allowed(), "a negative index with variants would omit the native row");
+        store(states, 16, 1);
+        store(active, 0x318, address(variants) + 0x49);
+        Check(!allowed(), "reject misaligned variant ranges");
+        store(active, 0x318, address(variants) + 513 * 0x48);
+        Check(!allowed(), "reject excessive variant ranges even for index zero");
+        store(active, 0x318, address(variants) + 0x48);
+        for (const auto& malformed : {std::string("a\0b", 3), std::string("\xc0\x80"), std::string(1025, 'x')})
+        {
+            name(variants, 0, malformed);
+            Check(!allowed(), "reject invalid or oversized active names");
+            name(variants, 0, "HD");
+            name(previous, 0x30, malformed);
+            Check(!allowed(), "reject invalid or oversized previous names");
+            name(previous, 0x30, "");
+        }
+        variants[2] = '!';
+        Check(!allowed(), "missing name terminator");
+        store(variants, 0x18, 1);
+        Check(!allowed(), "invalid inline capacity");
+        store(variants, 0x18, 16);
+        store(variants, 0, 0);
+        Check(!allowed(), "unreadable heap-backed name");
+        store(active, 0x310, 0);
+        Check(!allowed(), "missing variant range start");
         store(active, 0x318, 0);
+        store(states, 16, (uint64_t(UINT32_MAX) << 32) | 1);
+        Check(allowed() && !snapshot.active[0].offersVariants && snapshot.active[0].subpack.empty(),
+            "a negative index without variants is an ordinary pack");
         store(rows, 0x38, address(refs) + 31);
         Check(!allowed(), "reject malformed vectors");
         store(rows, 0x38, address(refs) + 32);
@@ -3192,6 +3248,86 @@ namespace
         }
     }
 
+    void TestNativeSubpackPersistence(const std::filesystem::path& root, const std::filesystem::path& packsRoot,
+        const std::filesystem::path& file, const packs::Text& options, packs::native::PackKey base,
+        packs::native::PackKey variant)
+    {
+        using namespace packs::native;
+        const auto folder = packsRoot / "Variants";
+        std::filesystem::create_directory(folder);
+        std::ofstream(folder / "manifest.json") << R"({
+            "format_version":2,
+            "header":{"name":"Variants","version":[1,2,3],"uuid":"773b3bb4-45ed-4126-93fa-972c24507b18"},
+            "modules":[{"type":"resources","uuid":"77cc6043-008f-4702-b068-c12027a5abc6"}],
+            "subpacks":[{"folder_name":"HD"},{"folder_name":"a long subpack name"}]
+        })";
+        const auto backup = file.wstring() + L".blt.bak";
+        const auto never = +[] { return false; };
+        const auto scan = [&] { return packs::Scan(root.wstring(), options); };
+        const auto reject = [&](const packs::Selection& before, const Snapshot& snapshot) {
+            const auto priorBackup = packs::ReadFileBytes(backup);
+            bool refused = false;
+            try { SaveSnapshot(root.wstring(), options, before, snapshot, never); }
+            catch (...) { refused = true; }
+            Check(refused && packs::ReadFileBytes(file.wstring()) == before.original &&
+                packs::ReadFileBytes(backup) == priorBackup, "rejected variant changes leave both files intact");
+        };
+        const std::string prefix = R"([{"pack_id":"773b3bb4-45ed-4126-93fa-972c24507b18",)"
+            R"("version":[1,2,3],"extra":"keep")";
+        for (const std::string name : {"HD", "a long subpack name", ""})
+        {
+            const auto field = name.empty() ? std::string{} : R"(,"subpack":")" + name + '"';
+            { std::ofstream(file) << prefix << field << "}]"; }
+            const auto before = scan();
+            Check(before.ready && before.saved == std::vector<packs::Text>{Identifier(variant)} &&
+                std::any_of(before.entries.begin(), before.entries.end(), [&](const auto& entry) {
+                    return entry.id == Identifier(variant) && !entry.supported;
+                }), "the installed variant pack remains outside the editable inventory");
+            const Choice keep{variant, 2, name, true};
+            const Snapshot enable{{{variant, name}}, {keep, {base, 1}}};
+            auto wrong = enable;
+            wrong.previous[0].subpack = "different";
+            reject(before, wrong);
+            wrong.active[0].subpack = "different";
+            reject(before, wrong); // Previous and active agree but differ from disk.
+            wrong = enable;
+            wrong.active[0].subpack = "different";
+            reject(before, wrong);
+            wrong = enable;
+            ++wrong.active[0].id.version[2];
+            reject(before, wrong);
+            wrong = enable;
+            wrong.active.erase(wrong.active.begin());
+            reject(before, wrong);
+            wrong = enable;
+            wrong.active[1].offersVariants = true;
+            reject(before, wrong); // A new native variant list cannot use a plain manifest to gain support.
+            const auto save = [&](const packs::Selection& original, Snapshot captured, bool activating) {
+                auto saved = SaveSnapshot(root.wstring(), options, original, std::move(captured), never);
+                saved.Release();
+                const auto after = scan();
+                Check(after.ready && after.original == saved.bytes && packs::ReadFileBytes(backup) == original.original &&
+                    after.saved == (activating ? std::vector<packs::Text>{Identifier(base), Identifier(variant)}
+                        : std::vector<packs::Text>{Identifier(variant)}), "only the supported pack changes and Back backs up the old list");
+                packs::Apartment apartment;
+                const auto rows = packs::json::JsonArray::Parse(packs::Decode(saved.bytes));
+                const auto row = rows.GetObjectAt(activating ? 1 : 0);
+                Check(row.GetNamedString(L"extra") == L"keep" && packs::Version(row) == L"[1,2,3]" &&
+                    (name.empty() ? !row.HasKey(L"subpack") : winrt::to_string(row.GetNamedString(L"subpack")) == name),
+                    "an unrelated native change preserves the variant, version and custom metadata");
+                return after;
+            };
+            const auto both = save(before, enable, true);
+            save(both, {{{base}, {variant, name}}, {keep}}, false);
+            { std::ofstream(file) << "[]"; }
+            reject(scan(), {{}, {{base, 1}, keep}});
+        }
+        { std::ofstream(file) << prefix << R"(,"subpack":false}])"; }
+        reject(scan(), {{{variant}}, {{base, 1}, {variant, 2, "", true}}});
+        std::filesystem::remove(folder / "manifest.json");
+        std::filesystem::remove(folder);
+    }
+
     void TestMenuTabsAndPacks()
     {
         TemporaryToolkitConfig temp;
@@ -3339,7 +3475,7 @@ namespace
         auto active = packs::Scan(root.wstring());
         Check(active.saved == selection.order && active.Toggle(0) && active.order.empty(),
             "a newly selected pack can be turned off");
-        const Snapshot disable{{baseKey}, {}};
+        const Snapshot disable{{{baseKey}}, {}};
         Check(refuses(active, enable, firstOptions), "a stale previous model cannot drive another save");
         auto cleared = SaveSnapshot(root.wstring(), firstOptions, active, disable, never);
         Check(cleared.bytes == "[]" && packs::ReadFileBytes(active.file + L".blt.bak") == selectedBytes &&
@@ -3362,7 +3498,7 @@ namespace
         // Native model iteration order is unrelated to enabled priority.
         // Keep the unlisted item intact and sort by unsigned rank.
         const PackKey otherKey{0x773b3bb445ed4126, 0x93fa972c24507b18, {1, 2, 3}};
-        const Snapshot reordered{{baseKey, otherKey}, {{baseKey, UINT64_MAX - 1}, {otherKey, 3}}};
+        const Snapshot reordered{{{baseKey}, {otherKey}}, {{baseKey, UINT64_MAX - 1}, {otherKey, 3}}};
         {
             const auto before = packs::Scan(root.wstring(), firstOptions);
             auto invalid = reordered;
@@ -3388,7 +3524,7 @@ namespace
             baseline->selection = after;
             transaction.baseline = baseline;
             transaction.written = SaveSnapshot(root.wstring(), firstOptions, after,
-                {{otherKey, baseKey}, {{baseKey, 1}, {otherKey, 2}}}, never);
+                {{{otherKey}, {baseKey}}, {{baseKey, 1}, {otherKey, 2}}}, never);
             const auto priorStatus = g_packSaveUnconfirmed.load();
             transaction.Retire();
             Check(g_packSaveUnconfirmed.load() && packs::ReadFileBytes(before.file) == after.original,
@@ -3409,6 +3545,7 @@ namespace
                 row.GetNamedString(L"extra") == L"keep" && packs::Version(row) == L"[1,2,3]",
                 "saving preserves a valid unlisted pack's version and metadata");
         }
+        TestNativeSubpackPersistence(root, packsRoot, selectionFile, firstOptions, baseKey, otherKey);
         std::filesystem::remove(selectionFile);
         std::filesystem::copy_file(packsRoot / "Base/manifest.json", packsRoot / "Missing/manifest.json");
         auto duplicate = packs::Scan(root.wstring());

@@ -43,11 +43,11 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 Press the menu key (default **6**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
 The glass panel bounces into place and fades out when closed. The three icons above it open **Home**, **Favorites** and **Settings**. The Windows hand pointer marks clickable controls.
 
-- **Home** shows all registered modules. Click a row or its square to toggle a module. Click its gear or right-click the row to open its settings. Pack Switcher is a page, so either mouse button opens it. Scroll over the grid or list to see more entries without changing your hotbar slot.
+- **Home** lists modules alphabetically across each row beneath the bundled portrait. A cyan square means on and a dark grey square means off. Click a row or its square to toggle a module. Click its gear or right-click the row to open its settings. Pack Switcher is a page, so either mouse button opens it. Use the wheel over the list, drag the scrollbar thumb, or click the track to scroll without changing your hotbar slot.
 - **Favorites** shows your pinned modules. Click the star on a module page to add or remove it. For modules without settings, right-click their row. A cyan star means pinned. The list is saved in the toolkit INI. Use the back arrow to return to the originating grid.
-- **Settings** controls the menu shortcut, background blur and accent color. The portrait is decorative. It uses the selected local classic skin when the toolkit can match a single profile to a readable standard skin pack. Persona, encrypted, ambiguous or unsupported selections show the bundled portrait.
+- **Settings** controls the menu shortcut, background blur and accent color.
 
-Module headings use Minecraft TEN from the installed game. Other menu text uses Proxima Soft Bold, falling back to Arial Rounded MT Bold and then Segoe UI Bold. Without any of those three faces the menu renderer cannot start. No fonts are bundled or downloaded.
+Module headings use Minecraft TEN from the installed game. Values use Minecraftia or the game's Mojangles fallback. Labels use Proxima Soft Bold, falling back to Arial Rounded MT Bold and then Segoe UI Bold. Without any of those three faces the menu renderer cannot start. No fonts are bundled or downloaded.
 
 **Auto RQ** is off by default. In Hive SkyWars, BedWars and Survival Games, it can select **New Game** once after a verified English Game Overview confirms your final elimination and spectator status. Hive chooses the next game. Set the delay in Client Menu (0–30 seconds, default 2) or under `[AutoReq]` in `bedrock-toolkit.ini`. The timer starts when the verified form arrives. Close the form to cancel. Auto RQ skips the request if the INI changes or its file identity and update sequence are unavailable. Keep it on a volume that supports these checks, such as NTFS. If Hive is already finding a new game, including after a win, the server handles the transition on its own schedule. Changed layouts, other languages, unknown results and busy matchmaking are skipped. The module sends no chat commands. [Coverage and optional logging](diagnostics/AutoReq.md) describe the checks and limitations.
 
@@ -70,10 +70,10 @@ Switching applications with **Alt+Tab** or clicking another window keeps the men
 
 Minimizing Minecraft or opening pause, chat or inventory hides the menu until verified gameplay resumes. Minecraft's usual focus-loss pause applies again after you close the menu.
 In **Settings**, turn **Background Blur** off to keep the scene sharp without losing the saved level. Turn it on and drag **Blur intensity** or use the left and right arrows to adjust the blur
-from 0 to 8 pixels. The default is 4 for new configurations. Blur is stronger inside the panel. The background updates immediately and the toolkit saves
+from 0 to 8 pixels. The default is 4 for new configurations. Blur is stronger inside the panel and strongest behind the rows. The background updates immediately and the toolkit saves
 the value in its INI file.
 
-Choose **Settings → Main Color** and click the color value. Type six hexadecimal digits after the supplied #, or paste **#FF8800** or **FF8800** with **Ctrl+V**. A complete valid color saves immediately. Use **Backspace** to correct a digit, **Delete** to clear the field and **Enter** to finish. **Esc** discards unfinished input. The preview, sliders and notification branding update immediately. Enabled module names and squares always use cyan (#00CCFF). The default is `[ClientMenu] MainColor=#00BAFF`.
+Choose **Settings → Main Color** and click the color value. Type six hexadecimal digits after the supplied #, or paste **#FF8800** or **FF8800** with **Ctrl+V**. A complete valid color saves immediately. Use **Backspace** to correct a digit, **Delete** to clear the field and **Enter** to finish. **Esc** discards unfinished input. The preview, sliders and notification branding update immediately. Enabled module names and squares always use cyan (#00BFFF). The default is `[ClientMenu] MainColor=#00BAFF`.
 
 Choose **Settings → Client Menu Key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **6**. Existing bindings stay in place. If an older file omits the menu key and already assigns 6 elsewhere, the menu keeps K.
 

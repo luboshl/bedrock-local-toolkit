@@ -182,6 +182,15 @@ namespace clientmenu
             return hit;
         }
 
+        bool ScrollAt(int x, int y, int width, int height) const
+        {
+            if (!Fits(width,height) || std::abs(Offset()) >= 1.f) return false;
+            const float px = ToMenuCoordinate(x, width, opacity, geometry->pose);
+            const float py = ToMenuCoordinate(y, height, opacity, geometry->pose);
+            const auto& layout = geometry->layout;
+            return layout.panel.Contains(px,py) && layout.scrollTrack.Contains(PageX(px),py);
+        }
+
         bool FavoriteAt(int x, int y, int width, int height) const
         {
             if (!Fits(width,height) || std::abs(Offset()) >= 1.f) return false;
@@ -685,7 +694,7 @@ namespace clientmenu
                                     const bool retain = presentedMenu.RetainNotice(notice);
                                     std::lock_guard lock(graphicsMutex);
                                     return painter.Draw(chain3.Get(), candidate.Get(), scene.bitmap, notice,
-                                        &progress, scene.opacity, 0, false, &sampledNotice, retain);
+                                        &progress, scene.opacity, scene.offset.value_or(0), false, &sampledNotice, retain);
                                 });
                             if (menuFrame.bitmap) drawResult.store(drawn);
                         }

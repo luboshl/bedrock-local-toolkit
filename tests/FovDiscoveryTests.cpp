@@ -2006,8 +2006,8 @@ namespace
                 LONG(height / 2 + (rect.Y + rect.Height / 2 - height / 2) * MenuScale(input.opacity))};
             auto future = input;
             future.opacity = 1;
-            Check(input.Hit(pointer.x, pointer.y, width, height) != MenuZoom &&
-                future.Hit(pointer.x, pointer.y, width, height) == MenuZoom,
+            Check(input.Hit(pointer.x, pointer.y, width, height) != input.geometry->layout.Find(MenuZoom)->index &&
+                future.Hit(pointer.x, pointer.y, width, height) == input.geometry->layout.Find(MenuZoom)->index,
                 "opening pointer lies inside the future tile only");
             Check(!AdvanceHomeMotion({}, &pointer, width, height, 16) &&
                 !AdvanceHomeMotion(input, &pointer, width + 1, height, 16),
@@ -2120,12 +2120,12 @@ namespace
             g_menuEditValue = L"2";
             SetMenuScroll(0);
             g_menuHasSelection = g_menuKeyboardSelection = true;
-            if (change <= Released) g_menuDrag = SliderDrag{BlurStrength, 0, 100, .375f, .415f};
+            if (change <= Released) g_menuDrag = MenuDrag{BlurStrength, 0, 100, .375f, .415f};
             const auto first = PrepareOverlayFrame(g_menuPainter.Ready());
             Check(presentedMenu.Submit({first, .42f, ++menuSerial}, S_OK, S_OK, true),
                 "submit the visible menu state");
             UpdateMenuOverlay(game, focused, GameplayHost);
-            if (change == Released) FinishSliderDrag();
+            if (change == Released) FinishMenuDrag();
             if (change == Edit) ApplyMenuKey('5', true);
             if (change == Scroll)
             {
@@ -3057,7 +3057,7 @@ namespace
         g_packFolders.resize(10);
         SetMenuScroll(0);
         auto press = [](int key) { ApplyMenuKey(key, false, FixtureInput(0, 1)); };
-        for (int key : {VK_RIGHT, VK_RIGHT, VK_DOWN, VK_DOWN, VK_DOWN, VK_RETURN}) press(key);
+        for (int key : {VK_RIGHT, VK_RIGHT, VK_DOWN, VK_DOWN, VK_RETURN}) press(key);
         Check(g_menuNavigation.page == Page::Packs && g_menuNavigation.packRows == 10 && !g_menuScroll,
             "keyboard opens the ten-row pack inventory at the top");
         for (int i = 1; i <= 5; ++i)
@@ -3090,7 +3090,9 @@ namespace
             UseMenuMouseEvent({right ? MenuMouseEvent::Right : MenuMouseEvent::Left,
                 int(layout.viewport.X + 20), int(layout.viewport.Y + row * layout.rowPitch + 10), 0, input});
         };
+        Check(MenuView().packActions[2] && !MenuView().packEnabled[2], "inactive pack has a grey square");
         click(initial, 2);
+        Check(MenuView().packEnabled[2], "staged pack has a cyan square");
         click(initial, 2);
         Check(g_packSelection.order.size() == 2 && g_packSelection.order.front() == L"second",
             "the first click stages an enable and the stale second click is discarded");
@@ -3238,10 +3240,41 @@ namespace
         settle();
         const Layout home(1280,720,g_menuNavigation);
         const auto gear = Layout::Gear(home.Find(MenuZoom)->rect, MenuZoom);
+        g_menuHasSelection = false;
+        PrepareFixtureBitmap();
+        PresentFixtureBitmap();
         click(gear);
         Check(g_menuNavigation.page == Page::Zoom && zoom == g_zoomEnabled, "gear never toggles the module");
         settle();
+        PrepareFixtureBitmap(); // Zoom prepared, but Home is still on screen.
+        g_menuKeysPending = {'F'};
+        PresentFixtureBitmap();
+        DrainMenuKeys(false);
+        Check(!g_menuNavigation.Favorite(MenuZoom) && !LoadFavorites(config.Path()),
+            "F queued on unselected Home cannot favorite prepared Zoom");
+        g_menuKeysPending = {'F'};
+        DrainMenuKeys(false);
+        Check(g_menuNavigation.Favorite(MenuZoom), "fresh F on presented Zoom works");
         const Layout settings(1280,720,g_menuNavigation);
+        const auto track = settings.scrollTrack;
+        const int x = int(track.X + track.Width / 2);
+        const int bottom = int(track.GetBottom() - 1);
+        Check(FixtureInput().ScrollAt(x,bottom,1280,720), "track advertises a hand cursor");
+        UseFixtureMouse({MenuMouseEvent::Wheel,x,bottom,-WHEEL_DELTA});
+        Check(g_menuScrollTarget == 78, "wheel over the track retains its normal rate");
+        UseFixtureMouse({MenuMouseEvent::Left,x,bottom});
+        Check(g_menuDrag && g_menuScroll == settings.maxScroll, "scroll track click reaches bottom");
+        UseFixtureMouse({MenuMouseEvent::LeftUp,x,bottom});
+        const Layout last(1280,720,g_menuNavigation,g_menuScroll);
+        const int y = int(last.scrollThumb.Y + 5);
+        UseFixtureMouse({MenuMouseEvent::Left,x,y});
+        Check(g_menuDrag && g_menuScroll == settings.maxScroll, "thumb grab preserves pointer offset");
+        MoveMenuDrag(y - int(last.ScrollTravel()/2));
+        Check(std::abs(g_menuScroll - settings.maxScroll/2.f) < 4, "thumb drag reaches middle");
+        UseFixtureMouse({MenuMouseEvent::LeftUp,x,int(track.Y - 1)});
+        Check(!g_menuDrag && !g_menuScroll && !g_menuScrollTarget, "drag release clamps to top");
+        click(settings.favorite);
+        Check(!g_menuNavigation.Favorite(MenuZoom), "star removes keyboard favorite");
         click(settings.favorite);
         Check(g_menuNavigation.Favorite(MenuZoom) && LoadFavorites(config.Path()) == (1u << MenuZoom) &&
             zoom == g_zoomEnabled && MenuView().toast == L"Added to Favorites", "star saves independently");
@@ -3250,7 +3283,7 @@ namespace
         click(home.tabs[1]);
         settle();
         Check(g_menuNavigation.Items() == std::vector<Control>{Avatar,MenuZoom}, "favorites filter the registry");
-        click(gear);
+        click(Layout::Gear(Layout(1280,720,g_menuNavigation).Find(MenuZoom)->rect, MenuZoom));
         settle();
         Check(g_menuNavigation.page == Page::Zoom && g_menuNavigation.Tab() == 1, "preserve Favorites as origin");
         click(settings.favorite);
@@ -3284,85 +3317,13 @@ namespace
         Check(EffectiveBlur() == 6 && LoadBlurEnabled(config.Path()), "restoring blur restores the saved level");
         click(slider.track);
         Check(g_menuDrag && g_menuBlur == 4, "restored slider accepts a track press");
-        FinishSliderDrag();
+        FinishMenuDrag();
         CloseMenu();
         g_menuNavigation = {};
         g_toast.clear();
         g_menuBlur = blur;
         g_blurEnabled = enabled;
         g_toolkitConfigPath = previous;
-        Check(skin::Selection("game_skintypefull:unknown\n").empty() &&
-            skin::Selection("game_skintypefull:c18e65aa-7b21-4637-9b63-8ad63622ef01_Steve\n"
-                "game_skintypefull:c18e65aa-7b21-4637-9b63-8ad63622ef01_Alex\n").empty(),
-            "a malformed or ambiguous skin cannot select a player portrait");
-    }
-
-    void TestLocalPortrait()
-    {
-        namespace fs = std::filesystem;
-        TemporaryToolkitConfig temp;
-        const fs::path root = temp.Path() + L"-portraits";
-        Check(fs::create_directory(root), "create an isolated portrait fixture");
-        const auto users = root / "Minecraft Bedrock/Users";
-        const auto profile = users / "Test/games/com.mojang";
-        const auto settings = profile / "minecraftpe";
-        const auto shared = users / "Shared/games/com.mojang";
-        const auto installed = root / "vanilla";
-        fs::create_directories(settings);
-        const auto populate = [](const fs::path& directory, const char* uuid) {
-            fs::create_directories(directory);
-            std::ofstream(directory / "manifest.json") << R"({"header":{"uuid":")" << uuid
-                << R"("},"modules":[{"type":"skin_pack"}]})";
-            std::ofstream(directory / "skins.json") << R"({"skins":[{"localization_name":"Test",
-                "geometry":"geometry.humanoid.custom","texture":"test.png"}]})";
-            // A solid black, 64 x 64 monochrome PNG.
-            constexpr char image[] =
-                "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52"
-                "\x00\x00\x00\x40\x00\x00\x00\x40\x01\x00\x00\x00\x00\x82\x12\x4c"
-                "\x73\x00\x00\x00\x10\x49\x44\x41\x54\x78\x9c\x63\x60\x18\x05\xa3"
-                "\x80\x81\x6c\x00\x00\x02\x40\x00\x01\x36\x71\xe0\x5d\x00\x00\x00"
-                "\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
-            std::ofstream(directory / "test.png", std::ios::binary).write(image, sizeof(image) - 1);
-        };
-        const auto select = [&](const char* id) {
-            std::ofstream(settings / "options.txt") << "game_skintypefull:" << id << "_Test\n";
-        };
-        const auto load = [&] { return skin::Load(root.wstring(), installed.wstring()); };
-        constexpr auto vanilla = "60e72ed6-ba90-4827-b87c-22705d0c74bb";
-        constexpr auto local = "6a97442b-4151-4fa7-810f-9403797ed3cf";
-        populate(installed, vanilla);
-        select(vanilla);
-        const auto portrait = load();
-        Check(portrait.width == 64 && portrait.height == 64 && portrait.pixels.size() == 64 * 64 * 4 &&
-            portrait.pixels[3] == 255, "the saved installed portrait decodes");
-        select(local);
-        Check(load().pixels.empty(), "missing selection uses the bundled portrait");
-        for (const auto& folder : {shared / "skin_packs", shared / "development_skin_packs", profile / "custom_skins"})
-        {
-            const auto pack = folder / "Local";
-            populate(pack, local);
-            Check(load().pixels == portrait.pixels, "a unique local portrait decodes");
-            {
-                skin::Folder held(fs::path(folder).make_preferred().wstring());
-                held.Enter(L"Local");
-                Check(!MoveFileW(folder.c_str(), (folder.parent_path() / "Moved").c_str()) &&
-                    !MoveFileW(pack.c_str(), (folder / "Moved").c_str()) && held.Read(L"test.png").has_value(),
-                    "the selected folder and its parents remain stable through the read");
-            }
-            populate(folder / "Duplicate", local);
-            Check(load().pixels.empty(), "an ambiguous portrait uses the bundled image");
-            fs::remove_all(folder);
-        }
-        select(vanilla);
-        {
-            winrt::handle busy(CreateFileW(installed.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE |
-                FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
-            Check(busy && load().pixels.empty(), "unavailable portrait folders are optional");
-        }
-        Check(load().pixels == portrait.pixels, "a later request can load the portrait again");
-        fs::create_directories(users / "Other/games/com.mojang/minecraftpe");
-        Check(load().pixels.empty(), "an ambiguous profile uses the bundled portrait");
-        fs::remove_all(root);
     }
 
     void TestKeyPromptFade()
@@ -3838,7 +3799,7 @@ namespace
         for (int dx : {1, 2, 3})
         {
             g_menuDirty = false;
-            MoveSlider(right - dx);
+            MoveMenuDrag(right - dx);
             const auto view = MenuView();
             Check(g_menuDirty && std::abs(view.progress[BlurStrength] - (1 - dx / blur.Travel())) < .0001f &&
                 view.values[BlurStrength] == L"8" && g_menuBlur == 8 && g_settingsRevision.load() == revision,
@@ -3852,7 +3813,7 @@ namespace
         UseFixtureMouse({MenuMouseEvent::Left, int(track.X), int(track.Y)});
         Check(MenuView().progress[BlurStrength] == 1 && g_menuBlur == 8 &&
             g_menuFeedback == L"Could not save bedrock-toolkit.ini", "failed saves retain the accepted position");
-        FinishSliderDrag();
+        FinishMenuDrag();
         g_toolkitConfigPath = config.Path();
         for (const auto interrupt : {CloseMenu, +[] { SuspendMenu(); }})
         {
@@ -3860,7 +3821,7 @@ namespace
             g_menuOpen.store(true);
             menupresent::drawing.store(true);
             UseFixtureMouse({MenuMouseEvent::Left, int(track.X), int(track.Y)});
-            MoveSlider(int(track.X) + 3);
+            MoveMenuDrag(int(track.X) + 3);
             Check(MenuView().progress[BlurStrength] > 0 && g_menuBlur == 0, "blur previews between steps");
             QueueMenuMouse({MenuMouseEvent::LeftUp, int(track.GetRight()), int(track.Y)});
             // A later click belongs to another gesture and must not supersede this release.
@@ -3898,6 +3859,7 @@ namespace
                 "returning by avatar preserves the scrolled outgoing Zoom view");
 
             ApplyMenuKey(VK_DOWN, true);
+            ApplyMenuKey(VK_LEFT, true);
             ApplyMenuKey(VK_APPS, true);
             Check(g_menuNavigation.page == Page::Zoom && !g_outgoingPage && g_menuScroll == scroll &&
                 g_menuScrollTarget == scroll, "keyboard reversal before repaint keeps the original rows");
@@ -3984,7 +3946,7 @@ namespace
             {
                 open(Page::Zoom, width, scroll);
                 returnToGrid();
-                if (request == Request::Keyboard) g_menuKeysPending = {VK_DOWN, VK_APPS};
+                if (request == Request::Keyboard) g_menuKeysPending = {VK_DOWN, VK_LEFT, VK_APPS};
                 else if (request == Request::Profile) queue(Settings, MenuMouseEvent::Left);
                 else queue(MenuZoom, MenuMouseEvent::Right);
                 if (presentedAfterQueue) PresentFixtureBitmap();
@@ -4024,7 +3986,7 @@ namespace
                 Check(g_menuNavigation.page == Page::Home && g_pageSlide.from == -1 &&
                     OutgoingMenuPage()->scroll == scroll,
                     "the avatar press starts a mirrored Home entrance");
-                g_menuKeysPending = {VK_DOWN, VK_APPS};
+                g_menuKeysPending = {VK_DOWN, VK_LEFT, VK_APPS};
                 DrainMenuKeys(true);
                 Check(g_menuNavigation.page == Page::Zoom && g_menuScroll == scroll &&
                     g_pageSlide.from == (presentedAfterQueue ? 0.f : .2f),
@@ -4168,7 +4130,7 @@ namespace
             g_menuEditing = true;
             clickZoom();
             g_menuEditing = false;
-            g_menuDrag = SliderDrag{BlurStrength, 0, 100, 0, 0};
+            g_menuDrag = MenuDrag{BlurStrength, 0, 100, 0, 0};
             clickZoom();
             Check(g_menuDrag.has_value(), "a stale Home click leaves an active slider grab intact");
             g_menuDrag.reset();
@@ -4207,7 +4169,7 @@ namespace
         for (const float offset : {0.f, .25f})
         {
             showZoom(offset);
-            g_menuKeysPending = {VK_RETURN, VK_RIGHT, VK_APPS};
+            g_menuKeysPending = {VK_RETURN, VK_DOWN, VK_DOWN, VK_APPS};
             DrainMenuKeys(true);
             Check(g_pendingNavigation && g_pendingNavigation->page == Page::Nametag &&
                 g_menuNavigation.page == Page::Home && g_pageSlide.from == -1 &&
@@ -4253,7 +4215,7 @@ namespace
                 !g_outgoingPage, "forced dismissal during reopen releases both layers immediately");
         }
         showZoom(0);
-        g_menuKeysPending = {VK_RETURN, VK_RIGHT, VK_APPS, VK_ESCAPE};
+        g_menuKeysPending = {VK_RETURN, VK_DOWN, VK_DOWN, VK_APPS, VK_ESCAPE};
         DrainMenuKeys(true);
         Check(!g_pendingNavigation && !g_menuOpen && menupresent::drawing,
             "closing a queued settings change cancels the destination");
@@ -4310,7 +4272,8 @@ namespace
                     Check(position && *position > 0 && *position < 1 && (*position > .5f) == target,
                         "the outgoing switch continues moving in its original direction");
                 }
-                g_menuKeysPending.push_back(VK_RIGHT);
+                g_menuKeysPending.push_back(VK_DOWN);
+                g_menuKeysPending.push_back(VK_DOWN);
                 g_menuKeysPending.push_back(VK_APPS);
                 DrainMenuKeys(true);
                 Check(g_menuNavigation.page == Page::Nametag && !g_pendingNavigation,
@@ -4335,8 +4298,10 @@ namespace
                 Check(g_switchesMoving && g_displayedPage->view.switchPosition[MenuNametagHud] == position,
                     "reopening the frozen frame preserves the switch position and tint");
                 paint(reopen + 44);
-                Check(!g_switchesMoving && g_displayedPage->view.switchPosition[MenuNametagHud] == float(target),
+                Check(g_displayedPage->view.switchPosition[MenuNametagHud] == float(target),
                     "the switch finishes after only its remaining time");
+                paint(reopen + 155);
+                Check(!g_switchesMoving, "navigation tint also settles after reversal");
                 CloseMenu();
             }
         }
@@ -4411,28 +4376,28 @@ namespace
         Check(g_menuDrag && g_menuDrag->control == MenuFirstFov, "the animated thumb accepts a press at its visible position");
         menuOpacity.store(1);
         g_displayedPage.reset();
-        MoveSlider(pressedX);
-        FinishSliderDrag(pressedX);
+        MoveMenuDrag(pressedX);
+        FinishMenuDrag(pressedX);
         Check(g_zoomConfig.firstPersonFov == initial, "a stationary grab during slide and scale preserves the exact value");
         menuOpacity.store(.25f);
         g_displayedPage = MenuPage{MenuView(), 0, .1f};
         g_menuVisibility = {0, 1, 0, 340};
         g_pageSlide = {1, 0, 0, 150};
         UseFixtureMouse({MenuMouseEvent::Left, pressedX, int(360 + (fov.track.Y - 360) * MenuScale(.25f))});
-        MoveSlider(pressedX + 4);
+        MoveMenuDrag(pressedX + 4);
         const auto movingProgress = MenuView().progress[MenuFirstFov];
         const auto movingValue = g_zoomConfig.firstPersonFov;
         Check(g_menuVisibility.At(ZoomTimeMs() + 500, true) == .25f && g_pageSlide.At(ZoomTimeMs() + 500) == .1f,
             "a held drag keeps the displayed thumb under the grab point beyond the original animation deadline");
-        MoveSlider(pressedX + 4);
+        MoveMenuDrag(pressedX + 4);
         Check(MenuView().progress[MenuFirstFov] == movingProgress && g_zoomConfig.firstPersonFov == movingValue,
             "a paused drag keeps its value");
-        MoveSlider(pressedX + 5);
+        MoveMenuDrag(pressedX + 5);
         const float expected = movingProgress + 1.f / (MenuScale(.25f) * fov.Travel());
         Check(std::abs(MenuView().progress[MenuFirstFov] - expected) < .0001f &&
             g_zoomConfig.firstPersonFov == SettingForRow(MenuFirstFov).SliderValue(expected),
             "one more pixel changes progress by one pixel after the pause");
-        FinishSliderDrag(pressedX + 5);
+        FinishMenuDrag(pressedX + 5);
         const auto releasedAt = g_menuVisibility.start;
         Check(g_menuVisibility.from == .25f && g_pageSlide.from == .1f &&
             g_menuVisibility.duration == 255 && g_menuVisibility.At(releasedAt + 200, true) < 1 &&
@@ -4444,7 +4409,7 @@ namespace
         UseFixtureMouse({MenuMouseEvent::Left, center, int(fov.track.Y)});
         Check(g_menuDrag && g_zoomConfig.firstPersonFov == 70 && MenuView().values[MenuFirstFov] == L"70",
             "track click applies FOV and updates its value box");
-        MoveSlider(0);
+        MoveMenuDrag(0);
         Check(g_zoomConfig.firstPersonFov == kZoomMinimumFov && MenuView().progress[MenuFirstFov] == 0,
             "a drag beyond the left end applies the minimum immediately");
         UseFixtureMouse({MenuMouseEvent::LeftUp, 1280, 0});
@@ -4474,15 +4439,15 @@ namespace
             "the last scrolled slider saves without changing its switch");
         const int x = int(smoothing.track.GetRight());
         UseFixtureMouse({MenuMouseEvent::Left, x, int(smoothing.track.Y)});
-        MoveSlider(x - 5);
+        MoveMenuDrag(x - 5);
         Check(MenuView().progress[MenuSmoothingStrength] < 1 && MenuView().values[MenuSmoothingStrength] == L"10" &&
             ReadZoomConfig(config.Path(), saved) && saved.cameraSmoothingStrength == 10,
             "smoothing moves within the saved step");
-        MoveSlider(x - int(std::lround(.2f * smoothing.Travel())));
+        MoveMenuDrag(x - int(std::lround(.2f * smoothing.Travel())));
         Check(MenuView().values[MenuSmoothingStrength] == L"8" && ReadZoomConfig(config.Path(), saved) &&
             saved.cameraSmoothingStrength == 8 && std::abs(MenuView().progress[MenuSmoothingStrength] - .8f) < .01f,
             "crossing a step updates the value without snapping the drag");
-        FinishSliderDrag();
+        FinishMenuDrag();
         Check(std::abs(MenuView().progress[MenuSmoothingStrength] - 7.f / 9) < .0001f,
             "interruption realigns the smoothing slider");
         g_menuNavigation.Move(0, -1);
@@ -7286,7 +7251,6 @@ int wmain(int argc, wchar_t** argv)
         TestMenuTabsAndPacks();
         std::fputs("Running menu navigation and overlay tests\n", stderr);
         TestIconMenu();
-        TestLocalPortrait();
         TestKeyPromptFade();
         TestHomeScroll();
         TestSuspendedMenuScroll();

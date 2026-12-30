@@ -8,7 +8,9 @@
 #include <vector>
 #ifdef VISUAL_ICON_MENU
 #include <sstream>
+#ifndef VISUAL_ORIGINAL_AVATAR
 #include "ClientMenuSkin.h"
+#endif
 #endif
 #include "ClientMenuPainter.h"
 #include "WarpSurface.h"
@@ -99,6 +101,9 @@ namespace
         view.navigation.Show(page);
         for (auto control : {MenuZoom, MenuDay, MenuBright, MenuNametag, MenuFps, MenuInEnabled, MenuOutEnabled})
             view.enabled[control] = true;
+#ifdef VISUAL_ORIGINAL_AVATAR
+        view.enabled[MenuNametag] = view.enabled[MenuFps] = view.enabled[MenuInEnabled] = false;
+#endif
         view.values[ActivationKey] = L"T";
 #ifdef VISUAL_ZOOM_SETTINGS
         view.enabled[MenuEaseOut] = true;
@@ -357,7 +362,8 @@ namespace
         if (scene == L"open-press")
         {
             HomeMotion motion;
-            const int tile = hit(start, MenuZoom);
+            hit(start, MenuZoom);
+            const int tile = MenuZoom;
             for (int ms = 16; ms <= int(openingMs * t); ms += 16)
             {
                 if (ms == 48) motion.Press(MenuZoom, ms);
@@ -368,7 +374,8 @@ namespace
         else if (scene == L"hover" || scene == L"press")
         {
             HomeMotion motion;
-            const int tile = hit(start, MenuZoom);
+            hit(start, MenuZoom);
+            const int tile = MenuZoom;
             for (int ms = 16; ms <= 160; ms += 16) motion.Advance(tile, ms);
             if (scene == L"press") motion.Press(MenuZoom, 160);
             else motion = {};
@@ -437,6 +444,12 @@ namespace
                 L"Off   /   Sky", L"Off   /   Stone", L"Off   /   Terrain", L"Off   /   Water"};
             view.packFocus = int(t * 8) + 1;
             view.canApply = true;
+#ifdef VISUAL_ORIGINAL_AVATAR
+            view.packActions.assign(view.packs.size(), true);
+            view.packActions[4] = false;
+            view.packEnabled.assign(view.packs.size(), false);
+            view.packEnabled[1] = view.packEnabled[3] = true;
+#endif
             view.navigation.packRows = int(view.packs.size());
         }
         if (scene == L"packs-invalid")
@@ -570,9 +583,13 @@ namespace
 #ifdef VISUAL_ICON_MENU
         if (scene == L"main-color") menu->blur = 0;
         if (scene == L"close" || scene == L"hud-close") menu->frozen.value.store(1);
+#ifdef VISUAL_ORIGINAL_AVATAR
+        menu->SetBlurMasks(Layout(width, height, view.navigation, scroll), view);
+#else
         const auto bounds = start.panel;
         menu->clip = D2D1::RoundedRect(D2D1::RectF(bounds.X, bounds.Y, bounds.GetRight(), bounds.GetBottom()),
             bounds.Height * .052f, bounds.Height * .052f);
+#endif
 #endif
         menu->bgra = size.Empty();
 #ifdef VISUAL_NOTICES
@@ -689,9 +706,23 @@ namespace
                     // During entry the game's moving mask can change even
                     // while the sharp pixels are held. Compare the aligned
                     // entrance and every frame during the stationary hold.
-                    if (elapsed == 600 || !frame)
+                    if (elapsed == 130)
+                    {
+                        // At fractional menu scale, direct-to-opaque sampling
+                        // rounds differently from a transparent surface. Compare
+                        // the combined surface to two independently composited
+                        // layers, keeping the same pixel tolerance and order.
+                        auto expected = surface.Render(menu, notice, 0, false, nullptr, time + frame, true);
+                        WarpSurface::Composite(expected, menu, {});
+                        WarpSurface::Composite(expected, {}, shown);
+                        Require(Differences(together, expected, tolerance) == 0,
+                            "The scaled Home surface changed retained banner composition");
+                    }
+                    else if (elapsed == 600 || !frame)
+                    {
                         Require(Differences(together, reference, tolerance) == 0,
                             "Home obscured or duplicated the retained notice");
+                    }
                     else
                     {
                         auto expected = surface.Render(menu, notice, 0, true, nullptr, time + frame, true);
@@ -732,11 +763,23 @@ namespace
                 const bool back = scene == L"return";
                 menu->background = size.Empty();
                 Gdiplus::Bitmap background(width, height, width * 4, PixelFormat32bppPARGB, menu->background.data());
-                const auto& incoming = back ? home : view;
+                auto& incoming = back ? home : view;
                 const Layout layout(width, height, incoming.navigation);
+#ifdef VISUAL_ORIGINAL_AVATAR
+                auto& source = back ? view : home;
+                SwitchMotion motion;
+                motion.Sample(source, 0);
+                motion.Sample(incoming, 0);
+                motion.Sample(incoming, t * 155);
+                menu->outgoing = size.Empty();
+                Gdiplus::Bitmap old(width, height, width * 4, PixelFormat32bppPARGB, menu->outgoing.data());
+                Require(painter.DrawContent(old, Layout(width,height,source.navigation), source), "Outgoing page failed");
+                menu->SetBlurMasks(layout, incoming);
+#else
                 const auto& p = layout.panel;
                 menu->clip = D2D1::RoundedRect(D2D1::RectF(p.X, p.Y, p.GetRight(), p.GetBottom()),
                     p.Height * .052f, p.Height * .052f);
+#endif
                 Require(painter.Draw(bitmap, layout, incoming, &background), "Page layers failed");
                 return surface.Render(menu, {}, PageOffset({back ? -1.f : 1.f, 0, 0, 150}, t * 150));
 #else
@@ -857,7 +900,7 @@ int wmain(int argc, wchar_t** argv)
         for (const auto& scene : scenes)
         {
             if (request != L"all" && request != scene) continue;
-#ifdef VISUAL_ICON_MENU
+#if defined(VISUAL_ICON_MENU) && !defined(VISUAL_ORIGINAL_AVATAR)
             if (scene == L"player")
             {
                 packs::Apartment apartment;

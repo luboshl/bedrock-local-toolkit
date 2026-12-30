@@ -200,7 +200,7 @@ namespace clientmenu
 
     inline const std::vector<Control>& Controls(Page page)
     {
-        static const std::vector<Control> home{Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, MenuPacks};
+        static const std::vector<Control> home{Avatar, MenuDay, MenuAutoReq, MenuFps, MenuBright, MenuNametag, MenuPacks, MenuSneak, MenuZoom};
         static const std::vector<Control> favorites{};
         static const std::vector<Control> packs{Avatar};
         static const std::vector<Control> autoReq{Avatar, AutoReqEnabled, RequeueDelay};

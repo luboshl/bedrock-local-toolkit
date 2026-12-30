@@ -1,0 +1,10 @@
+{
+  "name": "Bedrock Menu Studio",
+  "id": "bedrock-local-toolkit-menu-studio",
+  "api": "1.0.0",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "main": "code.js",
+  "ui": "assets.html",
+  "networkAccess": { "allowedDomains": ["none"] }
+}

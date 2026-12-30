@@ -1,0 +1,255 @@
+{
+  "Caption": {
+    "fonts": [
+      [
+        "Nunito",
+        "ExtraBold"
+      ],
+      [
+        "Nunito",
+        "Extra Bold"
+      ],
+      [
+        "Proxima Soft",
+        "Bold"
+      ],
+      [
+        "Arial Rounded MT Bold",
+        "Regular"
+      ],
+      [
+        "Inter",
+        "Bold"
+      ]
+    ],
+    "size": 20,
+    "lineHeight": {
+      "unit": "PIXELS",
+      "value": 24
+    }
+  },
+  "Small": {
+    "fonts": [
+      [
+        "Nunito",
+        "ExtraBold"
+      ],
+      [
+        "Nunito",
+        "Extra Bold"
+      ],
+      [
+        "Proxima Soft",
+        "Bold"
+      ],
+      [
+        "Arial Rounded MT Bold",
+        "Regular"
+      ],
+      [
+        "Inter",
+        "Bold"
+      ]
+    ],
+    "size": 26,
+    "lineHeight": {
+      "unit": "PIXELS",
+      "value": 31
+    }
+  },
+  "Classic": {
+    "fonts": [
+      [
+        "Nunito",
+        "ExtraBold"
+      ],
+      [
+        "Nunito",
+        "Extra Bold"
+      ],
+      [
+        "Proxima Soft",
+        "Bold"
+      ],
+      [
+        "Arial Rounded MT Bold",
+        "Regular"
+      ],
+      [
+        "Inter",
+        "Bold"
+      ]
+    ],
+    "size": 30,
+    "lineHeight": {
+      "unit": "PIXELS",
+      "value": 36
+    }
+  },
+  "Field": {
+    "fonts": [
+      [
+        "Nunito",
+        "ExtraBold"
+      ],
+      [
+        "Nunito",
+        "Extra Bold"
+      ],
+      [
+        "Proxima Soft",
+        "Bold"
+      ],
+      [
+        "Arial Rounded MT Bold",
+        "Regular"
+      ],
+      [
+        "Inter",
+        "Bold"
+      ]
+    ],
+    "size": 31,
+    "lineHeight": {
+      "unit": "PIXELS",
+      "value": 37
+    }
+  },
+  "Label": {
+    "fonts": [
+      [
+        "Nunito",
+        "ExtraBold"
+      ],
+      [
+        "Nunito",
+        "Extra Bold"
+      ],
+      [
+        "Proxima Soft",
+        "Bold"
+      ],
+      [
+        "Arial Rounded MT Bold",
+        "Regular"
+      ],
+      [
+        "Inter",
+        "Bold"
+      ]
+    ],
+    "size": 34,
+    "lineHeight": {
+      "unit": "PIXELS",
+      "value": 41
+    }
+  },
+  "Tab": {
+    "fonts": [
+      [
+        "Nunito",
+        "ExtraBold"
+      ],
+      [
+        "Nunito",
+        "Extra Bold"
+      ],
+      [
+        "Proxima Soft",
+        "Bold"
+      ],
+      [
+        "Arial Rounded MT Bold",
+        "Regular"
+      ],
+      [
+        "Inter",
+        "Bold"
+      ]
+    ],
+    "size": 35,
+    "lineHeight": {
+      "unit": "PIXELS",
+      "value": 42
+    }
+  },
+  "Module": {
+    "fonts": [
+      [
+        "Nunito",
+        "ExtraBold"
+      ],
+      [
+        "Nunito",
+        "Extra Bold"
+      ],
+      [
+        "Proxima Soft",
+        "Bold"
+      ],
+      [
+        "Arial Rounded MT Bold",
+        "Regular"
+      ],
+      [
+        "Inter",
+        "Bold"
+      ]
+    ],
+    "size": 38,
+    "lineHeight": {
+      "unit": "PIXELS",
+      "value": 46
+    }
+  },
+  "Heading": {
+    "fonts": [
+      [
+        "Nunito",
+        "ExtraBold"
+      ],
+      [
+        "Nunito",
+        "Extra Bold"
+      ],
+      [
+        "Proxima Soft",
+        "Bold"
+      ],
+      [
+        "Arial Rounded MT Bold",
+        "Regular"
+      ],
+      [
+        "Inter",
+        "Bold"
+      ]
+    ],
+    "size": 44,
+    "lineHeight": {
+      "unit": "PIXELS",
+      "value": 53
+    }
+  },
+  "Pixel": {
+    "fonts": [
+      [
+        "Mojangles",
+        "Regular"
+      ],
+      [
+        "Space Mono",
+        "Bold"
+      ],
+      [
+        "Inter",
+        "Bold"
+      ]
+    ],
+    "size": 29,
+    "lineHeight": {
+      "unit": "PIXELS",
+      "value": 35
+    }
+  }
+}

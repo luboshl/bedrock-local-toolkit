@@ -105,11 +105,18 @@ competing edits or continuously sync files.
 
 The export covers the supplied hierarchy, style values, supported geometry and
 Auto Layout spacing, text, variant choices, nested control values and image slots.
+Replace an image in its original fill position. The lake and avatar use the first
+fill and the Classic background tile uses the second. Moving or duplicating an
+image, including moving it to a stroke, prevents export. Import and Update reject
+files with misplaced images before changing the document.
+
 For the shared lake background, use the same image on Home and Zoom settings.
 To replace it, select **Home** and **Zoom settings** together. If the update
 would leave different images, the plugin stops before changing any selection.
 You can rename the Zoom label, arrow and Home link layers in the main components.
 Import reconnects those links even when two layers have the same display name.
+When Update changes a row or navigation variant, it carries the existing links
+on those buttons to the new variant.
 
 Installed fonts can vary by computer. The plugin tries the selected face and its
 fallbacks, including Inter Bold.

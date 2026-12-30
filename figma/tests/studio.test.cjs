@@ -240,6 +240,68 @@ test('A conflicting lake is rejected before selected writes and can be applied t
   await f.run('update',next,['screens/Home']);
 });
 
+test('Import and Update reject misplaced or misnamed images before any writes',async () => {
+  const blank=fixture(), live=await legacyFixture();
+  const before=(await live.run('export')).model;
+  const classic=Object.keys(design.screens)[2];
+  const solid={type:'SOLID',color:{r:0,g:0,b:0},opacity:0.1};
+  for (const [screen,change] of [
+    ['Home',bg=>bg.fills.unshift(solid)],
+    ['Home',bg=>bg.fills.push(bg.fills[0])],
+    ['Home',bg=>bg.strokes=[bg.fills[0]]],
+    ['Zoom settings',bg=>bg.fills[0].imageHash='avatar'],
+    [classic,bg=>bg.fills.reverse()],
+    [classic,bg=>bg.fills[1].imageHash='lake'],
+    ['Home',(bg,m)=>m.screens.Home.fills=bg.fills],
+    ['Home',(bg,m)=>m.components.Avatar.fills.unshift(solid)]
+  ]) {
+    const next=structuredClone(design);
+    next.colors.Cyan=['FF0000',1];
+    change(child(next.screens[screen],'Background'),next);
+    await blank.run('import',next,[],/image slot/i);
+    assert.equal(blank.root.children.length,1);
+    assert.equal(Object.keys(blank.styles).length,0);
+    await live.run('update',next,['colors/Cyan','components/Avatar','screens/'+screen],/image slot/i);
+    assert.ok(Object.values(live.nodes).every(n=>!n.getPluginData(tag)));
+    assert.deepEqual((await live.run('export')).model,before);
+  }
+});
+
+test('A misplaced image on the unchecked lake background stops a partial update',async () => {
+  const f=await legacyFixture();
+  const [home,zoom]=f.figma.currentPage.children;
+  const background=find(zoom,'Background');
+  background.fills.unshift({type:'SOLID',color:{r:0,g:0,b:0},opacity:0.1});
+  const next=structuredClone(design);
+  next.colors.Cyan=['FF0000',1];
+  next.screens.Home.name='Changed';
+  await f.run('update',next,['screens/Home','colors/Cyan'],/image slot.*Zoom settings/i);
+  assert.equal(home.name,'Home');
+  assert.equal(style(f,'Cyan').paints[0].color.b,250/255);
+  assert.ok(Object.values(f.nodes).every(n=>!n.getPluginData(tag)));
+  await f.run('update',null,['screens/Zoom settings']);
+  await f.run('export');
+});
+
+test('Valid image positions allow extra solids and retain the Classic tile at index one',async () => {
+  const f=fixture(), next=structuredClone(design);
+  await f.run('import');
+  const classic=Object.keys(next.screens)[2];
+  const solid={type:'SOLID',color:{r:0,g:0,b:0},opacity:0.1};
+  child(next.screens.Home,'Background').fills.push(solid);
+  child(next.screens[classic],'Background').fills[0]=solid;
+  next.images.tile=design.images.avatar;
+  await f.run('update',next,['screens/Home','screens/'+classic]);
+  const {model}=await f.run('export');
+  for (const name of ['Home',classic]) {
+    assert.deepEqual(child(model.screens[name],'Background').fills,child(next.screens[name],'Background').fills);
+  }
+  assert.equal(model.images.tile,next.images.tile);
+  const other=fixture();
+  await other.run('import',model);
+  assert.deepEqual((await other.run('export')).model,model);
+});
+
 test('Renamed and duplicate click layer names round-trip with the original destinations',async () => {
   const f=fixture();
   await f.run('import');
@@ -271,6 +333,55 @@ test('Renamed and duplicate click layer names round-trip with the original desti
   }
   assert.deepEqual((await other.run('export')).model,model);
 });
+
+for (const legacy of [false,true]) {
+  test((legacy?'Legacy':'Tagged')+' screen swaps retain navigation on renamed click layers in both directions',async () => {
+    const f=legacy ? await legacyFixture() : fixture();
+    if (!legacy) await f.run('import');
+    const [home,zoom,classic]=f.figma.currentPage.children;
+    const back=find(zoom,'Back to Home');
+    const original=back.reactions;
+    for (const [screen,name,variant,indexes,destination] of [
+      [home,'Zoom','Off',[0,3],zoom],
+      [zoom,'Navigation','Favorites',[5],home],
+      [classic,'Navigation','Home',[0],home]
+    ]) {
+      const instance=find(screen,name);
+      const next=structuredClone(design);
+      const sourceScreen=next.screens[screen.name];
+      const spec=screen===home ? zoomRow(next) :
+        child(screen===zoom ? child(sourceScreen,'Midnight panel') : sourceScreen,name);
+      const initial=spec.variant;
+      spec.variant=variant;
+      const family=find(f.root,spec.component);
+      for (const parent of [instance,...family.children]) {
+        for (const i of indexes) parent.children[i].name='Same name';
+        parent.children[screen===home ? 2 : 1].name='Same name';
+      }
+      const first=instance.children[indexes[0]];
+      const custom=structuredClone(first.reactions[0]);
+      custom.trigger={type:'ON_HOVER'};
+      custom.actions[0].destinationId=classic.id;
+      await first.setReactionsAsync([...first.reactions,custom]);
+      for (const source of [next,null,next,next]) {
+        await f.run('update',source,['screens/'+screen.name]);
+        assert.equal(find(screen,name),instance);
+        assert.equal(instance.componentProperties[next.components[spec.component].property].value,
+          source ? variant : initial);
+        for (const i of indexes) {
+          const reactions=instance.children[i].reactions;
+          assert.equal(reactions?.[0].actions[0].navigation,'NAVIGATE');
+          assert.equal(reactions[0].actions[0].destinationId,destination.id);
+          assert.equal(reactions.length,i===indexes[0] ? 2 : 1);
+        }
+        assert.deepEqual(instance.children[indexes[0]].reactions[1],custom);
+        assert.equal(instance.children[screen===home ? 2 : 1].reactions,undefined);
+        if (screen===home) assert.equal(find(instance,'Enabled').reactions[0].actions[0].navigation,'CHANGE_TO');
+        assert.equal(back.reactions,original);
+      }
+    }
+  });
+}
 
 test('Foundations updates only uniquely tagged samples, including color captions',async () => {
   const f=fixture();

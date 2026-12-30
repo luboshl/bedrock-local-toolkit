@@ -20,14 +20,21 @@ function sameKeys(data, reference, path) {
   check(record(data) && keys(data).length === keys(reference).length &&
     keys(reference).every(k => own(data, k)), 'Unexpected or missing keys in ' + path + '.');
 }
-function validatePaints(paints, model, where) {
+function imageSlot(base, index) {
+  const paint = base && base[index];
+  return paint && paint.type === 'IMAGE' && paint.imageHash;
+}
+function validatePaints(paints, base, where) {
   check(Array.isArray(paints), where);
-  for (const p of paints) {
+  for (let i=0; i<paints.length; i++) {
+    const p = paints[i];
     if (p.type === 'SOLID') {
       check(alpha(p.color.r) && alpha(p.color.g) && alpha(p.color.b) &&
         (p.opacity === undefined || alpha(p.opacity)), where);
     } else if (p.type === 'IMAGE') {
-      check(own(model.images, p.imageHash) && ['FILL', 'FIT', 'TILE', 'CROP'].includes(p.scaleMode), where);
+      const key = imageSlot(base,i);
+      check(key && p.imageHash === key, where + ' / unsupported image slot at index ' + i);
+      check(['FILL', 'FIT', 'TILE', 'CROP'].includes(p.scaleMode), where);
     } else {
       check(p.type === 'GRADIENT_LINEAR' && Array.isArray(p.gradientStops) && p.gradientStops.length >= 2 &&
         p.gradientStops.every(stop => alpha(stop.position) && ['r','g','b','a'].every(k => alpha(stop.color[k]))) &&
@@ -123,8 +130,8 @@ function validate(model) {
     if (own(s,'visible')) check(typeof s.visible === 'boolean', error);
     if (s.fill) check(own(model.colors,s.fill), error);
     if (s.effect) check(own(model.effects,s.effect), error);
-    if (s.fills) validatePaints(s.fills, model, error);
-    if (s.strokes) validatePaints(s.strokes, model, error);
+    if (s.fills) validatePaints(s.fills, base.fills, error + ' / fills');
+    if (s.strokes) validatePaints(s.strokes, base.strokes, error + ' / strokes');
     if (s.type === 'INSTANCE') {
       const component = model.components[s.component];
       check(component.variants ? own(component.variants,s.variant) : !s.variant, error);
@@ -304,14 +311,41 @@ function geometry(n,s) {
   if (s.y !== undefined) n.y = s.y;
 }
 
+// Version 1 link keys identify slots by their original name in each variant.
+// Untagged instances follow the bundled child order, even after a rename.
+function linkLayer(instance,component,variant,key) {
+  const base = master(bundled,component,variant);
+  check(base,'Unexpected variant on ' + instance.name);
+  const index = base.children.findIndex(c => c.name === key);
+  const spec = base.children[index];
+  const id = scope('components',component) + '/' + variant + '/' + spec.slot;
+  const children = instance.children;
+  const tagged = children.filter(c => c.getPluginData(tag) === id);
+  const layer = tagged.length ? unique(tagged,id) :
+    children.length === base.children.length && children[index];
+  check(layer && layer.type === (spec.type === 'SVG' ? 'FRAME' : spec.type),'Missing prototype layer ' + id);
+  return layer;
+}
 async function applyLayer(ctx, n, s, creating) {
   const styles = ctx.styles;
   if (s.type === 'INSTANCE') {
     const set = ctx.model.components[s.component];
+    // A swap can replace the instance children. Save the actual screen
+    // reactions before changing the variant, including local edits.
+    const previous = !creating && s.links && n.componentProperties[set.property].value;
+    const links = previous && previous !== s.variant ? keys(s.links).map(key => ({
+      key, reactions: linkLayer(n,s.component,previous,key).reactions || []
+    })) : [];
     const changed = !creating && set.variants && properties(n,{ [set.property]: s.variant });
     if (creating && s.scale) n.rescale(s.scale);
     properties(n,s.properties,changed);
     await applyNested(ctx.model,n,s,creating);
+    for (const {key,reactions} of links) {
+      const layer = linkLayer(n,s.component,s.variant,key);
+      const current = layer.reactions || [];
+      const missing = reactions.filter(r => !current.some(c => JSON.stringify(c) === JSON.stringify(r)));
+      if (missing.length) await layer.setReactionsAsync([...current,...missing]);
+    }
   } else if (s.type === 'SVG') {
     if (own(styles.colors,s.color)) {
       const style = styles.colors[s.color].id;
@@ -378,13 +412,8 @@ async function draw(ctx,parent,s,id) {
   await applyLayer(ctx,n,s,true);
   for (const child of s.children || []) await draw(ctx,n,child,id + '/' + child.slot);
   if (s.target && s.type !== 'COMPONENT') ctx.links.push([n,s.target]);
-  // Version 1 link keys refer to the original direct child slots. Fresh
-  // instances follow the validated master order even with duplicate names.
   for (const k of keys(s.links || {})) {
-    const base = master(bundled,s.component,s.variant);
-    const slot = base.children.find(c => c.name === k).slot;
-    const children = master(ctx.model,s.component,s.variant).children;
-    ctx.links.push([n.children[children.findIndex(c => c.slot === slot)],s.links[k]]);
+    ctx.links.push([linkLayer(n,s.component,s.variant,k),s.links[k]]);
   }
   return n;
 }
@@ -673,7 +702,7 @@ async function readPaints(ctx,paints,base) {
   for (let i=0; i<result.length; i++) {
     const p = result[i];
     if (p.type !== 'IMAGE') continue;
-    const key = base && base[i] && base[i].imageHash;
+    const key = imageSlot(base,i);
     check(key && p.imageHash, 'Only the bundled image slots support image fills.');
     check(!ctx.hashes[key] || ctx.hashes[key] === p.imageHash, 'Different fills share the image slot ' + key + '.');
     if (!ctx.hashes[key]) {
@@ -787,16 +816,21 @@ function checkLake(ctx,selected) {
     const id = scope('screens',name);
     const screen = bundled.screens[name];
     const base = screen.children.find(c => c.slot === 'background');
-    let paint;
+    let paints = [];
     if (selected.has(id)) {
       const spec = ctx.model.screens[name].children.find(c => c.slot === base.slot);
-      if (!spec.fill && spec.fills) paint = paintsWithHashes(spec.fills,ctx.images)[0];
+      if (!spec.fill && spec.fills) paints = paintsWithHashes(spec.fills,ctx.images);
     } else {
       const frame = locate(ctx.screens,id,screen.name,screen.type,ctx.legacy);
       const background = locate(frame,id + '/' + base.slot,base.name,base.type,ctx.legacy);
-      if (!background.fillStyleId) paint = background.fills[0];
+      if (!background.fillStyleId) paints = background.fills;
     }
-    if (paint && paint.type === 'IMAGE') hashes.add(paint.imageHash);
+    for (let i=0; i<paints.length; i++) {
+      if (paints[i].type !== 'IMAGE') continue;
+      check(imageSlot(base.fills,i) === 'lake' && paints[i].imageHash,
+        'Unsupported image slot in ' + name + ' background at index ' + i);
+      hashes.add(paints[i].imageHash);
+    }
   }
   check(hashes.size <= 1, 'The lake image is shared. Select Home and Zoom settings together or use the same bitmap on both screens.');
 }

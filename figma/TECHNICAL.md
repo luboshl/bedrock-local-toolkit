@@ -80,9 +80,10 @@ A representative instance in the right column of Home looks like this.
 }
 ```
 
-- A child `slot` is a stable identifier within its parent. Import resolves
-  version 1 `links` keys against the bundled variant, then uses the matching
-  slot's position in the newly created instance. Text bindings use layer tags.
+- A child `slot` is a stable identifier within its parent. Import and Update
+  resolve version 1 `links` keys against the bundled variant. They use the
+  corresponding child tag or the bundled child position for untagged instances.
+  Text bindings use layer tags.
   Renaming a click layer or repeating a display name preserves its destination.
   The bundled hierarchy defines the supported slots, order, node types, component
   families and variant names. Structural changes require updating the bundled
@@ -101,6 +102,10 @@ A representative instance in the right column of Home looks like this.
   and paints. Auto Layout controls child positions. An image paint's `imageHash`
   in JSON is a portable slot name. The plugin obtains a real hash from Figma
   when it writes the paint. Export reads the actual bytes from each used slot.
+  Image paints must match the bundled layer, paint list, zero-based index
+  and slot name. The lake and avatar use `fills[0]` and the Classic tile uses
+  `fills[1]`. Other positions can hold supported non-image paints. Import and
+  Update check the complete input against these slots before writing.
 - The component list in the **bundled** model is in dependency order. A master
   must exist before a later master can instantiate it. Navigation is wired after
   the screens exist. State changes use `CHANGE_TO`, screen links use `NAVIGATE`.
@@ -131,7 +136,8 @@ the same portable image slot in one export.
 **Update** validates a complete input, then resolves the checked targets and
 required fonts before writing. For the shared `lake` slot it compares the
 incoming image hashes for checked backgrounds with the live hashes for unchecked
-backgrounds. A conflict stops the operation before any style or layer write.
+backgrounds. A conflict or misplaced background image stops the operation
+before any style or layer write.
 It applies supported properties to existing nodes,
 preserving their Figma IDs, prototype links and extra children. Selecting a set
 updates all its variants. Selecting a screen applies its instance values using
@@ -141,6 +147,9 @@ applies explicit source overrides on top. If the live variant cannot show a
 supplied text binding, Update uses the source child variant. An explicit nested
 variant takes precedence. Import and Update set the variant first and reapply
 active text after a swap, even when the previous property value matches.
+Before swapping a linked Module row, Header or Classic dock, Update reads the
+live reactions on the linked children. It restores missing reactions on the
+corresponding children of the new variant and keeps reactions already present.
 If a variant-only override activates a binding absent from the local master,
 the text follows the property value Figma supplies after the swap.
 Update leaves unrelated overrides alone.
@@ -169,8 +178,9 @@ There is no background sync or general three-way merge.
   Extra children in managed frames are counted and skipped. Unmanaged pages,
   gallery edits, layer reordering and custom prototype edits are outside the model.
 - The SVG path table describes imported artwork. Export does not reverse-engineer
-  modified vectors. Update does not rebuild vector paths, navigation, component
-  property schemas or instance scale. Import into a new draft for those changes.
+  modified vectors. Update does not rebuild vector paths, recreate deleted
+  links, change component property schemas or rescale instances. Import into
+  a new draft for those changes.
 - Validation catches unsupported versions, incompatible hierarchies, invalid
   references and common invalid values. Figma still validates native properties
   at write time. Calls are asynchronous. A runtime failure can leave partial
@@ -181,7 +191,8 @@ There is no background sync or general three-way merge.
 
 [Document tests](tests/studio.test.cjs) run the shipped JavaScript in a Node VM
 against a [Figma API double](tests/fixture.cjs). They cover blank-file protection,
-prototype wiring after renames, a manual-edit round trip, selective updates,
+prototype wiring after renames and variant swaps in tagged and legacy files,
+image slot validation, a manual-edit round trip, selective updates,
 nested defaults, visible Field and Keycap text after variant changes, conflicting
 backgrounds, sample identities, invalid data, duplicate targets and repeated
 updates of renamed legacy layers. The [panel test](tests/panel.test.cjs)

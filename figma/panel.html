@@ -51,6 +51,7 @@ footer{margin-top:auto;display:grid;gap:10px}
 <script>
 const $ = id => document.getElementById(id);
 const bundled = JSON.parse($('design').textContent);
+const maxFileBytes = 16000000;
 const help = {
   import:'Create three pages in a new Design file with one empty page. Choose a previous export or start with the bundled design.',
   export:'Read the current styles, components and screens. Save a portable JSON file including the images. Extra layers and custom prototype edits are outside the export. Keep a Figma copy as your full backup.',
@@ -78,6 +79,7 @@ function lock(value) {
 function clearDownload() {
   if (url) URL.revokeObjectURL(url);
   url = null;
+  $('download').removeAttribute('href');
   $('download').hidden = true;
   $('show').hidden = $('copy').hidden = true;
   $('copy').value = '';
@@ -126,7 +128,7 @@ $('file').onchange = async () => {
   if (!file) return;
   lock(true);
   try {
-    if (file.size > 16000000) throw Error('This file exceeds 16 MB.');
+    if (file.size > maxFileBytes) throw Error('This file exceeds 16 MB.');
     const data = JSON.parse(await file.text());
     if (!data || data.schemaVersion !== 1) throw Error('Choose a Menu Studio JSON export, version 1.');
     source(data,file.name);
@@ -146,9 +148,13 @@ window.onmessage = event => {
   lock(false);
   if (m.action === 'download') {
     const text = JSON.stringify(m.model,null,2) + '\n';
+    const blob = new Blob([text],{type:'application/json'});
+    if (blob.size > maxFileBytes) {
+      status('This export exceeds 16 MB (16,000,000 bytes). Use smaller images, then click Prepare JSON again.',true);
+      return;
+    }
     $('copy').value = text;
     $('show').hidden = false;
-    const blob = new Blob([text],{type:'application/json'});
     url = URL.createObjectURL(blob);
     $('download').href = url;
     $('download').hidden = false;

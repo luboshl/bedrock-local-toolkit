@@ -7,7 +7,8 @@ const { html,design,fixture } = require('./fixture.cjs');
 function panel() {
   const inputs = [], elements = {};
   const create = tag => {
-    const element = {tag,setAttribute(){},append(){},appendChild(){},classList:{toggle(){}}};
+    const element = {tag,setAttribute(){},removeAttribute(name){delete this[name];},
+      append(){},appendChild(){},classList:{toggle(){}}};
     if(tag==='input') inputs.push(element);
     return element;
   };
@@ -20,11 +21,54 @@ function panel() {
   };
   let message,download;
   const window = {};
-  const url = {createObjectURL(blob){download=blob;return 'blob:test';},revokeObjectURL(){}};
+  const url = {createObjectURL(blob){download=blob;return 'blob:test';},revokeObjectURL(){download=undefined;}};
   const parent = {postMessage:m=>{message=structuredClone(m.pluginMessage);}};
   vm.runInNewContext(html.split('<script>')[1].split('</script>')[0],{document,window,Blob,URL:url,parent});
   return {e:elements,inputs,window,message:()=>message,download:()=>download};
 }
+
+test('Packaged panel enforces the same UTF-8 byte limit in both directions and recovers',async () => {
+  const ui=panel(),e=ui.e;
+  const limit=16000000;
+  const model={schemaVersion:1,name:'Zoom • 25°',padding:''};
+  model.padding='a'.repeat(limit-Buffer.byteLength(JSON.stringify(model,null,2)+'\n'));
+  function prepare(data) {
+    e.run.onclick();
+    ui.window.onmessage({data:{pluginMessage:{action:'download',model:data}}});
+  }
+  e.export.onclick();
+  prepare(model);
+  const exact=ui.download();
+  assert.equal(exact.size,limit);
+  assert.equal(e.download.hidden,false);
+  assert.equal(e.show.hidden,false);
+  assert.equal(Buffer.byteLength(e.copy.value),limit);
+  const over={...model,padding:model.padding+'a'};
+  prepare(over);
+  assert.match(e.status.textContent,/16 MB.*smaller images/i);
+  assert.equal(ui.download(),undefined);
+  assert.equal(e.download.href,undefined);
+  assert.equal(e.download.hidden,true);
+  assert.equal(e.show.hidden,true);
+  assert.equal(e.copy.hidden,true);
+  assert.equal(e.copy.value,'');
+  assert.equal(e.run.disabled,false);
+  prepare(design);
+  assert.equal(e.download.hidden,false);
+  assert.equal(e.show.hidden,false);
+  assert.equal(e.copy.value,await ui.download().text());
+  assert.match(e.status.textContent,/Ready/);
+  for (const action of ['import','update']) {
+    e[action].onclick();
+    e.file.files=[{name:action+'.json',size:exact.size,text:()=>exact.text()}];
+    await e.file.onchange();
+    assert.equal(e.filename.textContent,action+'.json');
+    e.file.files=[{name:'too-big.json',size:limit+1,text:()=>assert.fail('Oversized file read')}];
+    await e.file.onchange();
+    assert.match(e.status.textContent,/Source unchanged.*16 MB/);
+    assert.equal(e.filename.textContent,action+'.json');
+  }
+});
 
 test('Packaged panel exports a Blob, reads it back and sends a scoped update',async () => {
   const f=fixture(),ui=panel(),e=ui.e;

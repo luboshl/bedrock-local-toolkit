@@ -13,8 +13,13 @@ function fixture() {
   class Node {
     constructor(type) {
       Object.assign(this,{ type,id:String(++id),children:[],tags:{},width:24,height:24,
-        x:0,y:0,visible:true,opacity:1,cornerRadius:0,strokes:[],fills:[],clipsContent:false,componentProperties:{} });
+        x:0,y:0,visible:true,cornerRadius:0,strokes:[],fills:[],clipsContent:false,componentProperties:{} });
       nodes[this.id] = this;
+    }
+    get opacity() { return this.localOpacity ?? this.main?.opacity ?? 1; }
+    set opacity(value) { this.localOpacity=value; }
+    get overrides() {
+      return this.localOpacity===undefined ? [] : [{id:this.id,overriddenFields:['opacity']}];
     }
     appendChild(n) {
       if (n.parent) n.parent.children = n.parent.children.filter(c => c !== n);
@@ -69,6 +74,7 @@ function fixture() {
       const n=this.copy();
       n.type='INSTANCE';
       n.main=this;
+      delete n.localOpacity;
       if (this.parent.type==='COMPONENT_SET') {
         const [k,v]=this.name.split('=');
         n.componentProperties=structuredClone(this.parent.componentProperties);

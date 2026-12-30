@@ -77,6 +77,60 @@ test('Edited layer, variant, nested controls, type, color, effect and bitmap rou
   function zoomRowAfterRename(m) { return child(child(child(m.screens.Home,'My glass'),'Right column'),'Zoom'); }
 });
 
+test('Direct instance opacity round-trips and applies only to checked targets',async () => {
+  const f=fixture();
+  await f.run('import');
+  const [home,zoom]=f.figma.currentPage.children;
+  const row=find(home,'Zoom'), setting=find(zoom,'Third-person FOV');
+  const master=find(find(f.root,'Module row'),'State=On');
+  master.opacity=0.6;
+  setting.opacity=0.3;
+  for (const opacity of [0.5,0,1,0.6,0.7]) {
+    if (opacity===0.7) {
+      const next=structuredClone(design);
+      zoomRow(next).opacity=opacity;
+      field(next).opacity=0.9;
+      await f.run('update',next,['screens/Home']);
+    } else row.opacity=opacity;
+    assert.equal(row.opacity,opacity);
+    assert.equal(setting.opacity,0.3);
+    const {model}=await f.run('export');
+    assert.equal(zoomRow(model).opacity,opacity);
+    assert.equal(field(model).opacity,0.3);
+    const other=fixture();
+    await other.run('import',model);
+    const copy=find(other.figma.currentPage.children[0],'Zoom');
+    assert.equal(copy.opacity,opacity);
+    copy.main.opacity=0.2;
+    assert.equal(copy.opacity,opacity);
+    assert.equal(zoomRow((await other.run('export')).model).opacity,opacity);
+    copy.opacity=0.4;
+    await other.run('update',model,['screens/Home']);
+    assert.equal(copy.opacity,opacity);
+  }
+});
+
+test('Omitted instance opacity preserves inheritance and existing local edits',async () => {
+  const f=fixture();
+  await f.run('import');
+  const row=find(f.figma.currentPage.children[0],'Zoom');
+  assert.equal(zoomRow((await f.run('export')).model).opacity,undefined);
+  row.main.opacity=0.65;
+  assert.equal(row.opacity,0.65);
+  const {model}=await f.run('export');
+  assert.equal(zoomRow(model).opacity,undefined);
+  const other=fixture();
+  await other.run('import',model);
+  const copy=find(other.figma.currentPage.children[0],'Zoom');
+  assert.equal(copy.opacity,0.65);
+  await other.run('update',model,['screens/Home']);
+  copy.main.opacity=0.8;
+  assert.equal(copy.opacity,0.8);
+  copy.opacity=0.2;
+  await other.run('update',model,['screens/Home']);
+  assert.equal(copy.opacity,0.2);
+});
+
 test('Update changes only checked targets in place, preserving IDs and extra layers',async () => {
   const f = fixture();
   await f.run('import');

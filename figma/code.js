@@ -678,6 +678,9 @@ function values(model,n,spec) {
 }
 function readInstance(model,n,s) {
   const set = model.components[s.component], p = values(model,n,s);
+  // Keep direct overrides, including 1 on a translucent master. An inherited
+  // opacity must stay unset so the recipient's component can still control it.
+  if (n.overrides.some(o => o.id === n.id && o.overriddenFields.includes('opacity'))) s.opacity = n.opacity;
   if (set.variants) {
     s.variant = p[set.property];
     check(own(set.variants,s.variant),'Unexpected variant on ' + n.name);

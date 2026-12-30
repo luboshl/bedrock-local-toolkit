@@ -71,6 +71,12 @@ Change the slider preset separately to show a matching position.
    computer, install the plugin and use **Import → Choose JSON…** in an empty draft,
    or use **Update** in an existing Menu Studio design.
 
+Import, Export and Update share a limit of **16 MB (16,000,000 bytes)** per
+UTF-8 JSON file, including the images. If you see the
+[export size warning](previews/panel-export-limit.png), replace large images
+with smaller versions in the design and click **Prepare JSON** again. The panel
+offers download and copy only when the file fits.
+
 For example, one person can edit the Home labels, export the result and send it
 to the other person. The recipient can load that JSON in **Update**, check only
 **Screens → Home** and keep their own Zoom settings.
@@ -105,6 +111,11 @@ competing edits or continuously sync files.
 
 The export covers the supplied hierarchy, style values, supported geometry and
 Auto Layout spacing, text, variant choices, nested control values and image slots.
+Opacity set directly on an instance is saved, including fully transparent and
+fully opaque values. Instances that inherit opacity continue to follow their
+main component on import. If the file omits an instance's opacity, Update
+leaves its current opacity setting alone.
+
 Replace an image in its original fill position. The lake and avatar use the first
 fill and the Classic background tile uses the second. Moving or duplicating an
 image, including moving it to a stroke, prevents export. Import and Update reject

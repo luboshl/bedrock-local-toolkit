@@ -64,7 +64,11 @@ The plugin has no access to the repository and does not commit changes.
 A portable file contains `schemaVersion: 1` and seven objects named after the
 source files. Every import and update expects the complete file, including images.
 A panel selection is a separate list of strings such as `colors/Cyan`,
-`components/Switch` or `screens/Home`. The UI limits chosen files to 16 MB.
+`components/Switch` or `screens/Home`. The UI accepts up to 16,000,000 bytes
+for both input and output. Import and Update check `File.size` before reading.
+Export checks `Blob.size` after UTF-8 encoding the formatted JSON with its
+trailing newline. Each run revokes the prior download and clears the copy
+field. Oversized exports leave both options hidden and allow a retry.
 
 A representative instance in the right column of Home looks like this.
 
@@ -130,8 +134,13 @@ supported live layers into a fresh copy of the bundled model. It reads linked
 colors, font faces, sizes, line heights, supported effects, geometry, visibility,
 uniform radii, supported paints and strokes, spacing, text, instance choices
 and nested overrides. It validates the result before returning it to the UI.
-It does not annotate, rebuild or select objects. Different bitmaps cannot occupy
-the same portable image slot in one export.
+Export does not annotate, rebuild or select objects. Different bitmaps cannot
+occupy the same portable image slot in one export.
+
+For managed instance layers, Export reads the instance's own `opacity` entry
+in `overrides`. An explicit value from 0 to 1 is portable even when it matches
+the current master. Inherited opacity is omitted. Import and Update write
+instance opacity only when the source includes it.
 
 **Update** validates a complete input, then resolves the checked targets and
 required fonts before writing. For the shared `lake` slot it compares the
@@ -192,12 +201,14 @@ There is no background sync or general three-way merge.
 [Document tests](tests/studio.test.cjs) run the shipped JavaScript in a Node VM
 against a [Figma API double](tests/fixture.cjs). They cover blank-file protection,
 prototype wiring after renames and variant swaps in tagged and legacy files,
-image slot validation, a manual-edit round trip, selective updates,
-nested defaults, visible Field and Keycap text after variant changes, conflicting
+image slot validation, direct and inherited opacity, a manual-edit round trip,
+selective updates, nested defaults, visible Field and Keycap text after
+variant changes, conflicting
 backgrounds, sample identities, invalid data, duplicate targets and repeated
 updates of renamed legacy layers. The [panel test](tests/panel.test.cjs)
 runs the packaged UI script against a small DOM double and exercises its JSON
-download and selection messages.
+download and selection messages, the exact UTF-8 size limit and recovery
+after an oversized export.
 
 Offline tests do not verify Figma Desktop's sandbox, actual font metrics,
 layout engine, native file dialogs or undo history. For a live acceptance check

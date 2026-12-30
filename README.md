@@ -41,11 +41,13 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
 Press the menu key (default **6**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
-The menu fades and scales into view with a larger version of the Settings avatar. The Windows hand pointer marks clickable controls.
-Settings fade in from the right over a fixed panel. Home returns from the left. Switches animate as you change them.
-Use **HOME** for all modules, **FAVORITES** for the empty favorites page and **SETTINGS** for global settings. Favorites has no selectable controls. Click another tab to leave it. Tab advances to Settings unless you assigned it as the menu shortcut. Left-click a module or its square to toggle it. Right-click Zoom, Nametag, FPS, Toggle Sneak or Auto RQ to open the corresponding settings. The centered avatar also opens general settings and the small avatar returns Home. Scroll over the grid or list to see more rows. The hotbar keeps its slot.
+The glass panel bounces into place and fades out when closed. The three icons above it open **Home**, **Favorites** and **Settings**. The Windows hand pointer marks clickable controls.
 
-The menu uses installed Proxima Soft Bold. If unavailable, it uses Arial Rounded MT Bold. If neither is installed, it uses Segoe UI Bold throughout. Without any of these faces the menu renderer cannot start. No font is bundled or downloaded.
+- **Home** lists modules alphabetically across each row beneath the bundled portrait. A cyan square means on and a dark grey square means off. Click a row or its square to toggle a module. Click its gear or right-click the row to open its settings. Pack Switcher is a page, so either mouse button opens it. Use the wheel over the list, drag the scrollbar thumb, or click the track to scroll without changing your hotbar slot.
+- **Favorites** shows your pinned modules. Click the star on a module page to add or remove it. For modules without settings, right-click their row. A cyan star means pinned. The list is saved in the toolkit INI. Use the back arrow to return to the originating grid.
+- **Settings** controls the menu shortcut, background blur and accent color.
+
+Module headings use Minecraft TEN from the installed game. Values use Minecraftia or the game's Mojangles fallback. Labels use Proxima Soft Bold, falling back to Arial Rounded MT Bold and then Segoe UI Bold. Without any of those three faces the menu renderer cannot start. No fonts are bundled or downloaded.
 
 **Auto RQ** is off by default. In Hive SkyWars, BedWars and Survival Games, it can select **New Game** once after a verified English Game Overview confirms your final elimination and spectator status. Hive chooses the next game. Set the delay in Client Menu (0–30 seconds, default 2) or under `[AutoReq]` in `bedrock-toolkit.ini`. The timer starts when the verified form arrives. Close the form to cancel. Auto RQ skips the request if the INI changes or its file identity and update sequence are unavailable. Keep it on a volume that supports these checks, such as NTFS. If Hive is already finding a new game, including after a win, the server handles the transition on its own schedule. Changed layouts, other languages, unknown results and busy matchmaking are skipped. The module sends no chat commands. [Coverage and optional logging](diagnostics/AutoReq.md) describe the checks and limitations.
 
@@ -57,23 +59,23 @@ Use one local profile and unpacked shared resource or development packs installe
 
 Click a switch to toggle it, or click a track or drag its white thumb to change a number.
 The box on the right shows the saved value. Click it to type an exact number or change a key.
-Camera smoothing, Ease out and both animation times have separate keyboard selections for the switch and slider. Changes save silently.
+Camera smoothing, Ease out and both animation times have separate keyboard selections for the switch and slider. While a switch is off, its dependent control is dimmed and ignores input.
 
 Use **Tab** to cycle through the three tabs unless it is your menu key. Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
-settings. Select the avatar and press **Enter** to return Home. In a settings page,
-use **Left** and **Right** to adjust a slider or **Enter** to edit a key binding or toggle a switch. Only a click inside the white number box starts numeric typing. **Esc** or the menu key closes the menu. While editing, **Esc** cancels the edit.
+settings. Press **F** to pin or unpin a selected module or the current module page if F is not your menu shortcut. Select the back arrow and press **Enter** to return to the grid. In a settings page,
+use **Left** and **Right** to adjust a slider or **Enter** to edit a key binding or toggle a switch. Only a click inside the number box starts numeric typing. **Esc** or the menu key closes the menu. While editing, **Esc** cancels the edit.
 The gameplay crosshair disappears while the menu is open. Closing restores it and Minecraft's mouse controls.
 Switching applications with **Alt+Tab** or clicking another window keeps the menu anchored to Minecraft. Windows covering Minecraft also cover the menu. While another app has focus, clicks, scrolling and keys pass through to that app. Only the game scene is blurred. Return to Minecraft to interact with the menu again, or press **Esc** or your menu shortcut there to close it. The page, selection, scroll position and unfinished edit survive the switch.
 
 Minimizing Minecraft or opening pause, chat or inventory hides the menu until verified gameplay resumes. Minecraft's usual focus-loss pause applies again after you close the menu.
-In **Settings**, drag **Background blur** or use the left and right arrows to adjust it
-from 0 to 8 pixels. The default is 4 for new configurations. The background updates immediately and the toolkit saves
+In **Settings**, turn **Background Blur** off to keep the scene sharp without losing the saved level. Turn it on and drag **Blur intensity** or use the left and right arrows to adjust the blur
+from 0 to 8 pixels. The default is 4 for new configurations. Blur is stronger inside the panel and strongest behind the rows. The background updates immediately and the toolkit saves
 the value in its INI file.
 
-Choose **Settings → Main Color** and click the color value. Type six hexadecimal digits after the supplied #, or paste **#FF8800** or **FF8800** with **Ctrl+V**. A complete valid color saves immediately. Use **Backspace** to correct a digit, **Delete** to clear the field and **Enter** to finish. **Esc** discards unfinished input. The preview, sliders and notification branding update immediately. Enabled module names and squares always use cyan (#00CCFF). The default is `[ClientMenu] MainColor=#00BAFF`.
+Choose **Settings → Main Color** and click the color value. Type six hexadecimal digits after the supplied #, or paste **#FF8800** or **FF8800** with **Ctrl+V**. A complete valid color saves immediately. Use **Backspace** to correct a digit, **Delete** to clear the field and **Enter** to finish. **Esc** discards unfinished input. The preview, sliders and notification branding update immediately. Enabled module names and squares always use cyan (#00BFFF). The default is `[ClientMenu] MainColor=#00BAFF`.
 
-Choose **Settings → Open Client menu key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **6**. Existing bindings stay in place. If an older file omits the menu key and already assigns 6 elsewhere, the menu keeps K.
+Choose **Settings → Client Menu Key** and press an unused key. The new binding takes effect immediately for both opening and closing the menu. It is saved as `[Shortcuts] ClientMenu`. The default is **6**. Existing bindings stay in place. If an older file omits the menu key and already assigns 6 elsewhere, the menu keeps K.
 
 **Toggle Sneak** starts disabled each session. Right-click its Home tile to set **Custom Key** and turn **Toggle Sneak** on or off. Left-clicking the tile operates the same switch. Tap the custom key once to hold Minecraft's configured **Sneak / Fly Down** key and again to release it. You can still physically hold that key. In Creative flight, the same action descends. Chat, inventory, menus, focus loss, rebinding, disabling and detaching clear the toggle.
 
@@ -155,7 +157,7 @@ The circular SkyDon avatar slides in at the top center and expands into a **SkyD
 
 If you launch again during **Closing**, the launcher waits up to fifteen seconds for safe shutdown and then starts the toolkit once. If shutdown is still pending, the launcher reports **ERROR** and leaves restoration running. Allow it to finish before trying again.
 
-Keep the extracted files together, including `menu-avatar.bmp`. A missing portrait is reported as an incomplete installation. If another toolkit copy is already active, its current banner finishes before the launcher shows the error. Check Client Menu and the per-feature logs for readiness after startup.
+Keep the extracted files together, including `menu-avatar.bmp` and `menu-icons.png`. A missing portrait or icon sheet is reported as an incomplete installation. If another toolkit copy is already active, its current banner finishes before the launcher shows the error. Check Client Menu and the per-feature logs for readiness after startup.
 
 To pin the toolkit, right-click its open taskbar icon and choose **Pin to taskbar**. To add it to Start, create a shortcut to `Launcher.exe` in your user Start Menu Programs folder, then find **Bedrock Local Toolkit** in Start and pin it. Keep the extracted folder in place so the shortcut continues to work.
 

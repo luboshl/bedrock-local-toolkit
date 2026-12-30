@@ -23,6 +23,8 @@ Only the orchestrator pushes and publishes to GitHub. Each revision gets a fresh
 
 These are example numbers. For issue #135, the workflow includes `Closes #135` in the PR description so GitHub closes the issue when the maintainer merges the PR into `main`. Standalone reviews leave the description unchanged.
 
+For visual changes, the PR description shows every affected screen. The implementer captures these screenshots offline without launching Minecraft and uses settings or simulated states that make each change clear. The orchestrator updates the images after visual fixes.
+
 Automatic selection uses the local GitHub CLI with `read:project` access. To add it, run `gh auth refresh --hostname github.com --scopes read:project`. To preview the selection without starting work, run `python .agents/skills/issue-workflow/scripts/workflow.py next` from the main checkout. The command returns a null issue for an empty queue and stops on access errors or an unsupported view order.
 
 The workflow pauses for unresolved decisions, required live checks the implementer cannot complete or exhausted limits. Run `python tests/IssueWorkflowTests.py` to test the workflow locally with temporary repositories.

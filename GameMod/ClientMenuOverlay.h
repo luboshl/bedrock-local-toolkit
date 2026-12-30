@@ -187,13 +187,14 @@ namespace clientmenu
         }
 
         static bool Paint(BYTE* pixels, int width, int height, const Painter& painter,
-            const View& view, float scroll, bool revealSelection)
+            const View& view, float scroll, bool revealSelection, MenuPixels* masks = nullptr)
         {
             Gdiplus::Bitmap target(width, height, width * 4, PixelFormat32bppPARGB, pixels);
             if (target.GetLastStatus() != Gdiplus::Ok) return false;
             Layout layout(width, height, view.navigation, scroll);
             if (revealSelection)
                 layout = Layout(width, height, view.navigation, layout.ScrollToIndex(view.navigation.index));
+            if (masks) masks->SetBlurMasks(layout, view);
             return painter.Draw(target, layout, view);
         }
 
@@ -304,12 +305,13 @@ namespace clientmenu
                 raster->width = size.cx;
                 raster->height = size.cy;
                 raster->blur = float(blur);
+                raster->pose = shown_->pose;
                 raster->bgra.resize(size_t(size.cx) * size.cy * 4);
                 // Match PublishClientMenu: reveal keyboard selection on a
                 // real layout change only. A wheel can scroll it offscreen.
                 // Compare with the foreground layout across repeated repaints.
                 const bool resized = layoutSize.cx != size.cx || layoutSize.cy != size.cy;
-                if (!Paint(raster->bgra.data(), size.cx, size.cy, painter, snapshot(), scroll, resized && revealSelection))
+                if (!Paint(raster->bgra.data(), size.cx, size.cy, painter, snapshot(), scroll, resized && revealSelection, raster.get()))
                     return false;
                 return Present(game, raster, opacity_, 0, eligible, notice) == S_OK;
             }

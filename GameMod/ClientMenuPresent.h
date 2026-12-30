@@ -115,6 +115,9 @@ namespace clientmenu
         HomeMotion home;
         float offset;
         bool interactive;
+        ScalePose pose;
+        unsigned favorites;
+        std::array<bool, BlurStrength + 1> disabled{};
         std::array<float, BlurStrength + 1> progress;
         std::unique_ptr<const View> outgoingHome;
 
@@ -124,8 +127,13 @@ namespace clientmenu
               width(clientWidth), height(clientHeight), page(view.navigation.page),
               layout(std::move(bounds)), home(tiles), offset(pageOffset), interactive(enabled)
         {
+            favorites = view.navigation.favorites;
             for (int i = 0; i <= BlurStrength; ++i)
+            {
+                const auto parent = Dependency(Control(i));
+                disabled[i] = parent != i && !view.enabled[parent];
                 progress[i] = view.DisplayProgress(Control(i));
+            }
             // A delayed press can still freeze a slide after the worker has
             // already prepared its endpoint and discarded the outgoing Home.
             if (offset > 0 && outgoing) outgoingHome = std::make_unique<View>(*outgoing);
@@ -158,16 +166,47 @@ namespace clientmenu
         int TabAt(int x, int y, int width, int height) const
         {
             if (!Fits(width, height)) return -1;
-            return geometry->layout.TabAt(ToMenuCoordinate(x, width, opacity), ToMenuCoordinate(y, height, opacity));
+            return geometry->layout.TabAt(ToMenuCoordinate(x, width, opacity, geometry->pose), ToMenuCoordinate(y, height, opacity, geometry->pose));
         }
 
         int Hit(int x, int y, int width, int height) const
         {
             if (!Fits(width, height) || std::abs(Offset()) >= 1.f) return -1;
-            const float px = ToMenuCoordinate(x, width, opacity);
-            const float py = ToMenuCoordinate(y, height, opacity);
+            const float px = ToMenuCoordinate(x, width, opacity, geometry->pose);
+            const float py = ToMenuCoordinate(y, height, opacity, geometry->pose);
             if (!geometry->layout.panel.Contains(px, py)) return -1;
-            return geometry->layout.Hit(PageX(px), py, &geometry->home);
+            const auto& layout = geometry->layout;
+            const int hit = layout.Hit(PageX(px), py, &geometry->home);
+            for (const auto& item : layout.items)
+                if (hit == item.index && geometry->disabled[item.control]) return -1;
+            return hit;
+        }
+
+        bool ScrollAt(int x, int y, int width, int height) const
+        {
+            if (!Fits(width,height) || std::abs(Offset()) >= 1.f) return false;
+            const float px = ToMenuCoordinate(x, width, opacity, geometry->pose);
+            const float py = ToMenuCoordinate(y, height, opacity, geometry->pose);
+            const auto& layout = geometry->layout;
+            return layout.panel.Contains(px,py) && layout.scrollTrack.Contains(PageX(px),py);
+        }
+
+        bool FavoriteAt(int x, int y, int width, int height) const
+        {
+            if (!Fits(width,height) || std::abs(Offset()) >= 1.f) return false;
+            const float px = ToMenuCoordinate(x, width, opacity, geometry->pose);
+            const float py = ToMenuCoordinate(y, height, opacity, geometry->pose);
+            return geometry->layout.panel.Contains(px,py) && geometry->layout.favorite.Contains(PageX(px),py);
+        }
+
+        bool GearAt(Control key, int x, int y) const
+        {
+            if (!geometry || !Grid(geometry->page) || !Configurable(key)) return false;
+            const auto* item = geometry->layout.Find(key);
+            if (!item) return false;
+            const float px = ToMenuCoordinate(x, geometry->width, opacity, geometry->pose);
+            const float py = ToMenuCoordinate(y, geometry->height, opacity, geometry->pose);
+            return Layout::Gear(item->Scaled(geometry->home.scale[key]), key).Contains(PageX(px), py);
         }
 
         bool PackAction(int row) const
@@ -187,8 +226,8 @@ namespace clientmenu
         {
             if (!Fits(width, height) || geometry->page != Page::Packs) return -1;
             const auto& layout = geometry->layout;
-            const float px = ToMenuCoordinate(x, width, opacity);
-            const float py = ToMenuCoordinate(y, height, opacity);
+            const float px = ToMenuCoordinate(x, width, opacity, geometry->pose);
+            const float py = ToMenuCoordinate(y, height, opacity, geometry->pose);
             if (!layout.panel.Contains(px, py) || !layout.viewport.Contains(PageX(px), py)) return -1;
             const float position = py - layout.viewport.Y + layout.scroll * layout.rowPitch / WHEEL_DELTA;
             const int row = int(position / layout.rowPitch);
@@ -429,6 +468,7 @@ namespace clientmenu
                 pending_ = {};
                 last_ = menuSerial.load();
                 session = ++session_;
+                if (shown_.bitmap) shown_.bitmap->frozen.value.store(shown_.bitmap->Scale(shown_.opacity));
                 std::atomic_store(&pixels, shown_.bitmap);
                 menuOpacity.store(shown_.opacity);
                 return shown_;
@@ -654,7 +694,7 @@ namespace clientmenu
                                     const bool retain = presentedMenu.RetainNotice(notice);
                                     std::lock_guard lock(graphicsMutex);
                                     return painter.Draw(chain3.Get(), candidate.Get(), scene.bitmap, notice,
-                                        &progress, scene.opacity, 0, false, &sampledNotice, retain);
+                                        &progress, scene.opacity, scene.offset.value_or(0), false, &sampledNotice, retain);
                                 });
                             if (menuFrame.bitmap) drawResult.store(drawn);
                         }

@@ -434,6 +434,12 @@ namespace
     auto& g_menuPainter = g_menuPainterStorage.value;
     auto& g_menuOverlay = g_menuOverlayStorage.value;
     Motion g_menuVisibility;
+    ScalePose g_menuPose;
+    std::wstring g_toast;
+    double g_toastStart = 0;
+    Motion g_toastFade;
+    bool g_toastPending = false;
+
     bool g_menuOpeningPending = false;
     SwitchMotion g_switchMotion;
     bool g_switchesMoving = false;
@@ -558,7 +564,9 @@ namespace
                     GetClientRect(wanted_, &client) && PtInRect(&client, point);
                 // Windows selects caption and sizing cursors in the nonclient area.
                 const bool clickable = inside && hand_ &&
-                    (input.Hit(point.x, point.y, client.right, client.bottom) >= 0 ||
+                    (input.ScrollAt(point.x, point.y, client.right, client.bottom) ||
+                     input.FavoriteAt(point.x, point.y, client.right, client.bottom) ||
+                     input.Hit(point.x, point.y, client.right, client.bottom) >= 0 ||
                      input.PackAt(point.x, point.y, client.right, client.bottom) >= 0 ||
                      input.TabAt(point.x, point.y, client.right, client.bottom) >= 0);
                 const auto cursor = clickable ? hand_ : arrow_;
@@ -631,7 +639,7 @@ namespace
 
         QueuedMenuKey(int value) : key(value)
         {
-            if (key == VK_RETURN || key == VK_APPS || key == VK_TAB || key == VK_LEFT || key == VK_RIGHT)
+            if (key == 'F' || key == VK_RETURN || key == VK_APPS || key == VK_TAB || key == VK_LEFT || key == VK_RIGHT)
                 input = menupresent::presentedMenu.Read();
         }
     };
@@ -5256,17 +5264,46 @@ namespace
 
     unsigned g_mainColor = kDefaultMainColor;
     int g_menuBlur = kDefaultBlur;
-    struct SliderDrag
+    bool g_blurEnabled = true;
+
+    int EffectiveBlur() { return g_blurEnabled ? g_menuBlur : 0; }
+
+    std::wstring MenuPreference(const std::wstring& path, const wchar_t* key)
+    {
+        std::wstring decoded, value;
+        if (!ReadUtf8BomConfig(path, decoded)) return {};
+        if (decoded.empty()) ReadToolkitConfigValue(L"ClientMenu", key, value, path);
+        else ReadDecodedConfigValue(decoded, L"ClientMenu", key, value);
+        return TrimWhitespace(value);
+    }
+
+    bool LoadBlurEnabled(const std::wstring& path)
+    {
+        return _wcsicmp(MenuPreference(path, L"BackgroundBlurEnabled").c_str(), L"false") != 0;
+    }
+
+    unsigned LoadFavorites(const std::wstring& path)
+    {
+        const auto text = MenuPreference(path, L"Favorites");
+        unsigned mask = 0;
+        for (auto key : Controls(Page::Home))
+            if (key != Avatar && (L"," + text + L",").find(std::wstring(L",") + Label(key) + L",") != std::wstring::npos)
+                mask |= 1u << key;
+        return mask;
+    }
+    struct MenuDrag
     {
         Control control;
-        int pressedX;
+        int pressedAxis;
         float trackPixels;
         float startProgress;
         float progress;
-        std::optional<int> lastX;
+        std::optional<int> lastAxis;
         double releasedAt = 0;
+        int maxScroll = 0; // A vertical scrollbar drag uses the Y axis instead of X.
     };
-    std::optional<SliderDrag> g_menuDrag;
+    std::optional<MenuDrag> g_menuDrag;
+    void FinishMenuDrag(std::optional<int> release = std::nullopt);
     HomeMotion g_homeMotion;
     bool g_menuKeyboardSelection = false;
 
@@ -5302,6 +5339,7 @@ namespace
         int blur;
         unsigned int revision;
         unsigned mainColor = kDefaultMainColor;
+        bool blurEnabled = true;
     };
 
     std::mutex g_liveSettingsMutex;
@@ -5415,7 +5453,7 @@ namespace
         const bool unchanged = initialized && revision == previousRevision && sameStamp(current, previous);
         if (unchanged && !observing && !previouslyEnabled) return;
         ZoomConfig config;
-        LiveSettings settings{std::nullopt, fpscounter::LoadSettings(path), LoadMenuBlur(path), revision, LoadMainColor(path)};
+        LiveSettings settings{std::nullopt, fpscounter::LoadSettings(path), LoadMenuBlur(path), revision, LoadMainColor(path), LoadBlurEnabled(path)};
         if (ReadZoomConfig(path, config)) settings.zoom = config;
         WIN32_FILE_ATTRIBUTE_DATA latest{};
         const bool stable = readStamp(latest) && sameStamp(current, latest) && revision == g_settingsRevision.load();
@@ -5522,6 +5560,7 @@ namespace
                 g_pendingPacks.reset();
                 if (g_menuNavigation.page == Page::Packs)
                 {
+                    if (g_menuDrag && g_menuDrag->maxScroll) FinishMenuDrag();
                     g_menuNavigation.packRows = int(g_packFolders.size());
                     SetMenuScroll(0);
                     g_menuOverlay.Invalidate();
@@ -5536,6 +5575,7 @@ namespace
         g_menuFpsSize = settings->fps.fontSize;
         g_menuFpsPosition = settings->fps.position;
         g_menuBlur = settings->blur;
+        g_blurEnabled = settings->blurEnabled;
         g_mainColor = settings->mainColor;
         g_menuOverlay.Invalidate();
         g_menuDirty = true;
@@ -5549,6 +5589,7 @@ namespace
         case AutoReqEnabled: return {L"AutoReq", L"Enabled", double(config.autoReq.enabled), 0, 1, 0};
         case RequeueDelay: return {L"AutoReq", L"RequeueDelaySeconds", double(config.autoReq.delaySeconds),
             0, autoreq::kMaxDelaySeconds, 1};
+        case BlurEnabled: return {L"ClientMenu", L"BackgroundBlurEnabled", double(g_blurEnabled), 0, 1, 0};
         case BlurStrength: return {L"ClientMenu", L"BackgroundBlurStrength", double(g_menuBlur), 0, kMaxBlur, 1};
         case MenuFirstFov: return {L"Zoom", L"FirstPersonFov", config.firstPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
         case MenuThirdFov: return {L"Zoom", L"ThirdPersonFov", config.thirdPersonFov, kZoomMinimumFov, kZoomMaximumFov, 1};
@@ -5616,6 +5657,7 @@ namespace
 
         switch (row)
         {
+        case BlurEnabled: g_blurEnabled = next != 0; break;
         case BlurStrength: g_menuBlur = static_cast<int>(next); break;
         case MenuFirstFov: nextConfig.firstPersonFov = static_cast<float>(next); break;
         case MenuThirdFov: nextConfig.thirdPersonFov = static_cast<float>(next); break;
@@ -5790,11 +5832,24 @@ namespace
         }
     }
 
-    void MoveSlider(int x)
+    bool Available(Control control);
+
+    void MoveMenuDrag(int axis)
     {
         auto& drag = *g_menuDrag;
-        if (x == drag.lastX) return;
-        drag.lastX = x;
+        if (drag.maxScroll)
+        {
+            const float position = std::clamp(drag.startProgress + (axis - drag.pressedAxis) / drag.trackPixels, 0.f, 1.f);
+            if (g_menuScroll != position * drag.maxScroll)
+            {
+                SetMenuScroll(position * drag.maxScroll);
+                g_menuDirty = true;
+            }
+            return;
+        }
+        if (!Available(drag.control)) return;
+        if (axis == drag.lastAxis) return;
+        drag.lastAxis = axis;
         const auto setting = SettingForRow(drag.control);
         if (setting.minimum == setting.maximum) return;
 
@@ -5802,7 +5857,7 @@ namespace
         // steps. A failed save leaves the control at its last accepted value.
         // A slide or scale can move the track under a held pointer. Only the
         // pointer's displacement from the press may change the grabbed value.
-        const float fraction = std::clamp(drag.startProgress + (x - drag.pressedX) / drag.trackPixels, 0.f, 1.f);
+        const float fraction = std::clamp(drag.startProgress + (axis - drag.pressedAxis) / drag.trackPixels, 0.f, 1.f);
         const auto next = setting.SliderValue(fraction);
         const bool changed = static_cast<float>(next) != static_cast<float>(setting.value);
         const float progress = changed && !SaveMenuNumber(drag.control, next) ? setting.Progress() : fraction;
@@ -5810,25 +5865,106 @@ namespace
         drag.progress = progress;
     }
 
-    void FinishSliderDrag(std::optional<int> releaseX = std::nullopt)
+    void FinishMenuDrag(std::optional<int> release)
     {
         if (!g_menuDrag) return;
-        if (releaseX) MoveSlider(*releaseX);
+        if (release) MoveMenuDrag(*release);
         g_menuDrag.reset();
         const double now = ZoomTimeMs();
-        g_menuVisibility.Animate(1, now, 150, true);
+        g_menuVisibility.Animate(1, now, 340, true);
         g_pageSlide.Animate(0, now, 150);
         g_menuDirty = true; // Realign with the saved step even on a stationary release.
     }
 
+    void StartToast(double now)
+    {
+        g_toastPending = false;
+        g_toastStart = now;
+        g_toastFade = {1, 0, now + 1100, 200};
+    }
+
+    void Toast(const wchar_t* text)
+    {
+        g_toast = text;
+        // A control can be activated during opening. Apply it immediately,
+        // but don't scale its feedback past the top of the client.
+        g_toastPending = menuOpacity.load() < 1;
+        if (!g_toastPending) StartToast(ZoomTimeMs());
+        g_menuDirty = true;
+    }
+
+    void AdvanceToast(double now, float opacity)
+    {
+        if (g_toast.empty()) return;
+        if (g_toastPending)
+        {
+            if (opacity < 1) return;
+            StartToast(now);
+        }
+        if (now < g_toastStart + 150 || now >= g_toastFade.start) g_menuDirty |= now - g_menuFrameTime >= 8;
+        if (now >= g_toastFade.start + g_toastFade.duration) { g_toast.clear(); g_menuDirty = true; }
+    }
+
+    float ToastOpacity(double now)
+    {
+        return now >= g_toastFade.start ? g_toastFade.At(now) : Motion{0,1,g_toastStart,110}.At(now);
+    }
+
+    constexpr wchar_t kKeyPrompt[] = L"Press a key";
+
+    void DismissKeyPrompt()
+    {
+        if (g_toast != kKeyPrompt) return;
+        // The worker may have prepared a brighter frame than the player saw.
+        // Fade only the visible prompt, independent of the editor's lifetime.
+        const auto shown = menupresent::presentedMenu.Read();
+        if (g_toastPending || !shown.state || shown.state->sampledAt < g_toastStart ||
+            shown.state->primary.view.toast != g_toast)
+        {
+            g_toast.clear();
+            return;
+        }
+        const auto opacity = shown.state->primary.view.toastOpacity;
+        g_toastFade = {opacity, 0, ZoomTimeMs(), 200};
+    }
+
+    void ToggleFavorite(Control key)
+    {
+        if (key < MenuZoom || key > MenuPacks) return;
+        const unsigned mask = g_menuNavigation.favorites ^ (1u << key);
+        std::wstring names;
+        for (const auto item : Controls(Page::Home))
+            if (item != Avatar && (mask & (1u << item)))
+            {
+                if (!names.empty()) names += L",";
+                names += Label(item);
+            }
+        if (!toolkitini::SaveValue(g_toolkitConfigPath, L"ClientMenu", L"Favorites", names.c_str()))
+            return Toast(L"Could not save Favorites");
+        ++g_settingsRevision;
+        g_menuNavigation.SetFavorites(mask);
+        g_menuHasSelection = false;
+        Toast(g_menuNavigation.Favorite(key) ? L"Added to Favorites" : L"Removed from Favorites");
+    }
+
+    bool Available(Control control)
+    {
+        const auto parent = Dependency(control);
+        return parent == control || SettingForRow(parent).value != 0;
+    }
+
+    View MenuView();
+
     void ActivateMenuControl(Control control)
     {
-        if (g_menuNavigation.page == Page::Home && control != Avatar)
-            g_homeMotion.Press(control, ZoomTimeMs());
+        if (!Available(control)) return;
+        const bool toggle = Grid(g_menuNavigation.page) && control > Avatar && control < MenuPacks;
+        const bool before = toggle && MenuView().enabled[control];
+        if (toggle) g_homeMotion.Press(control, ZoomTimeMs());
         const MenuSetting setting = SettingForRow(control);
         switch (control)
         {
-        case Avatar: g_menuNavigation.Show(g_menuNavigation.page == Page::Home ? Page::General : Page::Home); break;
+        case Avatar: if (!Grid(g_menuNavigation.page)) g_menuNavigation.Show(g_menuNavigation.parent); break;
         case MenuZoom:
             if (g_zoomReadiness == 2) g_zoomEnabled.store(!g_zoomEnabled.load());
             break;
@@ -5841,23 +5977,30 @@ namespace
         case MenuSneak: case SneakEnabled: g_sneakEnabled = !g_sneakEnabled; ResetSneak(); break;
         case MenuPacks: g_menuNavigation.Show(Page::Packs); break;
         case MenuAutoReq: SaveMenuNumber(AutoReqEnabled, !g_zoomConfig.autoReq.enabled); break;
-        case AutoReqEnabled: case MenuEaseOut: case MenuShowCurrentFov:
+        case BlurEnabled: case AutoReqEnabled: case MenuEaseOut: case MenuShowCurrentFov:
         case MenuInEnabled: case MenuOutEnabled: case MenuNametagHud: case MenuSmoothing:
             SaveMenuNumber(control, !setting.value); break;
         default:
             if (setting.key || control == SneakKey || control == ActivationKey || control == OpenKey || control == MainColor)
             {
                 g_menuEditing = true;
+                if (control == ActivationKey || control == SneakKey || control == OpenKey)
+                    Toast(kKeyPrompt);
                 g_menuEditValue = control == MainColor ? L"#" : L"";
                 g_menuFeedback.clear();
             }
+        }
+        if (toggle)
+        {
+            const bool after = MenuView().enabled[control];
+            Toast(before == after ? L"Module unavailable" : after ? L"Module enabled" : L"Module disabled");
         }
     }
 
     void DropPendingMenuInput()
     {
         g_menuKeysPending.clear();
-        std::optional<int> releaseX;
+        std::optional<int> release;
         {
             std::lock_guard lock(g_menuMouseMutex);
             if (g_menuDrag)
@@ -5866,7 +6009,7 @@ namespace
                 {
                     if (g_menuMouseEvents[i].kind == MenuMouseEvent::LeftUp)
                     {
-                        releaseX = g_menuMouseEvents[i].x;
+                        release = g_menuDrag->maxScroll ? g_menuMouseEvents[i].y : g_menuMouseEvents[i].x;
                         break;
                     }
                 }
@@ -5874,14 +6017,15 @@ namespace
             for (size_t i = 0; i < g_menuMouseCount; ++i) g_menuMouseEvents[i].input = {};
             g_menuMouseCount = 0;
         }
-        FinishSliderDrag(releaseX);
+        FinishMenuDrag(release);
     }
 
     void BeginMenuOpening(double now, float opacity = 0)
     {
         // A transparent draw cannot confirm that any menu pixels appeared.
         // Keep the first sample faintly visible until a successful Present.
-        g_menuVisibility = {opacity > 0 ? opacity : .02f, 1, now, 150 * (1. - opacity)};
+        if (!opacity) g_menuPose = {};
+        g_menuVisibility = {opacity > 0 ? opacity : .02f, 1, now, 340 * (1. - opacity)};
         g_menuOpeningPending = opacity < 1;
         menuOpacity.store(g_menuVisibility.from);
     }
@@ -5923,6 +6067,7 @@ namespace
 
     void SuspendMenu(bool keepNotice = false)
     {
+        if (!g_toast.empty()) { g_toast.clear(); g_menuDirty = true; }
         menupresent::resumeFrame.Cancel();
         if (g_menuSuspended)
         {
@@ -5965,7 +6110,7 @@ namespace
         if (g_menuDirty || (prepared && prepared != artwork)) g_menuOverlay.Invalidate();
         const auto* home = artwork && artwork->geometry && artwork->geometry->page == Page::Home
             ? &artwork->geometry->home : nullptr;
-        if (g_homeMotion.Suspend(home) && (home || g_menuNavigation.page == Page::Home))
+        if (g_homeMotion.Suspend(home) && (home || Grid(g_menuNavigation.page)))
             g_menuOverlay.Invalidate();
         // A slide can be interrupted on its first, entirely transparent
         // content sample. Settle the destination while retaining the last
@@ -6086,12 +6231,15 @@ namespace
         const auto& state = *frame.bitmap->state;
         if (frame.offset) g_displayedPage->offset = *frame.offset;
         g_pendingNavigation.reset();
+        const unsigned favorites = g_menuNavigation.favorites;
         g_menuNavigation = state.primary.view.navigation;
+        g_menuNavigation.SetFavorites(favorites);
         g_menuHasSelection = state.selected;
         g_menuKeyboardSelection = state.keyboard;
         g_homeMotion = frame.bitmap->geometry->home;
         SetMenuScroll(state.primary.scroll);
         g_menuOpeningPending = false;
+        g_menuPose = {frame.bitmap->Scale(frame.opacity), frame.opacity};
         g_menuVisibility = {frame.opacity, frame.opacity};
         g_menuVisibility.Animate(0, ZoomTimeMs(), 140, true);
         return true;
@@ -6169,7 +6317,7 @@ namespace
             RECT client{};
             if (input.geometry && (!GetClientRect(game, &client) || !input.MatchesClient(client.right, client.bottom)))
             {
-                FinishSliderDrag();
+                FinishMenuDrag();
                 SuspendMenu(true);
             }
         }
@@ -6247,18 +6395,16 @@ namespace
             }
         }
         g_pendingNavigation.reset();
-        // Finish returning to Home before replacing a visible settings page.
-        // Before the first Home paint that page is still the primary layer.
-        const auto& settings = g_displayedPage && g_displayedPage->view.navigation.page != Page::Home
-            ? g_displayedPage : g_outgoingPage;
-        if (g_displayedPage && settings && g_menuNavigation.page != Page::Home &&
-            g_menuNavigation.page != Page::Favorites && settings->view.navigation.page != Page::Favorites &&
+        // A settings page is primary until the first return frame, then
+        // outgoing until the originating grid has been presented at rest.
+        const bool showingGrid = g_displayedPage && Grid(g_displayedPage->view.navigation.page);
+        const auto& settings = showingGrid ? g_outgoingPage : g_displayedPage;
+        if (settings && !Grid(settings->view.navigation.page) && !Grid(g_menuNavigation.page) &&
             g_menuNavigation.page != settings->view.navigation.page)
         {
             g_pendingNavigation = g_menuNavigation;
-            if (g_displayedPage->view.navigation.page == Page::Home)
-                g_menuNavigation = g_displayedPage->view.navigation;
-            else g_menuNavigation.Show(Page::Home);
+            if (showingGrid) g_menuNavigation = g_displayedPage->view.navigation;
+            else g_menuNavigation.Show(settings->view.navigation.parent);
         }
         if (g_menuNavigation.page == Page::Packs)
         {
@@ -6269,11 +6415,13 @@ namespace
             g_fpsCounter.RequestSettingsPoll();
         }
         const auto& returning = ChangingMenuPage() ? g_outgoingPage : g_displayedPage;
-        const float direction = g_menuNavigation.page == Page::Home ? -1.f : 1.f;
+        const auto source = input.geometry ? input.geometry->page : g_displayedPage ? g_displayedPage->view.navigation.page : Page::Home;
+        const float direction = Grid(g_menuNavigation.page) &&
+            (!Grid(source) || ActiveTab(g_menuNavigation.page) < ActiveTab(source)) ? -1.f : 1.f;
         const float offset = ChangingMenuPage() ? direction : g_displayedPage ? g_displayedPage->offset : 0.f;
         g_pageSlide = {offset, 0, now, 150 * std::abs(offset)};
         g_homeMotion = input.geometry && input.geometry->page == Page::Home ? input.geometry->home : HomeMotion{};
-        SetMenuScroll(returning ? returning->scroll : 0.f);
+        SetMenuScroll(returning && returning->view.navigation.page == g_menuNavigation.page ? returning->scroll : 0.f);
     }
 
     void ContinueNavigation()
@@ -6292,7 +6440,7 @@ namespace
                 g_menuDirty = true; // Restore the native-resolution, single-layer endpoint.
             }
         }
-        if (!g_pendingNavigation || !input.geometry->interactive || input.geometry->page != Page::Home || input.Offset() != 0) return;
+        if (!g_pendingNavigation || !input.geometry->interactive || !Grid(input.geometry->page) || input.Offset() != 0) return;
         g_menuNavigation = *g_pendingNavigation;
         AnimatePageChange(input);
         g_menuDirty = true;
@@ -6301,6 +6449,7 @@ namespace
     void ReverseMenuClose(double now)
     {
         const float displayed = menupresent::presentedMenu.Reopen();
+        g_menuPose.start = displayed;
         BeginMenuOpening(now, displayed);
         // The closing bitmap kept the page stationary while opacity changed.
         const float offset = g_displayedPage->offset;
@@ -6350,7 +6499,9 @@ namespace
                 g_menuEditing = false;
                 g_menuFeedback.clear();
             }
-            else EditMenuValue(g_menuNavigation.Selected(), key, controlDown, character, readColor);
+            else if (Available(g_menuNavigation.Selected())) EditMenuValue(g_menuNavigation.Selected(), key, controlDown, character, readColor);
+            else g_menuEditing = false;
+            if (!g_menuEditing) DismissKeyPrompt();
             g_menuDirty = true;
             return;
         }
@@ -6367,6 +6518,7 @@ namespace
             {
                 if (!StartMenuDrawing(menupresent::window.load(), true)) return;
                 g_menuBlur = LoadMenuBlur(g_toolkitConfigPath);
+                g_blurEnabled = LoadBlurEnabled(g_toolkitConfigPath);
                 ReverseMenuClose(now);
                 return;
             }
@@ -6378,6 +6530,10 @@ namespace
             g_menuKeyboardSelection = false;
             g_homeMotion = {};
             g_menuBlur = LoadMenuBlur(g_toolkitConfigPath);
+            g_blurEnabled = LoadBlurEnabled(g_toolkitConfigPath);
+            g_menuNavigation.SetFavorites(LoadFavorites(g_toolkitConfigPath));
+            g_fpsCounter.RequestSettingsPoll();
+            g_toast.clear();
             g_menuFpsReady = fpsReady;
             const auto fpsSettings = fpscounter::LoadSettings(g_toolkitConfigPath);
             g_menuFpsEnabled = fpsSettings.enabled;
@@ -6394,7 +6550,7 @@ namespace
             g_menuOpen.store(true);
             LogZoomStatus("client-menu-opened");
         }
-        else if (g_menuOpen.load() && (key == VK_RETURN || key == VK_APPS || key == VK_TAB || key == VK_UP ||
+        else if (g_menuOpen.load() && (key == 'F' || key == VK_RETURN || key == VK_APPS || key == VK_TAB || key == VK_UP ||
             key == VK_DOWN || key == VK_LEFT || key == VK_RIGHT))
         {
             // Keyboard actions can follow a completed edit before its disabled
@@ -6403,8 +6559,8 @@ namespace
                 !input.MatchesClient(g_menuSize.cx, g_menuSize.cy)))) return;
             if (key == VK_TAB)
             {
-                const auto current = g_pendingNavigation ? g_pendingNavigation->page : g_menuNavigation.page;
-                g_menuNavigation.Show(kTabs[(ActiveTab(current) + 1) % std::size(kTabs)]);
+                const auto tab = g_pendingNavigation ? g_pendingNavigation->Tab() : g_menuNavigation.Tab();
+                g_menuNavigation.Show(kTabs[(tab + 1) % std::size(kTabs)]);
                 g_menuHasSelection = g_menuKeyboardSelection = false;
                 g_menuFeedback.clear();
                 AnimatePageChange(input);
@@ -6413,6 +6569,20 @@ namespace
             }
             // Tab and dismissal remain available on pages without controls.
             if (g_menuNavigation.Items().empty()) return;
+            if (key == 'F')
+            {
+                // A prepared page can precede its first successful presentation.
+                // Never reinterpret a queued F on that page or a reordered grid.
+                if (ChangingMenuPage() || g_pendingNavigation || !input.Fits(g_menuSize.cx, g_menuSize.cy) ||
+                    input.geometry->page != g_menuNavigation.page || std::abs(input.Offset()) >= 1 ||
+                    (input.geometry->page == Page::Favorites && input.geometry->favorites != g_menuNavigation.favorites)) return;
+                if (Grid(g_menuNavigation.page))
+                {
+                    if (g_menuHasSelection) ToggleFavorite(g_menuNavigation.Selected());
+                }
+                else ToggleFavorite(Module(g_menuNavigation.page));
+                return;
+            }
             g_menuKeyboardSelection = true;
             if (g_menuNavigation.page == Page::Packs && g_packSelection.ready && !g_packApplying.load() &&
                 !ChangingMenuPage() && !g_pendingNavigation)
@@ -6469,8 +6639,8 @@ namespace
             {
                 g_menuHasSelection = true;
                 auto setting = SettingForRow(control);
-                if (g_menuNavigation.page == Page::Home || !setting.key) g_menuNavigation.Move(key == VK_RIGHT ? 1 : -1, 0);
-                else if (setting.step) SaveMenuNumber(control, std::clamp(setting.value +
+                if (Grid(g_menuNavigation.page) || !setting.key) g_menuNavigation.Move(key == VK_RIGHT ? 1 : -1, 0);
+                else if (setting.step && Available(control)) SaveMenuNumber(control, std::clamp(setting.value +
                     (key == VK_RIGHT ? setting.step : -setting.step), setting.minimum, setting.maximum));
             }
             if (page != g_menuNavigation.page)
@@ -6519,7 +6689,7 @@ namespace
     {
         View view;
         view.navigation = g_menuNavigation;
-        if (g_menuDrag) view.dragging = g_menuDrag->control;
+        if (g_menuDrag && !g_menuDrag->maxScroll) view.dragging = g_menuDrag->control;
         std::copy_n(g_homeMotion.scale, std::size(view.scale), view.scale);
         auto status = [&](Control control, LONG readiness, bool enabled)
         {
@@ -6527,8 +6697,7 @@ namespace
             if (readiness != 2) view.values[control] = L"(unavailable)";
         };
         const auto binding = g_sneakBinding.load();
-        view.values[MenuAutoReq] = L"The Hive";
-        view.values[MenuPacks] = L"Global resources";
+
         if (view.navigation.page == Page::Packs)
         {
             view.packs = g_packFolders;
@@ -6541,7 +6710,13 @@ namespace
                 if (changed && !view.canApply && !view.packs.empty())
                     view.packs.front() = L"Switching unavailable on this build";
                 view.packActions.push_back(view.canApply);
-                for (const auto& entry : g_packSelection.entries) view.packActions.push_back(entry.supported);
+                view.packEnabled.push_back(false); // The first row is an action or status.
+                const auto& order = g_packSelection.order;
+                for (const auto& entry : g_packSelection.entries)
+                {
+                    view.packActions.push_back(entry.supported);
+                    view.packEnabled.push_back(std::find(order.begin(), order.end(), entry.id) != order.end());
+                }
             }
             if (view.packs.empty()) view.packs = {L"Looking for pack folders..."};
         }
@@ -6567,7 +6742,7 @@ namespace
         status(MenuFps, g_menuFpsReady ? 2 : 3, g_menuFpsEnabled);
         for (auto control : Controls(view.navigation.page))
         {
-            if (view.navigation.page == Page::Home) break;
+            if (Grid(view.navigation.page)) break;
             const auto setting = SettingForRow(control);
             if (setting.key)
             {
@@ -6586,7 +6761,11 @@ namespace
         view.mainColor = g_mainColor;
         view.values[MainColor] = ColorLabel(g_mainColor);
         view.values[OpenKey] = KeyName(g_zoomConfig.menuKey);
-        view.values[CloseKeys] = L"Esc / " + view.values[OpenKey];
+        if (!g_toast.empty() && !g_toastPending && !g_menuSuspended)
+        {
+            view.toast = g_toast;
+            view.toastOpacity = ToastOpacity(ZoomTimeMs());
+        }
         if (g_menuEditing) view.values[view.navigation.Selected()] = g_menuEditValue + L"_";
         return view;
     }
@@ -6691,7 +6870,7 @@ namespace
             };
             if (g_menuOverlay.Artwork() &&
                 g_menuOverlay.Refresh(game, g_menuPainter, [] { return MenuView(); }, g_menuScroll,
-                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, g_menuBlur, notice, g_menuSize))
+                    g_menuEditing || (g_menuKeyboardSelection && g_menuHasSelection), eligible, EffectiveBlur(), notice, g_menuSize))
                 presentedMenu.SetPassive(g_menuOverlay.Artwork(), g_menuOverlay.Opacity());
             if (interrupted || (active && !eligible())) blocked();
         };
@@ -6720,7 +6899,7 @@ namespace
             if (!eligible() || !MenuOverlay::Bounds(game, origin, size)) blocked();
             else if (g_menuOpen.load())
             {
-                FinishSliderDrag();
+                FinishMenuDrag();
                 SuspendMenu(true);
                 refresh();
             }
@@ -6746,7 +6925,7 @@ namespace
         if (g_menuEditing || (input.geometry && input.geometry->session != g_menuSession)) return;
         if (event.kind == MenuMouseEvent::LeftUp)
         {
-            FinishSliderDrag(event.x);
+            FinishMenuDrag(g_menuDrag && g_menuDrag->maxScroll ? event.y : event.x);
             return;
         }
         const auto width = g_menuSize.cx, height = g_menuSize.cy;
@@ -6769,6 +6948,7 @@ namespace
                 return;
             }
         }
+        if (input.geometry->page == Page::Favorites && input.geometry->favorites != g_menuNavigation.favorites) return;
         if (input.geometry->page != g_menuNavigation.page || ChangingMenuPage() || g_pendingNavigation)
         {
             // The player can pick another destination before the first slide
@@ -6777,18 +6957,21 @@ namespace
             if (g_menuDrag || !input.state || event.kind == MenuMouseEvent::Wheel) return;
             const int hit = input.Hit(event.x, event.y, width, height);
             if (hit < 0) return;
-            Navigation target{input.geometry->page, hit, g_menuNavigation.home};
+            Navigation target = input.state->primary.view.navigation;
+            target.index = hit;
+            target.SetFavorites(g_menuNavigation.favorites);
+            if (hit >= int(target.Items().size())) return;
             const auto control = target.Selected();
-            if (target.page == Page::Home)
+            if (Grid(target.page))
             {
                 // Both buttons open Pack Switcher. Other Home tiles toggle
                 // on a left press, so only their context action may follow.
                 const bool navigate = event.kind == MenuMouseEvent::Left
-                    ? control == Avatar || control == MenuPacks
+                    ? control == MenuPacks || input.GearAt(control, event.x, event.y)
                     : event.kind == MenuMouseEvent::Right && control != Avatar;
                 if (!navigate || !target.OpenSettings()) return;
             }
-            else if (event.kind == MenuMouseEvent::Left && control == Avatar) target.Show(Page::Home);
+            else if (event.kind == MenuMouseEvent::Left && control == Avatar) target.Show(target.parent);
             else return;
             if (target.page == (g_pendingNavigation ? g_pendingNavigation->page : g_menuNavigation.page)) return;
             g_menuNavigation = target;
@@ -6801,17 +6984,43 @@ namespace
         if (g_menuDrag)
         {
             if (event.kind != MenuMouseEvent::Left) return;
-            FinishSliderDrag();
+            FinishMenuDrag();
         }
         const auto& frame = *input.geometry;
         const auto& layout = frame.layout;
         const float opacity = input.opacity;
-        const float panelX = ToMenuCoordinate(event.x, width, opacity);
+        const float panelX = ToMenuCoordinate(event.x, width, opacity, frame.pose);
         const float x = input.PageX(panelX);
-        const float y = ToMenuCoordinate(event.y, height, opacity);
+        const float y = ToMenuCoordinate(event.y, height, opacity, frame.pose);
+        const auto freezeDrag = [&]
+        {
+            // Freeze both transforms at the last displayed geometry
+            // so the thumb stays under the grab point until release.
+            const float offset = input.Offset();
+            if (frame.outgoingHome) g_outgoingPage = MenuPage{*frame.outgoingHome, 0, offset - 1};
+            g_menuOpeningPending = false;
+            g_menuVisibility = {opacity, opacity};
+            g_pageSlide = {offset, offset};
+        };
+        if (event.kind == MenuMouseEvent::Left && input.ScrollAt(event.x, event.y, width, height))
+        {
+            if (frame.page == Page::Packs && frame.packRevision != g_packRevision) return;
+            const auto& thumb = layout.scrollThumb;
+            const float travel = layout.ScrollTravel();
+            const float start = thumb.Contains(x,y) ? layout.scroll / layout.maxScroll :
+                std::clamp((y - layout.scrollTrack.Y - thumb.Height / 2) / travel, 0.f, 1.f);
+            freezeDrag();
+            SetMenuScroll(start * layout.maxScroll);
+            g_menuDrag = MenuDrag{Avatar, event.y, travel * frame.pose.At(opacity), start, start, {}, 0, layout.maxScroll};
+            g_packFocus = -1;
+            g_menuHasSelection = g_menuKeyboardSelection = false;
+            g_menuDirty = true;
+            return;
+        }
         if (event.kind == MenuMouseEvent::Wheel)
         {
-            if (std::abs(input.Offset()) >= 1 || !layout.panel.Contains(panelX, y) || !layout.viewport.Contains(x, y)) return;
+            if (std::abs(input.Offset()) >= 1 || !layout.panel.Contains(panelX, y) ||
+                (!layout.viewport.Contains(x, y) && !layout.scrollTrack.Contains(x, y))) return;
             const bool reversal = (g_menuScrollTarget - g_menuScroll) * event.delta > 0;
             const float target = layout.ScrollWheel(event.delta, x, y, reversal ? g_menuScroll : g_menuScrollTarget);
             if (target != g_menuScrollTarget)
@@ -6819,7 +7028,7 @@ namespace
                 if (g_menuScroll == g_menuScrollTarget) g_menuScrollPaintedAt = ZoomTimeMs();
                 if (reversal) g_menuScrollVelocity = 0;
                 // Do not activate a stale selection after scrolling it out of view.
-                if (frame.page == Page::Home) g_menuHasSelection = false;
+                if (Grid(frame.page)) g_menuHasSelection = false;
                 if (frame.page == Page::Packs && g_packFocus >= 0 &&
                     (g_packFocus * WHEEL_DELTA < target || (g_packFocus + 1 - layout.slots) * WHEEL_DELTA > target))
                 {
@@ -6832,6 +7041,11 @@ namespace
         }
         else
         {
+            if (event.kind == MenuMouseEvent::Left && input.FavoriteAt(event.x,event.y,width,height))
+            {
+                ToggleFavorite(Module(frame.page));
+                return;
+            }
             const int packRow = input.PackAt(event.x, event.y, width, height);
             if (packRow >= 0)
             {
@@ -6843,6 +7057,7 @@ namespace
 
             g_menuEditing = false;
             g_menuKeyboardSelection = false;
+            if (hit >= int(g_menuNavigation.Items().size()) || !Available(g_menuNavigation.Items()[hit])) return;
             g_menuNavigation.index = hit;
             g_menuHasSelection = true;
             const auto page = g_menuNavigation.page;
@@ -6850,7 +7065,7 @@ namespace
             {
                 const auto control = g_menuNavigation.Selected();
                 const auto setting = SettingForRow(control);
-                if (page != Page::Home && setting.step)
+                if (!Grid(page) && setting.step)
                 {
                     const auto* row = layout.Find(control);
                     if (!row) return;
@@ -6863,25 +7078,21 @@ namespace
                         const bool onThumb = std::abs(x - thumb) <= parts.thumb / 2;
                         // Keep the grab point and the exact typed value on a stationary click.
                         const float start = onThumb ? progress : parts.ProgressAt(x);
-                        // Freeze both transforms at the last displayed geometry
-                        // so the thumb stays under the grab point until release.
-                        const float offset = input.Offset();
-                        if (frame.outgoingHome) g_outgoingPage = MenuPage{*frame.outgoingHome, 0, offset - 1};
-                        g_menuOpeningPending = false;
-                        g_menuVisibility = {opacity, opacity};
-                        g_pageSlide = {offset, offset};
-                        g_menuDrag = SliderDrag{control, event.x, parts.Travel() * MenuScale(opacity),
+                        freezeDrag();
+                        g_menuDrag = MenuDrag{control, event.x, parts.Travel() * frame.pose.At(opacity),
                             start, progress, onThumb ? std::optional<int>(event.x) : std::nullopt};
-                        MoveSlider(event.x);
+                        MoveMenuDrag(event.x);
                         g_menuDirty = true;
                         return;
                     }
                 }
-                ActivateMenuControl(control);
+                if (input.GearAt(control, event.x, event.y)) g_menuNavigation.OpenSettings();
+                else ActivateMenuControl(control);
                 if (g_menuEditing)
                     SetMenuScroll(layout.ScrollToIndex(hit));
             }
-            else if (g_menuNavigation.Selected() != Avatar) g_menuNavigation.OpenSettings();
+            else if (Grid(page) && !g_menuNavigation.OpenSettings())
+                ToggleFavorite(g_menuNavigation.Selected());
             if (page != g_menuNavigation.page)
             {
                 AnimatePageChange(input);
@@ -6947,9 +7158,10 @@ namespace
         // Hit-test at the displayed scale even while the next opacity is
         // advancing. A short press can start and end during the opening.
         if (!input.Fits(width, height) || input.geometry->session != g_menuSession ||
-            input.geometry->page != Page::Home) return false;
+            !Grid(input.geometry->page) || input.geometry->page != g_menuNavigation.page ||
+            (input.geometry->page == Page::Favorites && input.geometry->favorites != g_menuNavigation.favorites)) return false;
         const int hovered = cursor ? input.Hit(cursor->x, cursor->y, width, height) : -1;
-        return g_homeMotion.Advance(hovered < 0 ? -1 : int(g_menuNavigation.home.get()[hovered]), now);
+        return g_homeMotion.Advance(hovered < 0 ? -1 : int(g_menuNavigation.Items()[hovered]), now);
     }
 
     bool PublishClientMenu(HWND window)
@@ -6960,7 +7172,7 @@ namespace
         const int width = rect.right, height = rect.bottom;
         if (g_menuSize.cx != width || g_menuSize.cy != height)
         {
-            FinishSliderDrag();
+            FinishMenuDrag();
             g_menuSize = {width, height};
             g_menuOverlay.Invalidate();
             const Layout layout(width, height, g_menuNavigation, g_menuScroll);
@@ -6981,7 +7193,9 @@ namespace
         const bool animate = now - g_menuFrameTime >= 8 && g_switchesMoving;
         g_menuDirty |= animate;
         g_menuDirty |= AdvanceMenuScroll(now);
-        if (g_menuDrag || g_menuNavigation.page == Page::Home)
+        AdvanceToast(now, opacity);
+        if (g_menuDrag && !g_menuDrag->maxScroll && !Available(g_menuDrag->control)) FinishMenuDrag();
+        if (g_menuDrag || Grid(g_menuNavigation.page))
         {
             POINT point{};
             const bool located = GetCursorPos(&point) && ScreenToClient(window, &point);
@@ -6993,9 +7207,9 @@ namespace
                 {
                     if (!g_menuDrag->releasedAt) g_menuDrag->releasedAt = now;
                     // Releases outside the client can be absent from the queue.
-                    if (now - g_menuDrag->releasedAt >= 100) FinishSliderDrag();
+                    if (now - g_menuDrag->releasedAt >= 100) FinishMenuDrag();
                 }
-                else if (located) MoveSlider(point.x);
+                else if (located) MoveMenuDrag(g_menuDrag->maxScroll ? point.y : point.x);
             }
             else if (now - g_homeMotion.lastFrame >= 12)
                 g_menuDirty |= AdvanceHomeMotion(menupresent::presentedMenu.Read(),
@@ -7021,32 +7235,41 @@ namespace
             menu = std::make_shared<MenuPixels>();
             menu->bgra.resize(static_cast<size_t>(rasterWidth) * rasterHeight * 4);
             if (offset) menu->background.resize(menu->bgra.size());
+            if (std::abs(offset) > MenuPixels::kOutgoingEnd && previous) menu->outgoing.resize(menu->bgra.size());
         }
         catch (const std::bad_alloc&)
         {
             return false;
         }
-        menu->blur = static_cast<float>(g_menuBlur);
+        menu->blur = static_cast<float>(EffectiveBlur());
+        menu->pose = g_menuPose;
         menu->width = rasterWidth;
         menu->height = rasterHeight;
         Gdiplus::Bitmap canvas(rasterWidth, rasterHeight, rasterWidth * 4, PixelFormat32bppPARGB, menu->bgra.data());
         if (canvas.GetLastStatus() != Gdiplus::Ok) return false;
         Layout layout(rasterWidth, rasterHeight, view.navigation, g_menuScroll, 0, rasterScale);
+        menu->SetBlurMasks(layout, view);
         if (offset)
         {
             menu->slide = g_pageSlide;
-            const auto& p = layout.panel;
-            menu->clip = D2D1::RoundedRect(D2D1::RectF(p.X, p.Y, p.GetRight(), p.GetBottom()),
-                p.Height * .052f, p.Height * .052f);
             Gdiplus::Bitmap background(rasterWidth, rasterHeight, rasterWidth * 4, PixelFormat32bppPARGB, menu->background.data());
             if (!g_menuPainter.Draw(canvas, layout, view, &background)) return false;
+            if (!menu->outgoing.empty())
+            {
+                const auto& source = previous->view;
+                Layout old(rasterWidth, rasterHeight, source.navigation, previous->scroll, 0, rasterScale);
+                Gdiplus::Bitmap layer(rasterWidth, rasterHeight, rasterWidth * 4, PixelFormat32bppPARGB, menu->outgoing.data());
+                if (!g_menuPainter.DrawContent(layer, old, source, nullptr, false)) return false;
+            }
         }
         else if (!g_menuPainter.Draw(canvas, layout, view)) return false;
         try
         {
             if (rasterScale != 1) layout = Layout(width, height, view.navigation, g_menuScroll);
-            menu->geometry = std::make_shared<MenuGeometry>(g_menuSession, width, height, view, std::move(layout),
+            auto geometry = std::make_shared<MenuGeometry>(g_menuSession, width, height, view, std::move(layout),
                 g_homeMotion, offset, !g_menuEditing, offset && previous ? &previous->view : nullptr);
+            geometry->pose = g_menuPose;
+            menu->geometry = std::move(geometry);
             menu->state = std::make_shared<MenuState>(MenuState{{view, g_menuScroll, offset},
                 offset ? previous : std::nullopt, g_switchMotion, now, g_switchesMoving,
                 g_menuHasSelection, g_menuKeyboardSelection, g_menuScrollVelocity, g_menuScrollRevision});

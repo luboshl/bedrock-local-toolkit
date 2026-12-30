@@ -35,6 +35,36 @@ namespace packs
         }
     };
 
+    inline Text LocalVolume(const Text& path)
+    {
+        if (path.size() < 4 || path[1] != L':' || path[2] != L'\\' ||
+            path.find_first_of(L"/:", 3) != Text::npos || path.find(L'\0') != Text::npos)
+            throw std::runtime_error("Unsupported profile path");
+        wchar_t volume[MAX_PATH]{};
+        const auto root = path.substr(0, 3);
+        if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED ||
+            !GetVolumeNameForVolumeMountPointW(root.c_str(), volume, MAX_PATH))
+            throw std::runtime_error("Profile volume unavailable");
+        return volume;
+    }
+
+    inline winrt::handle HoldDirectory(const Text& path, bool optional = false)
+    {
+        const auto h = CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+        {
+            if (optional && GetLastError() == ERROR_FILE_NOT_FOUND) return {};
+            throw std::runtime_error("Profile unavailable");
+        }
+        winrt::handle directory(h);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(h, &info) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            throw std::runtime_error("Invalid profile directory");
+        return directory;
+    }
+
     // Keep the verified local profile stable for the lifetime of a file operation.
     struct ProfileScope
     {
@@ -42,29 +72,13 @@ namespace packs
         std::vector<FileIdentity> identities;
         Text file;
 
-        explicit ProfileScope(const Text& path)
+        explicit ProfileScope(const Text& path) : file(LocalVolume(path))
         {
-            if (path.size() < 4 || path[1] != L':' || path[2] != L'\\' ||
-                path.find_first_of(L"/:", 3) != Text::npos || path.find(L'\0') != Text::npos)
-                throw std::runtime_error("Unsupported profile path");
-            wchar_t volume[MAX_PATH]{};
-            const auto root = path.substr(0, 3);
-            if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED ||
-                !GetVolumeNameForVolumeMountPointW(root.c_str(), volume, MAX_PATH))
-                throw std::runtime_error("Profile volume unavailable");
-            file = volume;
             size_t start = 3;
             for (;;)
             {
-                const auto h = CreateFileW(file.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-                if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("Profile unavailable");
-                winrt::handle directory(h);
-                BY_HANDLE_FILE_INFORMATION info{};
-                if (!GetFileInformationByHandle(h, &info) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-                    (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-                    throw std::runtime_error("Invalid profile directory");
-                identities.push_back(FileIdentity::Read(h));
+                auto directory = HoldDirectory(file);
+                identities.push_back(FileIdentity::Read(directory.get()));
                 directories.push_back(std::move(directory));
                 const auto end = path.find(L'\\', start);
                 const auto component = path.substr(start, end - start);

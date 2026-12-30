@@ -193,6 +193,153 @@ test('Inherited nested opacity stays linked and local edits survive parent and c
   assert.equal(find(copy,'Enabled').opacity,1);
 });
 
+function extraSwitch(f,parent,first) {
+  const extra=find(find(f.root,'Switch'),'State=On').createInstance();
+  extra.name='Enabled';
+  parent.appendChild(extra);
+  if (first) parent.children.unshift(parent.children.pop());
+  return extra;
+}
+
+for (const tagged of [true,false]) {
+  test((tagged?'Tagged':'Untagged')+' descendants use the managed switch for export, defaults, overrides and swaps',async () => {
+    for (const first of [true,false]) {
+      const f=fixture();
+      await f.run('import');
+      const [home,zoom]=f.figma.currentPage.children;
+      const row=find(home,'Zoom'), original=find(row.main,'Enabled');
+      for (const master of row.main.parent.children) {
+        extraSwitch(f,master,first);
+        if (!tagged) {
+          const create=master.createInstance.bind(master);
+          master.createInstance=()=>{
+            const copy=create();
+            for (const n of copy.children) n.tags={};
+            return copy;
+          };
+        }
+      }
+      const reactions=find(row,'Next').reactions;
+      row.setProperties({State:'Off'});
+      row.setProperties({State:'On'});
+      await find(row,'Next').setReactionsAsync(reactions);
+      const switches=()=>row.children.filter(n=>n.name==='Enabled');
+      const managed=()=>switches()[first?1:0], extra=()=>switches()[first?0:1];
+      managed().setProperties({State:'Off'});
+      const {model}=await f.run('export');
+      assert.deepEqual(zoomRow(model).nested.Enabled,{State:'Off'});
+      const other=fixture();
+      await other.run('import',model);
+      assert.equal(find(find(other.figma.currentPage.children[0],'Zoom'),'Enabled').componentProperties.State.value,'Off');
+
+      managed().setProperties({State:'On'});
+      original.setProperties({State:'Off'});
+      await f.run('update',null,['screens/Home']);
+      assert.equal(managed().componentProperties.State.value,'Off');
+      assert.equal(extra().componentProperties.State.value,'On');
+      original.setProperties({State:'On'});
+      managed().setProperties({State:'On'});
+      zoomRow(model).nested.Enabled.opacity=0.25;
+      await f.run('update',model,['screens/Home']);
+      assert.equal(managed().componentProperties.State.value,'Off');
+      assert.equal(managed().opacity,0.25);
+      assert.equal(extra().componentProperties.State.value,'On');
+      assert.equal(extra().opacity,1);
+
+      managed().opacity=0.4;
+      extra().opacity=0.75;
+      assert.equal(zoomRow((await f.run('export')).model).nested.Enabled.opacity,0.4);
+      const next=structuredClone(design);
+      for (const variant of ['Off','On']) {
+        zoomRow(next).variant=variant;
+        await f.run('update',next,['screens/Home']);
+        assert.equal(managed().opacity,0.4);
+        assert.equal(extra().opacity,1);
+        assert.equal(find(row,'Next').reactions[0].actions[0].destinationId,zoom.id);
+      }
+    }
+  });
+}
+
+test('Nested switch identity includes its intermediate frame across setting variants',async () => {
+  const f=fixture();
+  await f.run('import');
+  const row=find(f.figma.currentPage.children[1],'Zoom in time');
+  const extra=extraSwitch(f,row,true);
+  extra.opacity=0.75;
+  const managed=()=>find(find(row,'Toggle column'),'Enabled');
+  managed().opacity=0.4;
+  const {model}=await f.run('export');
+  const setting=child(child(child(model.screens['Zoom settings'],'Midnight panel'),'Zoom options'),'Zoom in time');
+  assert.equal(setting.nested.Enabled.opacity,0.4);
+  setting.variant='Toggle';
+  delete setting.nested;
+  await f.run('update',model,['screens/Zoom settings']);
+  assert.equal(managed().opacity,0.4);
+});
+
+test('Ambiguous nested paths stop Update before styles, legacy tags or instance changes',async () => {
+  for (const legacy of [false,true]) {
+    for (const location of ['instance','master','destination']) {
+      const f=legacy ? await legacyFixture() : fixture();
+      if (!legacy) await f.run('import');
+      const home=f.figma.currentPage.children[0], row=find(home,'Zoom');
+      const next=structuredClone(design);
+      // Only Zoom requests Off, so the destination cannot be checked by
+      // preflighting another row's current variant.
+      const panel=child(next.screens.Home,'Glass panel');
+      for (const spec of panel.children.flatMap(n=>n.children||[])) {
+        if (spec.component!=='Module row' || spec.variant!=='Off') continue;
+        find(home,spec.name).setProperties({State:'On'});
+        spec.variant='On';
+      }
+      zoomRow(next).variant='Off';
+      next.colors.Cyan=['FF0000',0.5];
+      const parent=location==='instance' ? row : location==='master' ? row.main : find(row.main.parent,'State=Off');
+      parent.appendChild(find(parent,'Enabled').copy());
+      const before=style(f,'Cyan').paints;
+      await f.run('update',next,['colors/Cyan','screens/Home'],/Ambiguous/);
+      assert.equal(style(f,'Cyan').paints,before);
+      assert.equal(row.componentProperties.State.value,'On');
+      if (legacy) assert.ok(Object.values(f.nodes).every(n=>!n.getPluginData(tag)));
+      await f.run('export',null,[],/Ambiguous/);
+    }
+  }
+});
+
+test('Untagged repeated controls need the same sibling order as the tagged master',async () => {
+  const f=fixture();
+  await f.run('import');
+  const row=find(f.figma.currentPage.children[0],'Zoom');
+  extraSwitch(f,row.main,true);
+  row.setProperties({State:'Off'});
+  row.setProperties({State:'On'});
+  for (const n of row.children) n.tags={};
+  row.children.reverse();
+  const before=style(f,'Cyan').paints;
+  await f.run('update',null,['colors/Cyan','screens/Home'],/Ambiguous/);
+  assert.equal(style(f,'Cyan').paints,before);
+  await f.run('export',null,[],/Ambiguous/);
+});
+
+test('Legacy nested controls resolve inside a unique frame before tagging a screen',async () => {
+  const f=await legacyFixture();
+  const row=find(f.figma.currentPage.children[1],'Zoom in time');
+  const column=find(row,'Toggle column');
+  row.appendChild(column.copy());
+  await f.run('update',null,['screens/Zoom settings'],/Ambiguous/);
+  assert.ok(Object.values(f.nodes).every(n=>!n.getPluginData(tag)));
+  row.children.pop();
+  const extra=extraSwitch(f,row,true);
+  extra.opacity=0.75;
+  find(column,'Enabled').opacity=0.4;
+  await f.run('update',null,['screens/Zoom settings']);
+  const {model}=await f.run('export');
+  const options=child(child(model.screens['Zoom settings'],'Midnight panel'),'Zoom options');
+  assert.equal(child(options,'Zoom in time').nested.Enabled.opacity,0.4);
+  assert.equal(extra.opacity,0.75);
+});
+
 test('Opacity alone keeps local text and variant defaults and rejects invalid alpha',async () => {
   const f=fixture();
   await f.run('import');

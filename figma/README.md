@@ -104,8 +104,13 @@ For Field and Keycap controls, select the variant before editing its text.
 Export keeps the active text. When the local master uses Number and the source
 supplies Key text, a screen-only Update switches the control to Key to show it.
 
-Update keeps existing objects and leaves extra layers in place. It does not merge
-competing edits or continuously sync files.
+Update keeps existing objects and leaves extra layers in place. For example,
+adding another switch named **Enabled** to a tagged **Module row** keeps the
+original switch as the target for Export and Update. Duplicating the original
+layer can also copy its identifier. If the plugin cannot tell the controls
+apart, Update stops before applying any selection. Restore the original
+hierarchy and retry. The plugin does not merge competing edits or continuously
+sync files.
 
 ## What the JSON keeps
 
@@ -116,7 +121,7 @@ fully transparent and fully opaque values. For example, setting the **Enabled**
 switch inside **Home → Zoom** to 40% opacity affects just that switch.
 Inherited opacity continues to follow the main component on import. If the
 file omits opacity, Update keeps your local override even when a variant
-change replaces the control with the same name.
+change replaces the control in the same slot.
 
 Replace an image in its original fill position. The lake and avatar use the first
 fill and the Classic background tile uses the second. Moving or duplicating an

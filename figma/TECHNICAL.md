@@ -143,8 +143,9 @@ control IDs reported on the parent instance. For example,
 This numeric field is independent of text and variant properties. Direct
 values from 0 to 1 are portable even when they match the current master.
 Inherited values are omitted. During a variant swap, Update carries a local
-opacity override to the corresponding control by name unless the source
-supplies a new value. Without an override, the new variant controls opacity.
+opacity override by relative slot path, such as `toggle-column/enabled`, unless
+the source supplies a new value. Without an override, the new variant controls
+opacity.
 
 **Update** validates a complete input, then resolves the checked targets and
 required fonts before writing. It resolves uniquely tagged Foundations
@@ -189,6 +190,14 @@ There is no background sync or general three-way merge.
   Later operations use those paths. Unselected scopes retain their original
   fallback until updated. Export never writes tags. Missing or ambiguous
   targets stop the operation.
+- Nested control names are keys in the JSON file. In the document, Export and
+  Update follow the managed slot path through each containing frame. Update
+  checks the instance, its current master and any destination variant before
+  writing, even for a screen-only selection. When instance descendants lack
+  tags, a unique sibling of the same name and type can match the master.
+  Repeated names require a unique tagged slot on the master and matching child
+  order, names, types and any available tags on the instance. Ambiguous legacy
+  controls and duplicate slot tags stop the operation.
 - Keep the original local style names under `Bedrock / `. Detached instances,
   changed nested-control names, new component families, custom mixed text runs,
   mixed corner radii and arbitrary Figma constructs are outside version 1.
@@ -210,6 +219,7 @@ There is no background sync or general three-way merge.
 against a [Figma API double](tests/fixture.cjs). They cover blank-file protection,
 prototype wiring after renames and variant swaps in tagged and legacy files,
 image slot validation, direct and inherited opacity on rows and nested controls,
+same-name switches in both orders, missing instance tags, ambiguous legacy paths,
 a manual-edit round trip, selective updates, nested defaults, visible Field and
 Keycap text after variant changes, conflicting backgrounds, sample identities,
 missing caption fonts, invalid data, duplicate targets and repeated updates

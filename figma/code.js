@@ -263,26 +263,61 @@ function properties(instance, data, force = false) {
   instance.setProperties(changes);
   return true;
 }
-function nested(node,name) {
-  const child = node.findOne(n => n.type === 'INSTANCE' && n.name === name);
-  check(child, 'Missing nested control ' + name + ' on ' + node.name);
-  return child;
+// Instance descendants can lack plugin data. A tagged master can disambiguate
+// repeated names by position only when the instance mirrors its child order.
+function instanceChild(parent,main,source,id) {
+  const children = parent.children;
+  const tagged = children.filter(n => n.getPluginData(tag) === id);
+  if (tagged.length) {
+    const node = unique(tagged,id);
+    check(node.type === source.type,'Unexpected layer type at ' + id);
+    return node;
+  }
+  const same = n => n.type === source.type && n.name === source.name;
+  const originals = main.children, matches = children.filter(same);
+  let node;
+  if (originals.filter(same).length === 1) node = unique(matches,id);
+  else {
+    check(source.getPluginData(tag) === id && children.length === originals.length &&
+      children.every((n,i) => n.type === originals[i].type && n.name === originals[i].name &&
+        (!n.getPluginData(tag) || n.getPluginData(tag) === originals[i].getPluginData(tag))),
+      'Ambiguous ' + id);
+    node = children[originals.findIndex(n => n.id === source.id)];
+  }
+  check(!node.getPluginData(tag),'Missing nested layer ' + id);
+  return node;
+}
+function nestedControls(ctx,component,variant,main,instance) {
+  const prefix = scope('components',component) + '/' + variant;
+  const controls = [];
+  function walk(base,s,parent,copy,path) {
+    for (let i=0; i<(base.children || []).length; i++) {
+      const layer = base.children[i], child = s.children[i];
+      if (layer.type !== 'INSTANCE' && !descendants(layer).some(n => n.type === 'INSTANCE')) continue;
+      const slot = path + '/' + layer.slot, id = prefix + slot;
+      const source = locate(parent,id,layer.name,layer.type,ctx.legacy);
+      if (!source.getPluginData(tag)) {
+        unique(parent.children.filter(n => n.type === layer.type && n.name === layer.name),id);
+      }
+      const target = copy && instanceChild(copy,parent,source,id);
+      if (layer.type === 'INSTANCE') controls.push({slot,child,source,target});
+      else walk(layer,child,source,target,slot);
+    }
+  }
+  walk(master(bundled,component,variant),master(ctx.model,component,variant),main,instance,'');
+  return controls;
 }
 function directOpacity(node, parent = node) {
   const matches = o => o.id === node.id && o.overriddenFields.includes('opacity');
   if (parent.overrides.some(matches) || (parent !== node && node.overrides.some(matches))) return node.opacity;
 }
-async function applyNested(model,node,s,creating,savedOpacity) {
-  const controls = descendants(master(model,s.component,s.variant)).filter(c => c.type === 'INSTANCE');
-  if (!controls.length) return;
+function applyNested(model,node,s,creating,savedOpacity,controls) {
   // The parent variant has already been applied. Read its live master, which
   // may include local edits or component updates made earlier in this operation.
-  const main = creating ? null : await node.getMainComponentAsync();
-  for (const child of controls) {
+  for (const {slot,child,source,target} of controls) {
     const overrides = s.nested && s.nested[child.name];
     if (creating && !overrides) continue;
-    const defaults = main ? values(model,nested(main,child.name),child) : {};
-    const target = nested(node,child.name);
+    const defaults = creating ? {} : values(model,source,child);
     const property = model.components[child.component].property;
     // A screen can supply Key text while the local master still uses Number.
     // Use the source variant when the live one cannot display the override.
@@ -292,7 +327,7 @@ async function applyNested(model,node,s,creating,savedOpacity) {
       variant = child.variant;
     }
     if (overrides && own(overrides,property)) variant = overrides[property];
-    let opacity = savedOpacity.get(child.name);
+    let opacity = savedOpacity.get(slot);
     if (overrides && own(overrides,'opacity')) opacity = overrides.opacity;
     else if (!creating && opacity === undefined && property && target.componentProperties[property].value !== variant) {
       opacity = directOpacity(target,node);
@@ -328,8 +363,9 @@ function geometry(n,s) {
 }
 
 // Version 1 link keys identify slots by their original name in each variant.
-// Untagged instances follow the bundled child order, even after a rename.
-function linkLayer(instance,component,variant,key) {
+// Untagged instances follow the bundled order. With extra layers, project the
+// tagged master's slots just as for the nested controls on the same row.
+function linkLayer(instance,component,variant,key,main = null) {
   const base = master(bundled,component,variant);
   check(base,'Unexpected variant on ' + instance.name);
   const index = base.children.findIndex(c => c.name === key);
@@ -337,12 +373,16 @@ function linkLayer(instance,component,variant,key) {
   const id = scope('components',component) + '/' + variant + '/' + spec.slot;
   const children = instance.children;
   const tagged = children.filter(c => c.getPluginData(tag) === id);
+  if (!tagged.length && children.length !== base.children.length && main && main.getPluginData(tag)) {
+    const source = locate(main,id,spec.name,spec.type === 'SVG' ? 'FRAME' : spec.type,false);
+    return instanceChild(instance,main,source,id);
+  }
   const layer = tagged.length ? unique(tagged,id) :
     children.length === base.children.length && children[index];
   check(layer && layer.type === (spec.type === 'SVG' ? 'FRAME' : spec.type),'Missing prototype layer ' + id);
   return layer;
 }
-async function applyLayer(ctx, n, s, creating) {
+async function applyLayer(ctx, n, s, creating, controls = []) {
   const styles = ctx.styles;
   if (s.type === 'INSTANCE') {
     const set = ctx.model.components[s.component];
@@ -350,24 +390,29 @@ async function applyLayer(ctx, n, s, creating) {
     // reactions before changing the variant, including local edits.
     const previous = !creating && set.variants && n.componentProperties[set.property].value;
     const swapping = previous && previous !== s.variant;
+    const oldMain = swapping && s.links && await n.getMainComponentAsync();
     const links = swapping && s.links ? keys(s.links).map(key => ({
-      key, reactions: linkLayer(n,s.component,previous,key).reactions || []
+      key, reactions: linkLayer(n,s.component,previous,key,oldMain).reactions || []
     })) : [];
     // A replacement control inherits from the new variant unless the previous
     // control had its own override or the incoming file supplies one.
     const savedOpacity = new Map();
     if (swapping) {
-      for (const control of n.findAll(c => c.type === 'INSTANCE')) {
-        const opacity = directOpacity(control,n);
-        if (opacity !== undefined) savedOpacity.set(control.name,opacity);
+      for (const {slot,target} of controls) {
+        const opacity = directOpacity(target,n);
+        if (opacity !== undefined) savedOpacity.set(slot,opacity);
       }
     }
     const changed = !creating && set.variants && properties(n,{ [set.property]: s.variant });
     if (creating && s.scale) n.rescale(s.scale);
     properties(n,s.properties,changed);
-    await applyNested(ctx.model,n,s,creating,savedOpacity);
+    // Keep preflight identities through master edits. Only a new or swapped
+    // parent needs fresh descendants.
+    const main = creating ? ctx.masters[instanceKey(s)] : swapping && await n.getMainComponentAsync();
+    if (main) controls = nestedControls(ctx,s.component,s.variant,main,n);
+    applyNested(ctx.model,n,s,creating,savedOpacity,controls);
     for (const {key,reactions} of links) {
-      const layer = linkLayer(n,s.component,s.variant,key);
+      const layer = linkLayer(n,s.component,s.variant,key,main);
       const current = layer.reactions || [];
       const missing = reactions.filter(r => !current.some(c => JSON.stringify(c) === JSON.stringify(r)));
       if (missing.length) await layer.setReactionsAsync([...current,...missing]);
@@ -645,7 +690,7 @@ function collect(ctx, parent, s, base, id, ordinal = 0, count = 1) {
     collect(ctx,n,s.children[i],child,id + '/' + child.slot,siblings.indexOf(child),siblings.length);
   }
 }
-async function inspect(model,selected) {
+async function inspect(model,selected,updating = false) {
   const pages = figma.root.children;
   const screens = unique(pages.filter(p => p.getPluginData(marker) === '1'),'Menu Studio Screens page');
   await screens.loadAsync();
@@ -674,12 +719,39 @@ async function inspect(model,selected) {
     const id = scope('screens',name);
     if (selected.has(id)) collect(ctx,screens,model.screens[name],bundled.screens[name],id);
   }
-  for (const {n,s} of ctx.pairs) {
-    if (s.type !== 'INSTANCE') continue;
+  async function checkFamily(n,component) {
     const main = await n.getMainComponentAsync();
     const family = main && (main.parent.type === 'COMPONENT_SET' ? main.parent : main);
-    check(family && family.parent.id === board.id && (legacy && !family.getPluginData(tag) ? family.name === s.component :
-      family.getPluginData(tag) === scope('components',s.component)), 'Unexpected component on ' + n.name);
+    check(family && family.parent.id === board.id && (legacy && !family.getPluginData(tag) ? family.name === component :
+      family.getPluginData(tag) === scope('components',component)), 'Unexpected component on ' + n.name);
+    return main;
+  }
+  for (const pair of ctx.pairs) {
+    const {n,s} = pair;
+    if (s.type !== 'INSTANCE') continue;
+    const main = await checkFamily(n,s.component);
+    const set = bundled.components[s.component];
+    if (!set.variants) continue;
+    const active = n.componentProperties[set.property];
+    check(active && own(set.variants,active.value),'Unexpected component on ' + n.name);
+    // Resolve both sides before Update writes even a legacy tag or a style.
+    // A screen-only selection also depends on the unselected live masters.
+    const variants = [active.value];
+    if (updating && active.value !== s.variant) variants.push(s.variant);
+    for (const variant of variants) {
+      const base = set.variants[variant];
+      if (!descendants(base).some(c => c.type === 'INSTANCE')) continue;
+      const id = scope('components',s.component) + '/' + variant;
+      const source = locate(main.parent,id,base.name,'COMPONENT',legacy);
+      const current = variant === active.value;
+      if (current) check(source.id === main.id,'Unexpected component on ' + n.name);
+      const controls = nestedControls(ctx,s.component,variant,source,current ? n : null);
+      for (const {child,source,target} of controls) {
+        await checkFamily(source,child.component);
+        if (target) await checkFamily(target,child.component);
+      }
+      if (current) pair.controls = controls;
+    }
   }
   return ctx;
 }
@@ -702,7 +774,7 @@ function values(model,n,spec) {
   }
   return result;
 }
-function readInstance(model,n,s) {
+function readInstance(model,n,s,controls = []) {
   const set = model.components[s.component], p = values(model,n,s);
   // Keep direct overrides, including 1 on a translucent master. An inherited
   // opacity must stay unset so the recipient's component can still control it.
@@ -715,9 +787,7 @@ function readInstance(model,n,s) {
   }
   if (keys(p).length) s.properties = p;
   const overrides = {};
-  for (const child of descendants(master(model,s.component,s.variant))) {
-    if (child.type !== 'INSTANCE') continue;
-    const control = nested(n,child.name);
+  for (const {child,target:control} of controls) {
     const actual = values(model,control,child);
     const childOpacity = directOpacity(control,n);
     if (childOpacity !== undefined) actual.opacity = childOpacity;
@@ -754,7 +824,7 @@ async function readLayer(ctx, pair) {
   if (s.variants) return;
   s.name = n.name;
   if (!n.visible) s.visible = false;
-  if (s.type === 'INSTANCE') readInstance(ctx.model,n,s);
+  if (s.type === 'INSTANCE') readInstance(ctx.model,n,s,pair.controls);
   else {
     if (n.opacity !== 1 || own(s,'opacity')) s.opacity = n.opacity;
     if (s.type === 'SVG') return;
@@ -875,7 +945,7 @@ async function updateDesign(model,selection) {
   check(Array.isArray(selection) && selection.length && selection.every(k => allowed.includes(k)),
     'Select at least one valid update target.');
   const selected = new Set(selection);
-  const ctx = await inspect(model,selected);
+  const ctx = await inspect(model,selected,true);
   const fonts = await fontsFor(model,keys(model.typography).filter(k => selected.has(scope('typography',k))));
   const samples = await sampleUpdates(model,selected,fonts);
   const required = new Map();
@@ -884,10 +954,6 @@ async function updateDesign(model,selection) {
     if (s.type === 'TEXT') {
       check(n.fontName !== figma.mixed, 'Mixed fonts on ' + n.name);
       for (const f of [n.fontName,ctx.styles.typography[s.style].fontName]) required.set(JSON.stringify(f),f);
-    }
-    if (s.type === 'INSTANCE') {
-      const component = model.components[s.component];
-      if (component.variants) check(own(n.componentProperties,component.property),'Unexpected component on ' + n.name);
     }
   }
   for (const f of required.values()) await figma.loadFontAsync(f);
@@ -904,7 +970,7 @@ async function updateDesign(model,selection) {
   }
   for (const pair of ctx.pairs) {
     if (pair.s.variants) geometry(pair.n,pair.s);
-    else await applyLayer(ctx,pair.n,pair.s,false);
+    else await applyLayer(ctx,pair.n,pair.s,false,pair.controls);
   }
   for (const {label,value} of samples) label.characters = value;
   return selected.size;

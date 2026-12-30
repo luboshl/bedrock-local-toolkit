@@ -7,15 +7,21 @@ Keep replies about existing findings in their original threads. Include the revi
 
 ## Disclosure check
 
-Before any publication, both the drafting agent and the orchestrator independently check the
-summary, every inline comment, locations, replies, links, patches, logs and attachments for
-credentials, personal data and sensitive vulnerability details. Do not copy raw values,
-reproduction steps or revealing locations to GitHub, the ledger or general chat. Replace
-sensitive material with a generic blocking summary such as "R003 requires private maintainer
-review." Omit the inline comment if its location is sensitive. Use `NeedsDecision` and pause.
-Provide the minimum necessary evidence only to the maintainer through an authorized private
-channel. If none exists, ask for a channel without exposing the evidence. Keep the finding
-blocking until the maintainer confirms reconciliation and a fresh review verifies the outcome.
+The drafting agent and orchestrator independently screen all output, including summaries,
+inline comments, locations, replies, links, patches, logs and attachments. Never include
+credentials, private data or exploit instructions in either audience's material.
+
+- Discuss findings directly with the maintainer in the current chat by default. Give a
+  separate maintainer-only explanation of each cause, impact, proposed fix and test.
+  Use only the evidence needed to understand and resolve it. Do not request another channel.
+- Keep sensitive details and revealing locations out of GitHub and the ledger. Omit an
+  inline comment if it would disclose a location. Use the same stable ID in a sanitized
+  public summary, for example "R003 remains open pending a fix and verification."
+  Never publish the maintainer-only explanation or include it in the prepared review body.
+
+Apply the ordinary severity and verdict rules even when the public text is redacted.
+An actionable blocker still requires `ChangesRequested`. Reserve `NeedsDecision` for a
+genuine unresolved decision. Require fresh verification before clearing a blocker.
 
 ## Findings
 
@@ -27,7 +33,7 @@ to reading the assigned evidence and drafting a review, including when host isol
 unavailable. Publication belongs to the orchestrator. The toolkit must obey the saved-world
 restrictions in SPECIFICATION.md.
 
-For each finding give a stable ID (`R001`, `R002`, ...), severity, file and line, trigger,
+For each finding, subject to the disclosure check, give a stable ID (`R001`, `R002`, ...), severity, file and line, trigger,
 observable consequence, evidence and a testable expected outcome. Allocate new IDs above the
 highest previously used number. Match earlier defects by cause and behavior even if lines move
 or wording changes. Do not reopen an accepted decision without new evidence.

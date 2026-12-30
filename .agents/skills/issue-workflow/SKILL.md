@@ -188,7 +188,11 @@ exited. F10 alone leaves Minecraft running.
 Give the reviewer the trusted policy, repository, issue, PR, base and head SHAs, full diff,
 relevant source, tests, earlier threads and acceptance decisions. Omit internal reasoning
 and budgets. Check the returned revision and screen the entire draft, including inline
-comments. Re-read the live PR before publication. Discard stale verdicts.
+comments. Discuss findings directly with the maintainer in the current chat by default.
+Keep the maintainer explanation separate from the public draft and ledger. Follow the
+[disclosure check](references/review-policy.md#disclosure-check) for both. Redaction alone
+never requires another channel or a decision. Re-read the live PR before publication.
+Discard stale verdicts.
 
 For issue rounds save the final sanitized summary without a marker in a private UTF-8
 temporary file outside the worktree. Run `python $wf prepare 135 Clean --body-file <path>`

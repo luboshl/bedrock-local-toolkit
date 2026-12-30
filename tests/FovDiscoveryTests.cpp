@@ -3070,6 +3070,128 @@ namespace
         std::filesystem::remove(backup);
     }
 
+    void TestSaveDuringBusyRenderer(const std::wstring& roaming, const std::wstring& options,
+        const packs::native::Snapshot& snapshot, const std::string& expected)
+    {
+        using packs::Phase;
+        // Substitute only the image, policy function and graphics call. Use
+        // the production field reads, phase transitions and disk transaction.
+        static bool excluded;
+        static unsigned dispatches;
+        struct Access
+        {
+            static bool Matches(uintptr_t base) { return base == 0x140000000; }
+            static bool Excluded(uintptr_t, uintptr_t) { return excluded; }
+            static Phase Dispatch(packs::Runtime&, uintptr_t, uintptr_t, uintptr_t, const char*&)
+            {
+                ++dispatches;
+                return Phase::Resuming;
+            }
+        };
+        constexpr uintptr_t base = 0x140000000;
+        std::array<unsigned char, 0x1500> memory{};
+        std::array<unsigned char, 0x200> manager{};
+        std::array<unsigned char, 0x50> loader{};
+        const auto game = reinterpret_cast<uintptr_t>(memory.data());
+        const auto set = [](auto& object, size_t offset, uintptr_t value) {
+            std::memcpy(object.data() + offset, &value, sizeof(value));
+        };
+        set(memory, 0, base + 0x10346FC0);
+        set(memory, 0x38, base + 0x10347810);
+        set(memory, 0x90, base + 0x10347940);
+        set(memory, 0xC0, base + 0x10347AF0);
+        set(memory, 0x6A8, reinterpret_cast<uintptr_t>(loader.data()));
+        set(memory, 0x14D0, 1);
+        set(memory, 0x14D8, 1);
+        set(manager, 0x138, 1);
+        set(manager, 0x58, 1);
+        manager[0x18A] = 1;
+        const auto never = +[] { return false; };
+        enum class Scenario { Renderer, PendingLoad, LoaderUnavailable, Recovered, ReplacedManager };
+        for (const auto scenario : {Scenario::Renderer, Scenario::PendingLoad,
+            Scenario::LoaderUnavailable, Scenario::Recovered, Scenario::ReplacedManager})
+        {
+            auto original = std::make_shared<PackBaseline>();
+            original->path = options;
+            original->selection = packs::Scan(roaming, options);
+            const auto& file = original->selection.file;
+            const auto old = original->selection.original;
+            Check(old == "[]", "begin with an existing empty selection");
+            packs::Runtime runtime;
+            packs::Request request;
+            NativePackChange transaction;
+            transaction.baseline = original;
+            transaction.snapshot = snapshot;
+            excluded = false;
+            dispatches = 0;
+            const char* reason{};
+            set(memory, 0x230, reinterpret_cast<uintptr_t>(manager.data()));
+            memory[0x2DC] = 3;
+            loader[0x40] = 0;
+            loader[0x48] = 1;
+            Check(runtime.CanOpenSettings<Access>(base, game, reason) && runtime.GraphicsReady(game),
+                "allow the initial global move");
+            if (scenario == Scenario::PendingLoad) loader[0x40] = 1;
+            else if (scenario == Scenario::LoaderUnavailable) loader[0x48] = 0;
+            else memory[0x2DC] = 2;
+            Check(!runtime.GraphicsReady(game) && runtime.CanOpenSettings<Access>(base, game, reason),
+                "busy renderer or loader between Move and Back preserves the selection context");
+            request.phase.store(Phase::Requested);
+            const auto advance = [&](ULONGLONG age, bool gameplay) {
+                return runtime.Advance<Access>(request, base, game, age, gameplay, reason);
+            };
+            excluded = true;
+            Check(!runtime.CanOpenSettings<Access>(base, game, reason) && advance(0, false) == Phase::Refused,
+                "global exclusion is still checked before saving");
+            excluded = false;
+            manager[0x18A] = 0;
+            Check(advance(0, false) == Phase::Refused, "an ineligible global manager cannot save");
+            manager[0x18A] = 1;
+            Check(advance(60000, false) == Phase::Refused &&
+                transaction.Save(roaming, [] { return true; }) == Phase::Refused &&
+                packs::ReadFileBytes(file) == old, "an expired or cancelled capture cannot save");
+            request.phase.store(advance(1, false));
+            Check(request.phase.load() == Phase::Save && !dispatches,
+                "Back reaches the worker even with a busy renderer and the HUD covered");
+            request.phase.store(transaction.Save(roaming, never));
+            Check(request.phase.load() == Phase::Written && transaction.committed && transaction.written.reader &&
+                packs::ReadFileBytes(file) == expected && packs::ReadFileBytes(file + L".blt.bak") == old,
+                "the validated selection and backup commit independently of graphics");
+            Check(advance(50, false) == Phase::Written && advance(100, true) == Phase::Written &&
+                advance(59997, true) == Phase::Written && !dispatches, "graphics wait without resaving");
+            const auto savedIdentity = transaction.written.identity;
+            if (scenario == Scenario::Recovered || scenario == Scenario::ReplacedManager)
+            {
+                memory[0x2DC] = 3;
+                Check(advance(59998, false) == Phase::Written && !dispatches,
+                    "recovery alone cannot dispatch over a different screen");
+                auto replacement = manager;
+                if (scenario == Scenario::ReplacedManager)
+                    set(memory, 0x230, reinterpret_cast<uintptr_t>(replacement.data()));
+                request.phase.store(advance(59999, true));
+                if (scenario == Scenario::ReplacedManager)
+                    Check(request.phase.load() == Phase::Refused && !dispatches,
+                        "a different manager cannot reload the committed selection");
+                else
+                    Check(request.phase.load() == Phase::Resuming && advance(60001, true) == Phase::Resuming &&
+                        dispatches == 1, "eligible gameplay queues the recovered renderer once");
+            }
+            else
+            {
+                request.phase.store(advance(60000, true));
+                Check(request.phase.load() == Phase::TimedOut && !dispatches && !runtime.disabled,
+                    "only the undelivered refresh expires");
+            }
+            transaction.Retire();
+            packs::FileIdentity finalIdentity;
+            Check(!transaction.written.reader &&
+                packs::ReadFileBytes(file, packs::SelectionFile::limit, &finalIdentity) == expected &&
+                finalIdentity == savedIdentity && packs::ReadFileBytes(file + L".blt.bak") == old,
+                "refresh, refusal and timeout release the guard without a second save or a rollback");
+            { std::ofstream(std::filesystem::path(file)) << *old; }
+        }
+    }
+
     void TestMenuTabsAndPacks()
     {
         TemporaryToolkitConfig temp;
@@ -3314,6 +3436,7 @@ namespace
             Check(refuses(first, enable, firstOptions) && packs::ReadFileBytes(first.file) == "[ ]" &&
                 packs::ReadFileBytes(backupFile) == "[  ]", "concurrent edits preserve the live selection and backup");
             { std::ofstream(selectionFile) << "[]"; }
+            TestSaveDuringBusyRenderer(root.wstring(), firstOptions, enable, selectedBytes);
             auto pinned = SaveSnapshot(root.wstring(), firstOptions, first, enable, never);
             Check(pinned.reader && pinned.bytes == selectedBytes && packs::ReadFileBytes(backupFile) == "[]",
                 "only the captured account is updated with a backup of its previous bytes");

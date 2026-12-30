@@ -3430,15 +3430,29 @@ namespace
         ULONGLONG captured{};
         bool committed{};
 
-        bool Cancelled() const noexcept
+        bool InvalidOwner() const noexcept
         {
             try
             {
                 return g_workerState != WorkerActive || !g_packSettingsReady.load() ||
-                    !baseline || !baseline->Current() || !session.Current() ||
-                    GetTickCount64() - captured >= 60000;
+                    !baseline || !baseline->Current() || !session.Current();
             }
             catch (...) { return true; }
+        }
+
+        bool Cancelled() const noexcept
+        {
+            return GetTickCount64() - captured >= packs::kSelectionTimeoutMs || InvalidOwner();
+        }
+
+        packs::Phase Save(const std::wstring& roaming, bool (*cancelled)())
+        {
+            if (!baseline || cancelled()) return packs::Phase::Refused;
+            written = packs::native::SaveSnapshot(roaming, baseline->path,
+                baseline->selection, std::move(snapshot), cancelled);
+            if (cancelled()) return packs::Phase::Refused;
+            committed = true;
+            return packs::Phase::Written;
         }
 
         void Retire()
@@ -3527,19 +3541,10 @@ namespace
         {
             try
             {
-                if (!g_packChange.Cancelled())
-                {
-                    const auto& original = *g_packChange.baseline;
-                    g_packChange.written = packs::native::SaveSnapshot(packs::Roaming(), original.path,
-                        original.selection, std::move(g_packChange.snapshot), [] { return g_packChange.Cancelled(); });
-                    if (!g_packChange.Cancelled())
-                    {
-                        g_packChange.committed = true;
-                        g_packSaveUnconfirmed.store(false);
-                        g_packRequest.phase.store(Phase::Written);
-                        return;
-                    }
-                }
+                const auto next = g_packChange.Save(packs::Roaming(), [] { return g_packChange.Cancelled(); });
+                if (next == Phase::Written) g_packSaveUnconfirmed.store(false);
+                g_packRequest.phase.store(next);
+                return;
             }
             catch (...) {}
             g_packRequest.phase.store(Phase::Refused);
@@ -3640,18 +3645,13 @@ namespace
         bool valid = active && context.session.game == game && context.session.Current() &&
             context.session.client == request.client;
         if (phase != Phase::Resuming)
-        {
             valid = valid && g_packsEnabled.load() && context.generation == g_packGeneration.load() &&
-                context.saving && now - context.saving < 60000 && !g_packChange.Cancelled();
-            // The user already confirmed the native selection on Back.
-            // Only dispatching graphics work requires an unobstructed HUD.
-            if (phase == Phase::Written && valid && (g_menuOpen.load() || !MenuFocused(host) ||
-                !screens::AllowsShortcuts())) return;
-        }
-        const auto next = valid ? g_packRuntime.Advance(request, g_gameModuleBase, game, reason) :
-            (phase == Phase::Resuming ? Phase::TimedOut : Phase::Refused);
-        if (next == phase || (valid && next == Phase::Refused &&
-            std::strcmp(reason, "packs-renderer-busy") == 0)) return;
+                context.saving && !g_packChange.InvalidOwner();
+        const bool gameplay = valid && phase == Phase::Written && !g_menuOpen.load() &&
+            MenuFocused(host) && screens::AllowsShortcuts();
+        const auto next = valid ? g_packRuntime.Advance(request, g_gameModuleBase, game,
+            now - context.saving, gameplay, reason) : (phase == Phase::Resuming ? Phase::TimedOut : Phase::Refused);
+        if (next == phase) return;
         if (!g_statusLogPath.empty())
         {
             char line[120]{};

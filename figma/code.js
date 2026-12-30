@@ -66,6 +66,10 @@ function validateProps(model, spec, properties, where, nestedOverride = false) {
   const allowed = bindings(model,spec.component,variant);
   if (!nestedOverride) check(allowed.every(k => own(properties,k)),where);
   for (const k of keys(properties)) {
+    if (nestedOverride && k === 'opacity') {
+      check(alpha(properties[k]), where + ' (opacity)');
+      continue;
+    }
     check(typeof properties[k] === 'string' && (allowed.includes(k) ||
       (hasVariant && k === property)), where + ' (' + k + ')');
   }
@@ -264,7 +268,11 @@ function nested(node,name) {
   check(child, 'Missing nested control ' + name + ' on ' + node.name);
   return child;
 }
-async function applyNested(model,node,s,creating) {
+function directOpacity(node, parent = node) {
+  const matches = o => o.id === node.id && o.overriddenFields.includes('opacity');
+  if (parent.overrides.some(matches) || (parent !== node && node.overrides.some(matches))) return node.opacity;
+}
+async function applyNested(model,node,s,creating,savedOpacity) {
   const controls = descendants(master(model,s.component,s.variant)).filter(c => c.type === 'INSTANCE');
   if (!controls.length) return;
   // The parent variant has already been applied. Read its live master, which
@@ -280,8 +288,15 @@ async function applyNested(model,node,s,creating) {
     // Use the source variant when the live one cannot display the override.
     let variant = defaults[property] || child.variant;
     const localBindings = bindings(model,child.component,variant);
-    if (overrides && keys(overrides).some(k => k !== property && !localBindings.includes(k))) variant = child.variant;
+    if (overrides && keys(overrides).some(k => k !== property && k !== 'opacity' && !localBindings.includes(k))) {
+      variant = child.variant;
+    }
     if (overrides && own(overrides,property)) variant = overrides[property];
+    let opacity = savedOpacity.get(child.name);
+    if (overrides && own(overrides,'opacity')) opacity = overrides.opacity;
+    else if (!creating && opacity === undefined && property && target.componentProperties[property].value !== variant) {
+      opacity = directOpacity(target,node);
+    }
     const changed = property && properties(target,{[property]:variant});
     const text = {};
     for (const k of bindings(model,child.component,variant)) {
@@ -292,6 +307,7 @@ async function applyNested(model,node,s,creating) {
     }
     // A swap replaces bound layers even if Figma remembers a previous value.
     properties(target,text,changed);
+    if (opacity !== undefined) target.opacity = opacity;
   }
 }
 function svg(model, spec) {
@@ -332,14 +348,24 @@ async function applyLayer(ctx, n, s, creating) {
     const set = ctx.model.components[s.component];
     // A swap can replace the instance children. Save the actual screen
     // reactions before changing the variant, including local edits.
-    const previous = !creating && s.links && n.componentProperties[set.property].value;
-    const links = previous && previous !== s.variant ? keys(s.links).map(key => ({
+    const previous = !creating && set.variants && n.componentProperties[set.property].value;
+    const swapping = previous && previous !== s.variant;
+    const links = swapping && s.links ? keys(s.links).map(key => ({
       key, reactions: linkLayer(n,s.component,previous,key).reactions || []
     })) : [];
+    // A replacement control inherits from the new variant unless the previous
+    // control had its own override or the incoming file supplies one.
+    const savedOpacity = new Map();
+    if (swapping) {
+      for (const control of n.findAll(c => c.type === 'INSTANCE')) {
+        const opacity = directOpacity(control,n);
+        if (opacity !== undefined) savedOpacity.set(control.name,opacity);
+      }
+    }
     const changed = !creating && set.variants && properties(n,{ [set.property]: s.variant });
     if (creating && s.scale) n.rescale(s.scale);
     properties(n,s.properties,changed);
-    await applyNested(ctx.model,n,s,creating);
+    await applyNested(ctx.model,n,s,creating,savedOpacity);
     for (const {key,reactions} of links) {
       const layer = linkLayer(n,s.component,s.variant,key);
       const current = layer.reactions || [];
@@ -680,7 +706,8 @@ function readInstance(model,n,s) {
   const set = model.components[s.component], p = values(model,n,s);
   // Keep direct overrides, including 1 on a translucent master. An inherited
   // opacity must stay unset so the recipient's component can still control it.
-  if (n.overrides.some(o => o.id === n.id && o.overriddenFields.includes('opacity'))) s.opacity = n.opacity;
+  const opacity = directOpacity(n);
+  if (opacity !== undefined) s.opacity = opacity;
   if (set.variants) {
     s.variant = p[set.property];
     check(own(set.variants,s.variant),'Unexpected variant on ' + n.name);
@@ -690,7 +717,10 @@ function readInstance(model,n,s) {
   const overrides = {};
   for (const child of descendants(master(model,s.component,s.variant))) {
     if (child.type !== 'INSTANCE') continue;
-    const actual = values(model,nested(n,child.name),child);
+    const control = nested(n,child.name);
+    const actual = values(model,control,child);
+    const childOpacity = directOpacity(control,n);
+    if (childOpacity !== undefined) actual.opacity = childOpacity;
     const property = model.components[child.component].property;
     // Keep active text portable even when it matches the exporting master.
     const original = s.nested && s.nested[child.name];
@@ -783,29 +813,31 @@ async function exportDesign() {
 function only(matches) {
   return matches.length === 1 ? matches[0] : null;
 }
-async function refreshSamples(ctx,selected) {
+async function sampleUpdates(model,selected,fonts) {
+  const updates = [];
+  if (![...selected].some(id => id.startsWith('colors/') || id.startsWith('typography/'))) return updates;
   const page = only(figma.root.children.filter(p => p.getPluginData(tag) === 'foundations'));
-  if (!page || page.getPluginData('bedrock-menu-samples') !== '1') return;
+  if (!page || page.getPluginData('bedrock-menu-samples') !== '1') return updates;
   await page.loadAsync();
   const board = only(page.children.filter(c => c.getPluginData(tag) === 'foundations/board'));
-  if (!board || board.type !== 'FRAME') return;
+  if (!board || board.type !== 'FRAME') return updates;
   const labels = board.children;
   for (const g of ['colors','typography']) {
     for (const key of keys(bundled[g])) {
       if (!selected.has(scope(g,key))) continue;
-      const color = ctx.model.colors[key], style = ctx.styles.typography[key];
+      const color = model.colors[key];
       const changes = g === 'colors' ?
         [['paint','#' + color[0] + '  ' + Math.round(color[1]*100) + '%']] :
-        [['size',key + '   ' + style.fontSize],['face',style.fontName.family]];
+        [['size',key + '   ' + model.typography[key].size],['face',fonts[key].family]];
       for (const [role,value] of changes) {
         const label = only(labels.filter(c => c.getPluginData(tag) === scope(g,key) + '/' + role));
         if (label && label.type === 'TEXT' && label.fontName !== figma.mixed) {
-          await figma.loadFontAsync(label.fontName);
-          label.characters = value;
+          updates.push({label,value});
         }
       }
     }
   }
+  return updates;
 }
 
 
@@ -845,7 +877,9 @@ async function updateDesign(model,selection) {
   const selected = new Set(selection);
   const ctx = await inspect(model,selected);
   const fonts = await fontsFor(model,keys(model.typography).filter(k => selected.has(scope('typography',k))));
+  const samples = await sampleUpdates(model,selected,fonts);
   const required = new Map();
+  for (const {label} of samples) required.set(JSON.stringify(label.fontName),label.fontName);
   for (const {n,s} of ctx.pairs) {
     if (s.type === 'TEXT') {
       check(n.fontName !== figma.mixed, 'Mixed fonts on ' + n.name);
@@ -872,7 +906,7 @@ async function updateDesign(model,selection) {
     if (pair.s.variants) geometry(pair.n,pair.s);
     else await applyLayer(ctx,pair.n,pair.s,false);
   }
-  if (styleGroups.some(g => selection.some(id => id.startsWith(g + '/')))) await refreshSamples(ctx,selected);
+  for (const {label,value} of samples) label.characters = value;
   return selected.size;
 }
 

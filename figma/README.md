@@ -94,8 +94,8 @@ to the other person. The recipient can load that JSON in **Update**, check only
 **Update can replace hand edits inside a checked item.** Shared styles and master
 components also affect their linked instances on unchecked screens. An update to
 one screen uses the existing local styles and components. Select those separately
-when you also want their new definitions. If the source omits a nested value,
-Update restores the value from the active local variant. For example, updating
+when you also want their new definitions. If the source omits a nested text
+or variant property, Update restores it from the active local variant. Updating
 Home from the bundle resets the Zoom switch to the state in the local
 **Module row → On** variant. An explicit switch value in the source takes precedence.
 
@@ -111,10 +111,12 @@ competing edits or continuously sync files.
 
 The export covers the supplied hierarchy, style values, supported geometry and
 Auto Layout spacing, text, variant choices, nested control values and image slots.
-Opacity set directly on an instance is saved, including fully transparent and
-fully opaque values. Instances that inherit opacity continue to follow their
-main component on import. If the file omits an instance's opacity, Update
-leaves its current opacity setting alone.
+Opacity set directly on an instance or nested control is saved, including
+fully transparent and fully opaque values. For example, setting the **Enabled**
+switch inside **Home → Zoom** to 40% opacity affects just that switch.
+Inherited opacity continues to follow the main component on import. If the
+file omits opacity, Update keeps your local override even when a variant
+change replaces the control with the same name.
 
 Replace an image in its original fill position. The lake and avatar use the first
 fill and the Classic background tile uses the second. Moving or duplicating an
@@ -130,7 +132,9 @@ When Update changes a row or navigation variant, it carries the existing links
 on those buttons to the new variant.
 
 Installed fonts can vary by computer. The plugin tries the selected face and its
-fallbacks, including Inter Bold.
+fallbacks, including Inter Bold. Update also checks the existing fonts of the
+Foundations captions it will edit. Even a color change can update a caption.
+If a required font is missing, Update stops before changing the document.
 
 Keep a **Figma copy** for a complete backup. New standalone layers, new components,
 reordered children, hand-edited vector paths, custom prototype links, comments,

@@ -16,7 +16,7 @@ function fixture() {
         x:0,y:0,visible:true,cornerRadius:0,strokes:[],fills:[],clipsContent:false,componentProperties:{} });
       nodes[this.id] = this;
     }
-    get opacity() { return this.localOpacity ?? this.main?.opacity ?? 1; }
+    get opacity() { return this.localOpacity ?? this.inherited?.localOpacity ?? this.main?.opacity ?? 1; }
     set opacity(value) { this.localOpacity=value; }
     get overrides() {
       return this.localOpacity===undefined ? [] : [{id:this.id,overriddenFields:['opacity']}];
@@ -62,16 +62,20 @@ function fixture() {
         prop.value=v;
       }
     }
-    copy() {
+    copy(instancing=false) {
       const n=new Node(this.type);
       const {id,children,parent,tags,componentProperties,...rest}=this;
       Object.assign(n,rest,{tags:{...tags},componentProperties:structuredClone(componentProperties)});
-      for(const c of children) n.appendChild(c.copy());
+      if (instancing && this.type==='INSTANCE') {
+        n.inherited=this;
+        delete n.localOpacity;
+      }
+      for(const c of children) n.appendChild(c.copy(instancing));
       return n;
     }
     async getMainComponentAsync() { return this.main; }
     createInstance() {
-      const n=this.copy();
+      const n=this.copy(true);
       n.type='INSTANCE';
       n.main=this;
       delete n.localOpacity;

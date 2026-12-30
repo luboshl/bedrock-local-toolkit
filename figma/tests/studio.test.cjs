@@ -131,6 +131,90 @@ test('Omitted instance opacity preserves inheritance and existing local edits',a
   assert.equal(copy.opacity,0.2);
 });
 
+test('Nested opacity round-trips from the control or its parent, including explicit endpoints',async () => {
+  const f=fixture();
+  await f.run('import');
+  const row=find(f.figma.currentPage.children[0],'Zoom'), enabled=find(row,'Enabled');
+  const master=find(row.main,'Enabled');
+  master.opacity=0.6;
+  for (const opacity of [0.4,0,1,0.6]) {
+    enabled.opacity=opacity;
+    if (opacity===0.6) {
+      // Some nested edits appear as a descendant ID on the containing instance.
+      Object.defineProperty(row,'overrides',{value:enabled.overrides});
+      Object.defineProperty(enabled,'overrides',{value:[]});
+    }
+    const {model,extra}=await f.run('export');
+    assert.equal(extra,0);
+    assert.equal(zoomRow(model).opacity,undefined);
+    assert.deepEqual(zoomRow(model).nested.Enabled,{opacity});
+    const other=fixture();
+    await other.run('import',model);
+    const copy=find(other.figma.currentPage.children[0],'Zoom');
+    const control=find(copy,'Enabled');
+    assert.equal(control.opacity,opacity);
+    find(copy.main,'Enabled').opacity=0.9;
+    assert.equal(control.opacity,opacity);
+    assert.equal(zoomRow((await other.run('export')).model).nested.Enabled.opacity,opacity);
+    control.opacity=0.2;
+    await other.run('update',model,['screens/Zoom settings']);
+    assert.equal(control.opacity,0.2);
+    await other.run('update',model,['screens/Home']);
+    assert.equal(control.opacity,opacity);
+  }
+});
+
+test('Inherited nested opacity stays linked and local edits survive parent and control swaps',async () => {
+  const f=fixture();
+  await f.run('import');
+  const row=find(f.figma.currentPage.children[0],'Zoom');
+  find(row.main,'Enabled').opacity=0.45;
+  assert.equal(find(row,'Enabled').opacity,0.45);
+  const {model}=await f.run('export');
+  assert.equal(zoomRow(model).nested,undefined);
+  const other=fixture();
+  await other.run('import',model);
+  const copy=find(other.figma.currentPage.children[0],'Zoom');
+  assert.equal(find(copy,'Enabled').opacity,0.45);
+  find(copy.main,'Enabled').opacity=0.7;
+  assert.equal(find(copy,'Enabled').opacity,0.7);
+  const next=structuredClone(design);
+  zoomRow(next).variant='Off';
+  await other.run('update',next,['screens/Home']);
+  assert.equal(find(copy,'Enabled').opacity,1);
+  find(copy,'Enabled').opacity=0;
+  await other.run('update',model,['screens/Home']);
+  assert.equal(find(copy,'Enabled').opacity,0);
+  zoomRow(next).nested={Enabled:{State:'On',opacity:1}};
+  await other.run('update',next,['screens/Home']);
+  assert.equal(find(copy,'Enabled').componentProperties.State.value,'On');
+  assert.equal(find(copy,'Enabled').opacity,1);
+  await other.run('update',null,['screens/Home']);
+  assert.equal(find(copy,'Enabled').opacity,1);
+});
+
+test('Opacity alone keeps local text and variant defaults and rejects invalid alpha',async () => {
+  const f=fixture();
+  await f.run('import');
+  const setting=find(f.figma.currentPage.children[1],'Third-person FOV');
+  const target=find(setting,'Value'), local=find(setting.main,'Value');
+  local.setProperties({State:'Key','Key#1':'K'});
+  const next=structuredClone(design);
+  field(next).nested.Value={opacity:0.35};
+  await f.run('update',next,['screens/Zoom settings']);
+  checkControl(target,'Key','K');
+  assert.equal(target.opacity,0.35);
+  field(next).nested.Value={State:'Number',Value:'42°'};
+  await f.run('update',next,['screens/Zoom settings']);
+  checkControl(target,'Number','42°');
+  assert.equal(target.opacity,0.35);
+  for (const opacity of [-0.1,1.1,'1',null]) {
+    field(next).nested.Value.opacity=opacity;
+    await f.run('update',next,['screens/Zoom settings'],/opacity/);
+    assert.equal(target.opacity,0.35);
+  }
+});
+
 test('Update changes only checked targets in place, preserving IDs and extra layers',async () => {
   const f = fixture();
   await f.run('import');
@@ -436,6 +520,55 @@ for (const legacy of [false,true]) {
     }
   });
 }
+
+test('Missing Foundations fonts stop Update before styles, captions, screens and tags change',async () => {
+  const f=fixture();
+  const inter=f.figma.listAvailableFontsAsync;
+  const rounded={family:'Arial Rounded MT Bold',style:'Regular'};
+  f.figma.listAvailableFontsAsync=async()=>[{fontName:rounded},...await inter()];
+  await f.run('import');
+  const page=f.figma.currentPage, home=page.children[0];
+  const board=f.root.children[0].children[0];
+  const paint=board.findOne(n=>n.getPluginData(tag)==='colors/Cyan/paint');
+  assert.deepEqual(paint.fontName,rounded);
+  const next=structuredClone(design);
+  next.colors.Cyan=['FF0000',0.5];
+  next.typography.Heading.size=42;
+  zoomRow(next).properties.Label='Changed';
+  const paints=()=>structuredClone(style(f,'Cyan').paints);
+  const before=paints();
+  const caption=paint.characters;
+  f.figma.listAvailableFontsAsync=inter;
+  f.figma.loadFontAsync=async face=>{
+    if (face.family===rounded.family) throw Error('Missing caption font');
+  };
+  await f.run('update',next,['colors/Cyan'],/Missing caption font/);
+  assert.deepEqual(paints(),before);
+  assert.equal(paint.characters,caption);
+
+  // Isolate the sample font from all other selected layers. Include an
+  // untagged legacy screen whose layer IDs would be persisted on success.
+  delete page.tags.paths;
+  const layers=[home,...home.findAll(()=>true)];
+  for (const n of layers) delete n.tags[tag];
+  for (const n of Object.values(f.nodes)) {
+    if (n!==paint && n.fontName) n.fontName={family:'Inter',style:'Bold'};
+  }
+  const heading=find(board,'Heading'), size=f.styles[heading.textStyleId].fontSize;
+  const original=heading.characters;
+  await f.run('update',next,['colors/Cyan','typography/Heading','screens/Home'],/Missing caption font/);
+  assert.deepEqual(paints(),before);
+  assert.equal(f.styles[heading.textStyleId].fontSize,size);
+  assert.equal(heading.characters,original);
+  assert.equal(paint.characters,caption);
+  assert.equal(find(home,'Zoom').componentProperties['Label#1'].value,'Zoom');
+  assert.ok(layers.every(n=>!n.getPluginData(tag)));
+
+  board.appendChild(paint.copy());
+  await f.run('update',next,['colors/Cyan']);
+  assert.equal(style(f,'Cyan').paints[0].opacity,0.5);
+  assert.equal(paint.characters,caption);
+});
 
 test('Foundations updates only uniquely tagged samples, including color captions',async () => {
   const f=fixture();

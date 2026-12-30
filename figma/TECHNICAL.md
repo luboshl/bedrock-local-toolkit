@@ -137,13 +137,21 @@ and nested overrides. It validates the result before returning it to the UI.
 Export does not annotate, rebuild or select objects. Different bitmaps cannot
 occupy the same portable image slot in one export.
 
-For managed instance layers, Export reads the instance's own `opacity` entry
-in `overrides`. An explicit value from 0 to 1 is portable even when it matches
-the current master. Inherited opacity is omitted. Import and Update write
-instance opacity only when the source includes it.
+Export checks `overrides` for the managed instance's ID, including nested
+control IDs reported on the parent instance. For example,
+`"nested": {"Enabled": {"opacity": 0.4}}` changes just the switch opacity.
+This numeric field is independent of text and variant properties. Direct
+values from 0 to 1 are portable even when they match the current master.
+Inherited values are omitted. During a variant swap, Update carries a local
+opacity override to the corresponding control by name unless the source
+supplies a new value. Without an override, the new variant controls opacity.
 
 **Update** validates a complete input, then resolves the checked targets and
-required fonts before writing. For the shared `lake` slot it compares the
+required fonts before writing. It resolves uniquely tagged Foundations
+captions for selected colors and typography, then loads their current fonts
+alongside the fonts needed by the selected layers. Skipped captions require
+no font load. Missing fonts stop the operation before any legacy tags,
+styles, layers or captions change. For the shared `lake` slot it compares the
 incoming image hashes for checked backgrounds with the live hashes for unchecked
 backgrounds. A conflict or misplaced background image stops the operation
 before any style or layer write.
@@ -201,11 +209,11 @@ There is no background sync or general three-way merge.
 [Document tests](tests/studio.test.cjs) run the shipped JavaScript in a Node VM
 against a [Figma API double](tests/fixture.cjs). They cover blank-file protection,
 prototype wiring after renames and variant swaps in tagged and legacy files,
-image slot validation, direct and inherited opacity, a manual-edit round trip,
-selective updates, nested defaults, visible Field and Keycap text after
-variant changes, conflicting
-backgrounds, sample identities, invalid data, duplicate targets and repeated
-updates of renamed legacy layers. The [panel test](tests/panel.test.cjs)
+image slot validation, direct and inherited opacity on rows and nested controls,
+a manual-edit round trip, selective updates, nested defaults, visible Field and
+Keycap text after variant changes, conflicting backgrounds, sample identities,
+missing caption fonts, invalid data, duplicate targets and repeated updates
+of renamed legacy layers. The [panel test](tests/panel.test.cjs)
 runs the packaged UI script against a small DOM double and exercises its JSON
 download and selection messages, the exact UTF-8 size limit and recovery
 after an oversized export.

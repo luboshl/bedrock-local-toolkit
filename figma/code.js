@@ -47,13 +47,20 @@ function descendants(spec) {
   }
   return result;
 }
-function validateProps(model, spec, properties, where) {
+function bindings(model, component, variant) {
+  return descendants(master(model,component,variant)).map(layer => layer.bind).filter(Boolean);
+}
+function validateProps(model, spec, properties, where, nestedOverride = false) {
   check(record(properties), where);
-  const component = model.components[spec.component];
-  const bindings = descendants(master(model, spec.component, spec.variant)).map(d => d.bind);
+  const component = model.components[spec.component], property = component.property;
+  const hasVariant = nestedOverride && property && own(properties,property);
+  const variant = hasVariant ? properties[property] : spec.variant;
+  if (component.variants) check(typeof variant === 'string' && own(component.variants,variant), where);
+  const allowed = bindings(model,spec.component,variant);
+  if (!nestedOverride) check(allowed.every(k => own(properties,k)),where);
   for (const k of keys(properties)) {
-    check(typeof properties[k] === 'string' && (bindings.includes(k) ||
-      (k === component.property && own(component.variants, properties[k]))), where + ' (' + k + ')');
+    check(typeof properties[k] === 'string' && (allowed.includes(k) ||
+      (hasVariant && k === property)), where + ' (' + k + ')');
   }
 }
 // Version 1 accepts the shipped hierarchy. A missing row must never shift an
@@ -122,12 +129,11 @@ function validate(model) {
       const component = model.components[s.component];
       check(component.variants ? own(component.variants,s.variant) : !s.variant, error);
       check(s.width === undefined && s.height === undefined && s.scale === base.scale, error);
-      if (base.properties) sameKeys(s.properties,base.properties,path);
-      if (s.properties) validateProps(model,s,s.properties,error);
+      if (base.properties || own(s,'properties')) validateProps(model,s,s.properties,error);
       for (const name of keys(s.nested || {})) {
         const child = descendants(master(model,s.component,s.variant)).find(n => n.type === 'INSTANCE' && n.name === name);
         check(child, error + ' / ' + name);
-        validateProps(model,child,s.nested[name],error);
+        validateProps(model,child,s.nested[name],error,true);
       }
     }
     check(JSON.stringify(s.links) === JSON.stringify(base.links) && s.target === base.target, error + ' / prototype');
@@ -234,15 +240,17 @@ function paintsWithHashes(list, images) {
 function instanceKey(s) {
   return s.component + (s.variant ? '/' + s.variant : '');
 }
-function properties(instance, data) {
-  if (!data) return;
+function properties(instance, data, force = false) {
+  if (!data) return false;
   const changes = {};
   for (const name of keys(data)) {
     const key = keys(instance.componentProperties).find(k => k.split('#')[0] === name);
     check(key, 'Missing property ' + name + ' on ' + instance.name);
-    if (instance.componentProperties[key].value !== data[name]) changes[key] = data[name];
+    if (force || instance.componentProperties[key].value !== data[name]) changes[key] = data[name];
   }
-  if (keys(changes).length) instance.setProperties(changes);
+  if (!keys(changes).length) return false;
+  instance.setProperties(changes);
+  return true;
 }
 function nested(node,name) {
   const child = node.findOne(n => n.type === 'INSTANCE' && n.name === name);
@@ -259,7 +267,24 @@ async function applyNested(model,node,s,creating) {
     const overrides = s.nested && s.nested[child.name];
     if (creating && !overrides) continue;
     const defaults = main ? values(model,nested(main,child.name),child) : {};
-    properties(nested(node,child.name),Object.assign(defaults,overrides));
+    const target = nested(node,child.name);
+    const property = model.components[child.component].property;
+    // A screen can supply Key text while the local master still uses Number.
+    // Use the source variant when the live one cannot display the override.
+    let variant = defaults[property] || child.variant;
+    const localBindings = bindings(model,child.component,variant);
+    if (overrides && keys(overrides).some(k => k !== property && !localBindings.includes(k))) variant = child.variant;
+    if (overrides && own(overrides,property)) variant = overrides[property];
+    const changed = property && properties(target,{[property]:variant});
+    const text = {};
+    for (const k of bindings(model,child.component,variant)) {
+      if (overrides && own(overrides,k)) text[k] = overrides[k];
+      else if (own(defaults,k)) text[k] = defaults[k];
+      // A variant-only override may activate a property absent from the master.
+      else if (changed) text[k] = values(model,target,child)[k];
+    }
+    // A swap replaces bound layers even if Figma remembers a previous value.
+    properties(target,text,changed);
   }
 }
 function svg(model, spec) {
@@ -283,9 +308,9 @@ async function applyLayer(ctx, n, s, creating) {
   const styles = ctx.styles;
   if (s.type === 'INSTANCE') {
     const set = ctx.model.components[s.component];
-    if (!creating && set.variants) properties(n,{ [set.property]: s.variant });
+    const changed = !creating && set.variants && properties(n,{ [set.property]: s.variant });
     if (creating && s.scale) n.rescale(s.scale);
-    properties(n,s.properties);
+    properties(n,s.properties,changed);
     await applyNested(ctx.model,n,s,creating);
   } else if (s.type === 'SVG') {
     if (own(styles.colors,s.color)) {
@@ -544,8 +569,8 @@ function unique(list, what) {
 }
 function locate(parent,id,name,type,legacy,ordinal = 0,count = 1) {
   const matches = parent.children.filter(n => n.getPluginData(tag) === id);
-  if (legacy && !matches.length) {
-    const candidates = parent.children.filter(n => n.name === name && n.type === type);
+  if (legacy && !matches.length && !parent.getPluginData(tag)) {
+    const candidates = parent.children.filter(n => !n.getPluginData(tag) && n.name === name && n.type === type);
     check(candidates.length === count, (candidates.length > count ? 'Ambiguous ' : 'Missing ') + id + ' (' + name + ')');
     return candidates[ordinal];
   }
@@ -598,7 +623,7 @@ async function inspect(model,selected) {
     if (s.type !== 'INSTANCE') continue;
     const main = await n.getMainComponentAsync();
     const family = main && (main.parent.type === 'COMPONENT_SET' ? main.parent : main);
-    check(family && family.parent.id === board.id && (legacy ? family.name === s.component :
+    check(family && family.parent.id === board.id && (legacy && !family.getPluginData(tag) ? family.name === s.component :
       family.getPluginData(tag) === scope('components',s.component)), 'Unexpected component on ' + n.name);
   }
   return ctx;
@@ -615,10 +640,10 @@ function values(model,n,spec) {
   const variant = property && props[property] && props[property].value;
   const active = master(model,spec.component,variant);
   check(active,'Unexpected component on ' + n.name);
-  const bindings = descendants(active).map(c => c.bind);
+  const activeBindings = bindings(model,spec.component,variant);
   for (const k of keys(props)) {
     const name = k.split('#')[0];
-    if (name === property || bindings.includes(name)) result[name] = props[k].value;
+    if (name === property || activeBindings.includes(name)) result[name] = props[k].value;
   }
   return result;
 }
@@ -634,12 +659,10 @@ function readInstance(model,n,s) {
   for (const child of descendants(master(model,s.component,s.variant))) {
     if (child.type !== 'INSTANCE') continue;
     const actual = values(model,nested(n,child.name),child);
-    const defaults = Object.assign({},child.properties);
     const property = model.components[child.component].property;
-    if (property) defaults[property] = child.variant;
-    for (const key of keys(actual)) {
-      if (defaults[key] === actual[key] && !(s.nested && s.nested[child.name] && own(s.nested[child.name],key))) delete actual[key];
-    }
+    // Keep active text portable even when it matches the exporting master.
+    const original = s.nested && s.nested[child.name];
+    if (property && actual[property] === child.variant && !(original && own(original,property))) delete actual[property];
     if (keys(actual).length) overrides[child.name] = actual;
   }
   if (keys(overrides).length) s.nested = overrides;
@@ -728,30 +751,11 @@ async function exportDesign() {
 function only(matches) {
   return matches.length === 1 ? matches[0] : null;
 }
-function legacyCaption(ctx,labels,group,key,role) {
-  const color = group === 'colors';
-  const anchor = only(labels.filter(n => n.name === key && n.type === (color ? 'RECTANGLE' : 'TEXT')));
-  if (!anchor) return null;
-  if (color) {
-    if (anchor.fillStyleId !== ctx.styles.colors[key].id) return null;
-  } else {
-    if (anchor.textStyleId !== ctx.styles.typography[key].id) return null;
-    if (role === 'size') return anchor;
-  }
-  // Paint and Face repeat across the board. Only refresh a unique match
-  // at the original offset from the matching swatch or type sample.
-  return only(labels.filter(n => n.type === 'TEXT' && n.name === (color ? 'Paint' : 'Face') &&
-    n.textStyleId === ctx.styles.typography.Caption.id &&
-    n.x === anchor.x + (color ? 0 : 424) && n.y === anchor.y + (color ? 96 : 0)));
-}
 async function refreshSamples(ctx,selected) {
-  const page = only(figma.root.children.filter(p => ctx.legacy ? p.name === 'Foundations' : p.getPluginData(tag) === 'foundations'));
-  if (!page) return;
+  const page = only(figma.root.children.filter(p => p.getPluginData(tag) === 'foundations'));
+  if (!page || page.getPluginData('bedrock-menu-samples') !== '1') return;
   await page.loadAsync();
-  const tagged = page.children.filter(c => c.getPluginData(tag) === 'foundations/board');
-  // A deleted tagged board must not turn a replacement into a legacy sample.
-  if (!tagged.length && page.getPluginData('bedrock-menu-samples')) return;
-  const board = only(tagged.length ? tagged : page.children.filter(c => c.name === 'Foundations'));
+  const board = only(page.children.filter(c => c.getPluginData(tag) === 'foundations/board'));
   if (!board || board.type !== 'FRAME') return;
   const labels = board.children;
   for (const g of ['colors','typography']) {
@@ -762,9 +766,7 @@ async function refreshSamples(ctx,selected) {
         [['paint','#' + color[0] + '  ' + Math.round(color[1]*100) + '%']] :
         [['size',key + '   ' + style.fontSize],['face',style.fontName.family]];
       for (const [role,value] of changes) {
-        const label = tagged.length ?
-          only(labels.filter(c => c.getPluginData(tag) === scope(g,key) + '/' + role)) :
-          legacyCaption(ctx,labels,g,key,role);
+        const label = only(labels.filter(c => c.getPluginData(tag) === scope(g,key) + '/' + role));
         if (label && label.type === 'TEXT' && label.fontName !== figma.mixed) {
           await figma.loadFontAsync(label.fontName);
           label.characters = value;
@@ -820,6 +822,10 @@ async function updateDesign(model,selection) {
   for (const f of required.values()) await figma.loadFontAsync(f);
   ctx.images = ctx.pairs.length ? imageHashes(model) : {};
   checkLake(ctx,selected);
+  // Preserve all resolved sibling identities together before any legacy rename.
+  if (ctx.legacy) {
+    for (const {n,id} of ctx.pairs) if (!n.getPluginData(tag)) n.setPluginData(tag,id);
+  }
   for (const group of styleGroups) {
     for (const name of keys(model[group])) {
       if (selected.has(scope(group,name))) writeStyle(group,name,ctx.styles[group][name],model[group][name],fonts);

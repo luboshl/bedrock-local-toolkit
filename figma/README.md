@@ -46,8 +46,9 @@ If Import refuses a non-empty document, open a fresh draft. Keep your existing w
 
 - **Foundations** shows the local Bedrock colors, typography and effects. Edit a
   local style to change all linked objects. Typing a new hex code into a sample
-  caption only changes the caption. Update refreshes the matching sample captions
-  when it can identify them uniquely. Duplicated samples may keep their old text.
+  caption only changes the caption. Update refreshes captions only when the page,
+  board and caption each have a unique matching plugin tag. In older files with
+  untagged samples, linked styles still update and caption text stays unchanged.
 - **Components** holds the main components and their variants. Edit a master
   to change its instances. For a single row, select its instance on **Screens**
   and change **Label**. Select the nested Field or Keycap for **Value** or **Key**,
@@ -92,6 +93,11 @@ Update restores the value from the active local variant. For example, updating
 Home from the bundle resets the Zoom switch to the state in the local
 **Module row → On** variant. An explicit switch value in the source takes precedence.
 
+For Field and Keycap controls, select the variant before editing its text.
+**Key** displays the **Key** property and **Number** displays **Value**.
+Export keeps the active text. When the local master uses Number and the source
+supplies Key text, a screen-only Update switches the control to Key to show it.
+
 Update keeps existing objects and leaves extra layers in place. It does not merge
 competing edits or continuously sync files.
 
@@ -117,8 +123,10 @@ nested controls. Extra layers inside managed frames may be skipped on export.
 ## If something goes wrong
 
 - **Missing or ambiguous layer**. Restore the original hierarchy or undo a
-  duplicated managed layer. Older designs use the original names for matching.
-  Test a copy before updating a design created by the original generator.
+  duplicated managed layer. Test a copy before updating an older design.
+  Keep the original names and sibling order until the first Update of each
+  screen or component. Update tags the selected layers so that later exports
+  and updates can find them after a rename. Export alone leaves the file unchanged.
 - **Invalid file or unsupported style**. Choose a full version 1 export, restore
   the named local style or correct the indicated field and retry.
 - **Interrupted operation**. Stop and inspect the file. Use **Edit → Undo** as

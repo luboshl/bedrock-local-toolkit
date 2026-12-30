@@ -91,7 +91,12 @@ A representative instance in the right column of Home looks like this.
   exposes a shared Figma text property. Instances use `properties` and `nested`
   for overrides. For example, a row can set `nested.Value.Value` to `29°` and
   `nested.Slider.Position` to `35%`. Figma's document-specific property ID
-  suffixes are resolved at runtime.
+  suffixes are resolved at runtime. A direct instance supplies all text keys
+  bound by its `variant`. A nested override can select a different variant,
+  for example `"Value": {"State": "Key", "Key": "U"}` inside `nested`.
+  Without `State`, validation uses the child variant in the source master.
+  Field and Keycap use `Key` in the Key variant and `Value` in numeric variants.
+  Inactive text properties are excluded from Export and rejected on input.
 - Frames and rectangles use pixel coordinates, sizes, optional radius, constraints
   and paints. Auto Layout controls child positions. An image paint's `imageHash`
   in JSON is a portable slot name. The plugin obtains a real hash from Figma
@@ -132,7 +137,13 @@ preserving their Figma IDs, prototype links and extra children. Selecting a set
 updates all its variants. Selecting a screen applies its instance values using
 the current document's styles and masters. After setting the parent variant,
 Update reads the managed nested properties from its live main component and
-applies explicit source overrides on top. It leaves unrelated overrides alone.
+applies explicit source overrides on top. If the live variant cannot show a
+supplied text binding, Update uses the source child variant. An explicit nested
+variant takes precedence. Import and Update set the variant first and reapply
+active text after a swap, even when the previous property value matches.
+If a variant-only override activates a binding absent from the local master,
+the text follows the property value Figma supplies after the swap.
+Update leaves unrelated overrides alone.
 Updating shared resources propagates through Figma's normal inheritance.
 There is no background sync or general three-way merge.
 
@@ -141,12 +152,17 @@ There is no background sync or general three-way merge.
 - New files use `bedrock-menu-layer` plugin data for the library and layer paths.
   The Foundations page uses `bedrock-menu-samples = 1` to require tags on the
   board and its paint, size and face captions, even if the board is replaced.
-  Sample refresh skips ambiguous pages, boards and captions. For older boards
-  it checks unique style samples and the original offsets of repeated captions.
+  Sample refresh skips missing or ambiguous tags at every level. Untagged
+  legacy captions remain untouched even if their names and styles match.
+  Updates to the shared styles still apply to all linked layers.
   The Screens page holds `bedrock-menu-screens = 1` and the imported path table.
   The original generator only wrote the screens marker. Its fallback uses the
   original Components page, names, node types and sibling order for repeated
-  names. Missing or ambiguous targets stop the operation.
+  names. After preflight and before any rename, Update writes layer paths on
+  the selected legacy components and screens, including repeated siblings.
+  Later operations use those paths. Unselected scopes retain their original
+  fallback until updated. Export never writes tags. Missing or ambiguous
+  targets stop the operation.
 - Keep the original local style names under `Bedrock / `. Detached instances,
   changed nested-control names, new component families, custom mixed text runs,
   mixed corner radii and arbitrary Figma constructs are outside version 1.
@@ -166,8 +182,9 @@ There is no background sync or general three-way merge.
 [Document tests](tests/studio.test.cjs) run the shipped JavaScript in a Node VM
 against a [Figma API double](tests/fixture.cjs). They cover blank-file protection,
 prototype wiring after renames, a manual-edit round trip, selective updates,
-nested defaults, conflicting backgrounds, sample identities, invalid data,
-duplicate targets and the original marker. The [panel test](tests/panel.test.cjs)
+nested defaults, visible Field and Keycap text after variant changes, conflicting
+backgrounds, sample identities, invalid data, duplicate targets and repeated
+updates of renamed legacy layers. The [panel test](tests/panel.test.cjs)
 runs the packaged UI script against a small DOM double and exercises its JSON
 download and selection messages.
 

@@ -6,6 +6,15 @@ const child = (s,name) => s.children.find(c => c.name === name);
 const zoomRow = model => child(child(child(model.screens.Home,'Glass panel'),'Right column'),'Zoom');
 const field = model => child(child(child(model.screens['Zoom settings'],'Midnight panel'),'Zoom options'),'Third-person FOV');
 const style = (f,key) => Object.values(f.styles).find(s => s.name === 'Bedrock / ' + key && s.type === 'Paint');
+const tag = 'bedrock-menu-layer';
+
+async function legacyFixture() {
+  const f=fixture();
+  await f.run('import');
+  for (const n of Object.values(f.nodes)) n.tags={};
+  f.figma.currentPage.setPluginData('bedrock-menu-screens','1');
+  return f;
+}
 
 test('Import is opt-in, requires a blank file and produces the original prototype', async () => {
   const f = fixture();
@@ -132,6 +141,85 @@ test('A selected screen restores omitted nested values from its current local va
   assert.equal(find(row,'Enabled').componentProperties.State.value,'On');
 });
 
+function checkControl(node,state,text) {
+  const binding=(state==='Key'?'Key':'Value')+'#1';
+  assert.equal(node.componentProperties.State.value,state);
+  assert.equal(node.componentProperties[binding].value,text);
+  const label=node.findOne(n=>n.componentPropertyReferences?.characters===binding);
+  assert.equal(label.characters,text);
+}
+
+for (const [family,component,index,numberRow,numberVariant] of [
+  ['Field','Setting',1,'Third-person FOV','FOV'],
+  ['Keycap','Classic setting',2,'In animation time','Idle']
+]) {
+  const screen='screens/'+Object.keys(design.screens)[index];
+  const master='components/'+component;
+  for (const [name,variant,state,key,text,oldState,oldText] of [
+    [numberRow,numberVariant,'Key','Key','U','Number',index===1?'29°':'125'],
+    ['Activation key','Key','Number','Value','73','Key','T']
+  ]) {
+    const row=f=>find(find(f.figma.currentPage.children[index],name),'Value');
+    const control=f=>find(find(find(f.root,component),'Control='+variant),'Value');
+    for (const [scope,target] of [[screen,row],[master,control]]) {
+      test(family+' '+oldState+' to '+state+' on '+scope+' preserves active text through swaps',async () => {
+        const f=fixture();
+        await f.run('import');
+        target(f).setProperties({State:state});
+        target(f).setProperties({[key+'#1']:text});
+        const {model}=await f.run('export');
+        const other=fixture();
+        await other.run('import',model);
+        checkControl(target(other),state,text);
+        assert.deepEqual((await other.run('export')).model,model);
+        // The opposite variant still has its previous value in componentProperties.
+        // Returning to it must also update the newly created visible text layer.
+        for (const source of [null,model,null]) {
+          await other.run('update',source,[scope]);
+          if (source) checkControl(target(other),state,text);
+          else checkControl(target(other),oldState,scope===screen?oldText:oldState==='Key'?'T':'5');
+        }
+        if (scope===master) {
+          // Screen-only writes use the active source binding even if the local
+          // master or the bundled recipient still has the opposite variant.
+          row(f).setProperties({State:state});
+          row(f).setProperties({[key+'#1']:text});
+          const both=(await f.run('export')).model;
+          await other.run('update',both,[screen]);
+          checkControl(row(other),state,text);
+          await other.run('update',both,[master,screen]);
+          await other.run('update',null,[screen]);
+          checkControl(row(other),oldState,oldText);
+          checkControl(control(other),state,text);
+          const current=(await other.run('export')).model;
+          const copy=fixture();
+          await copy.run('import',current);
+          checkControl(row(copy),oldState,oldText);
+          checkControl(control(copy),state,text);
+          assert.deepEqual((await copy.run('export')).model,current);
+        }
+      });
+    }
+  }
+}
+
+test('A variant-only swap displays the remembered text when the local master lacks that binding',async () => {
+  const f=fixture();
+  await f.run('import');
+  const target=find(find(f.figma.currentPage,'Third-person FOV'),'Value');
+  target.setProperties({State:'Key'});
+  target.setProperties({'Key#1':'U'});
+  target.setProperties({State:'Number'});
+  const next=structuredClone(design);
+  field(next).nested.Value={State:'Key'};
+  await f.run('update',next,['screens/Zoom settings']);
+  checkControl(target,'Key','U');
+  const {model}=await f.run('export');
+  const copy=fixture();
+  await copy.run('import',model);
+  checkControl(find(find(copy.figma.currentPage,'Third-person FOV'),'Value'),'Key','U');
+});
+
 test('A conflicting lake is rejected before selected writes and can be applied to both screens',async () => {
   const f=fixture();
   await f.run('import');
@@ -233,19 +321,19 @@ test('Foundations updates only uniquely tagged samples, including color captions
   assert.equal(custom.characters,'Custom title');
 });
 
-test('Legacy sample refresh skips ambiguous rows and preserves unambiguous ones',async () => {
-  const f=fixture();
-  await f.run('import');
-  for (const n of Object.values(f.nodes)) n.tags={};
-  f.figma.currentPage.setPluginData('bedrock-menu-screens','1');
+test('Legacy style updates preserve every untagged caption, including unique same-style replacements',async () => {
+  const f=await legacyFixture();
   const board=f.root.children[0].children[0];
   const heading=find(board,'Heading'), original=heading.characters;
   const manual=heading.copy();
   manual.characters='My heading';
-  board.children.unshift(manual);
+  manual.x+=100;
+  f.root.children[0].appendChild(heading);
+  board.appendChild(manual);
   const paint=board.children[board.children.indexOf(find(board,'Cyan'))+2];
-  const oldPaint=paint.characters;
-  board.appendChild(paint.copy());
+  paint.characters='My paint';
+  const labels=board.children.filter(n=>n.type==='TEXT');
+  const before=labels.map(n=>n.characters);
   const next=structuredClone(design);
   next.typography.Heading.size=42;
   next.typography.Tab.size=41;
@@ -253,8 +341,22 @@ test('Legacy sample refresh skips ambiguous rows and preserves unambiguous ones'
   await f.run('update',next,['typography/Heading','typography/Tab','colors/Cyan']);
   assert.equal(manual.characters,'My heading');
   assert.equal(heading.characters,original);
-  assert.equal(paint.characters,oldPaint);
-  assert.equal(find(board,'Tab').characters,'Tab   41');
+  assert.deepEqual(labels.map(n=>n.characters),before);
+  assert.equal(f.styles[heading.textStyleId].fontSize,42);
+  assert.equal(f.styles[find(board,'Tab').textStyleId].fontSize,41);
+  assert.equal(style(f,'Cyan').paints[0].opacity,0.5);
+});
+
+test('Page, board and sample tags are all required to write a caption',async () => {
+  for (const missing of ['page','board','sample']) {
+    const f=fixture();
+    await f.run('import');
+    const page=f.root.children[0], board=page.children[0], sample=find(board,'Heading');
+    ({page,board,sample})[missing].tags={};
+    sample.characters='Keep';
+    await f.run('update',null,['typography/Heading']);
+    assert.equal(sample.characters,'Keep');
+  }
 });
 
 test('Invalid input and ambiguous targets fail before any selected write',async () => {
@@ -264,6 +366,13 @@ test('Invalid input and ambiguous targets fail before any selected write',async 
     m=>m.colors.Cyan[0]='invalid',
     m=>m.screens.Home.children.pop(),
     m=>field(m).nested.Slider.Position='500%',
+    m=>field(m).nested.Value={State:'Key',Value:'35'},
+    m=>field(m).nested.Value={State:'Number',Key:'V'},
+    m=>field(m).nested.Value={State:'Unknown',Key:'V'},
+    m=>field(m).nested.Value={Key:'V'},
+    m=>child(m.components.Setting.variants.FOV,'Value').properties={Key:'V'},
+    m=>child(m.components.Setting.variants.FOV,'Value').properties={},
+    m=>child(m.components.Setting.variants.FOV,'Value').properties={State:'Key',Key:'V'},
     m=>m.paths.Home='M0" onload="bad',
     m=>m.effects.Glass[0].radius=-1,
     m=>m.typography.Tab.size=0
@@ -283,16 +392,59 @@ test('Invalid input and ambiguous targets fail before any selected write',async 
   assert.equal(style(f,'Cyan').paints[0].color.b,250/255);
 });
 
-test('The original page marker also works without new layer data',async () => {
-  const f=fixture();
-  await f.run('import');
-  for(const n of Object.values(f.nodes)) n.tags={};
-  f.figma.currentPage.setPluginData('bedrock-menu-screens','1');
+test('Legacy export is read-only and Update retains selected identities across renames',async () => {
+  const f=await legacyFixture();
+  const [home,zoom]=f.figma.currentPage.children;
+  const glass=find(home,'Glass panel');
   const {model}=await f.run('export');
   assert.equal(field(model).nested.Value.Value,'29°');
-  zoomRow(model).properties.Label='Lens';
-  await f.run('update',model,['screens/Home']);
-  assert.equal(zoomRow((await f.run('export')).model).properties.Label,'Lens');
-  find(f.figma.currentPage.children[0],'Glass panel').name='Missing';
+  assert.ok(Object.values(f.nodes).every(n=>!n.getPluginData(tag)));
+  const modern=fixture();
+  await modern.run('import');
+  find(modern.figma.currentPage.children[0],'Glass panel').name='My glass';
+  const next=(await modern.run('export')).model;
+  const extra=f.figma.createFrame();
+  extra.name='My glass';
+  home.appendChild(extra);
+  for (let i=0;i<2;i++) {
+    await f.run('update',next,['screens/Home']);
+    assert.equal(glass.name,'My glass');
+    assert.equal(glass.getPluginData(tag),'screens/Home/glass-panel');
+    assert.equal(extra.getPluginData(tag),'');
+    assert.equal(zoom.getPluginData(tag),'');
+    assert.equal(f.figma.currentPage.getPluginData('paths'),'');
+    assert.deepEqual((await f.run('export')).model,next);
+  }
+  glass.name='Another name';
+  await f.run('update',null,['screens/Home']);
+  assert.equal(glass.name,'Glass panel');
+  find(zoom,'Midnight panel').name='Missing';
   await f.run('export',null,[],/Missing/);
+});
+
+test('Legacy repeated siblings retain separate slots and failed preflight writes no tags',async () => {
+  const f=await legacyFixture();
+  const header=find(find(f.root,'Header'),'Tab=Home');
+  const dividers=header.children.filter(n=>n.name==='Divider');
+  const copy=dividers[0].copy();
+  header.appendChild(copy);
+  await f.run('update',null,['screens/Home','components/Header'],/Ambiguous/);
+  assert.ok(Object.values(f.nodes).every(n=>!n.getPluginData(tag)));
+  header.children.pop();
+  const next=structuredClone(design);
+  next.images.lake=design.images.avatar;
+  await f.run('update',next,['screens/Home','components/Header'],/lake/);
+  assert.ok(Object.values(f.nodes).every(n=>!n.getPluginData(tag)));
+  const layers=next.components.Header.variants.Home.children.filter(c=>c.name==='Divider');
+  layers[0].name='First';
+  layers[1].name='Second';
+  await f.run('update',next,['components/Header']);
+  assert.deepEqual(dividers.map(n=>n.name),['First','Second']);
+  assert.notEqual(dividers[0].getPluginData(tag),dividers[1].getPluginData(tag));
+  header.children.reverse();
+  await f.run('update',next,['components/Header']);
+  assert.deepEqual(dividers.map(n=>n.name),['First','Second']);
+  await f.run('export');
+  header.appendChild(dividers[0].copy());
+  await f.run('update',next,['components/Header'],/Ambiguous/);
 });

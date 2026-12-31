@@ -158,6 +158,12 @@ namespace
         number(MenuFpsY, 0, 0, 100);
 #endif
         number(BlurStrength, blur, 0, kMaxBlur);
+#ifdef VISUAL_LAYERED_BLUR
+        view.navigation.SetFavorites((1u<<MenuZoom) | (1u<<MenuNametag) | (1u<<MenuDay) | (1u<<MenuBright));
+        view.enabled[PanelEnabled] = view.enabled[BoxEnabled] = true;
+        number(PanelStrength, blur, 0, kMaxBlur);
+        number(BoxStrength, blur, 0, kMaxBlur);
+#endif
 #ifdef VISUAL_MAIN_COLOR
         view.values[MainColor] = ColorLabel(view.mainColor);
 #endif
@@ -174,7 +180,7 @@ namespace
     // Reuse the production DIB raster and blend factor without creating a popup.
     void CompositeHud(Pixels& image, Canvas size, bool showFps, float fov, int fontSize, UINT dpi = 96
 #ifdef VISUAL_PAGE_LAYERS
-        , fpscounter::Position position = {}, bool preview = false
+        , fpscounter::Position position = {}, bool preview = false, bool closing = false
 #endif
         )
     {
@@ -182,7 +188,11 @@ namespace
 #ifdef VISUAL_PAGE_LAYERS
             preview ? .35f :
 #endif
+#ifdef VISUAL_LAYERED_BLUR
+            closing ? menuOpacity.load() : OpeningAlpha(menuOpacity.load()));
+#else
             menuOpacity.load());
+#endif
         if (!alpha) return;
         const auto dc = CreateCompatibleDC(nullptr);
 #ifdef VISUAL_ZOOM_SETTINGS
@@ -207,7 +217,7 @@ namespace
                         auto dest = image.data() + ((panel.top + y) * size.width + panel.left + x) * 4;
                         const int opacity = alpha * (source >> 24) / 255;
                         for (int c = 0; c < 3; ++c)
-                            dest[c] = BYTE(((source & 255) * alpha + dest[c] * (255 - opacity)) / 255);
+                            dest[c] = BYTE((((source >> (c * 8)) & 255) * alpha + dest[c] * (255 - opacity)) / 255);
                     }
                 return true;
             }
@@ -380,7 +390,7 @@ namespace
             }
             std::copy_n(motion.scale, MenuBright + 1, home.scale);
         }
-        else if (scene == L"hover" || scene == L"press")
+        else if (scene == L"gear" || scene == L"hover" || scene == L"press")
         {
             HomeMotion motion;
             hit(start, MenuZoom);
@@ -407,7 +417,8 @@ namespace
 #ifdef VISUAL_AUTO_REQ
                 scene == L"auto-req" ? MenuAutoReq :
 #endif
-                scene == L"general" || scene == L"main-color" ? general : scene == L"fps" || scene == L"fps-position" ? MenuFps :
+                scene == L"general" || scene == L"main-color" || scene == L"confirm" ||
+                scene == L"boxes-only" || scene == L"menu-only" || scene == L"background-only" ? general : scene == L"fps" || scene == L"fps-position" ? MenuFps :
                 scene == L"nametag" || scene == L"switch" ? MenuNametag : MenuZoom;
             auto nav = home.navigation;
 #ifdef VISUAL_ICON_MENU
@@ -430,7 +441,9 @@ namespace
             SwitchMotion motion;
             motion.Sample(view, 0);
 #ifdef VISUAL_ICON_MENU
+#ifndef VISUAL_LAYERED_BLUR
             view.navigation.SetFavorites((1u << MenuZoom) | (1u << MenuFps) | (1u << MenuBright));
+#endif
             if (scene == L"binding")
             {
                 view.toast = L"Press a key";
@@ -443,6 +456,37 @@ namespace
             motion.Sample(view, 0);
             motion.Sample(view, t * 155);
         }
+#ifdef VISUAL_LAYERED_BLUR
+        if (scene == L"gear")
+        {
+            HomeMotion motion;
+            for (int ms = 16; ms <= int(t * 240); ms += 16) motion.Advance(MenuZoom, ms, true);
+            view.gear[MenuZoom] = motion.gear[MenuZoom];
+        }
+        if (scene == L"favorite")
+        {
+            SwitchMotion motion;
+            view.navigation.SetFavorites(0);
+            motion.Sample(view, 0);
+            view.navigation.SetFavorites(1u << MenuZoom);
+            motion.Sample(view, 0);
+            motion.Sample(view, t * 120);
+            view.toast = L"Added to FAVORITES";
+            view.toastOpacity = Motion{0,1,0,110}.At(t * 240);
+        }
+        if (scene == L"confirm")
+        {
+            view.confirmReset = true;
+            view.toast = L"Confirm reset or press Esc";
+            view.toastOpacity = 1;
+        }
+        if (scene == L"boxes-only" || scene == L"menu-only" || scene == L"background-only")
+        {
+            view.enabled[PanelEnabled] = scene == L"menu-only";
+            view.enabled[BoxEnabled] = scene == L"boxes-only";
+            view.enabled[BlurEnabled] = scene == L"background-only";
+        }
+#endif
         if (scene == L"packs")
         {
             SwitchMotion motion;
@@ -462,6 +506,9 @@ namespace
         {
 #ifdef VISUAL_ICON_MENU
             view.enabled[BlurEnabled] = false;
+#ifdef VISUAL_LAYERED_BLUR
+            view.enabled[PanelEnabled] = view.enabled[BoxEnabled] = false;
+#endif
 #endif
             view.mainColor = 0xff8800;
             view.values[MainColor] = ColorLabel(view.mainColor);
@@ -577,6 +624,11 @@ namespace
         menu->height = height;
         menu->blur = float(blur);
 #ifdef VISUAL_ICON_MENU
+#ifdef VISUAL_LAYERED_BLUR
+        menu->blur = view.enabled[BlurEnabled] ? float(blur) : 0;
+        menu->panel = view.enabled[PanelEnabled] ? float(blur) : 0;
+        menu->rows = view.enabled[BoxEnabled] ? float(blur) : 0;
+#endif
         if (scene == L"main-color") menu->blur = 0;
         if (scene == L"close" || scene == L"hud-close") menu->frozen.value.store(1);
 #ifdef VISUAL_ORIGINAL_AVATAR
@@ -664,6 +716,9 @@ namespace
             auto standalone = surface.Render({}, notice);
             if (scene != L"notice-menu") return standalone;
             menu->blur = 0;
+#ifdef VISUAL_LAYERED_BLUR
+            menu->panel = menu->rows = 0;
+#endif
             auto together = surface.Render(menu, notice);
             Require(Differences(together, standalone, 2) == 0, "Zero-blur menu changed the notification");
 #ifdef VISUAL_RETAINED_MENU
@@ -671,6 +726,9 @@ namespace
             Require(MenuOverlay::Paint(menu->bgra.data(), width, height, painter, home, 0, false),
                 "Cannot paint Home behind the startup notice");
             menu->blur = float(blur);
+#ifdef VISUAL_LAYERED_BLUR
+            menu->panel = menu->rows = float(blur);
+#endif
 #ifdef VISUAL_NOTICE_SAMPLE
             CheckNoticeResize({640, 360}, {480, 720}, painter, home, notice);
             CheckNoticeResize({640, 360}, {320, 960}, painter, home, notice);
@@ -739,7 +797,12 @@ namespace
         {
             const bool opening = scene == L"open" || scene == L"open-press" || scene == L"hud-open";
             Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? openingMs : 140.};
-            menuOpacity.store(scene == L"fov-only" || scene == L"fps-only" || scene == L"hud-large" || scene == L"hud-dpi" ? 0.f : visibility.At(visibility.duration * t, true));
+            menuOpacity.store(scene == L"fov-only" || scene == L"fps-only" || scene == L"hud-large" || scene == L"hud-dpi" ? 0.f :
+#ifdef VISUAL_LAYERED_BLUR
+                opening ? t : CloseProgress(visibility, visibility.duration * t));
+#else
+                visibility.At(visibility.duration * t, true));
+#endif
         }
         if (scene == L"switch")
         {
@@ -803,7 +866,11 @@ namespace
         if (scene == L"hud-dpi") CompositeHud(image, size, true, 70, 31, 144);
         else if (scene == L"hud-large") CompositeHud(image, size, true, 107.4f, fpscounter::kMaximumFontSize, 144);
         else if (scene == L"fps-only") CompositeHud(image, size, true, 0, fpscounter::kDefaultFontSize);
-        else if (hud) CompositeHud(image, size, scene != L"fov-only", 25.5f, fpscounter::kDefaultFontSize);
+        else if (hud) CompositeHud(image, size, scene != L"fov-only", 25.5f, fpscounter::kDefaultFontSize
+#ifdef VISUAL_LAYERED_BLUR
+            , 96, {}, false, scene == L"hud-close"
+#endif
+            );
 #endif
         return image;
     }
@@ -880,6 +947,10 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_AUTO_REQ
         scenes.emplace_back(L"auto-req");
 #ifdef VISUAL_TABS
+#ifdef VISUAL_LAYERED_BLUR
+        for (auto scene : {L"gear", L"favorite", L"confirm", L"menu-only", L"boxes-only", L"background-only"})
+            scenes.emplace_back(scene);
+#endif
         for (auto scene : {L"navigation", L"packs", L"packs-invalid", L"module-toggle", L"binding"}) scenes.emplace_back(scene);
 #endif
 #endif
@@ -920,7 +991,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"packs" || scene == L"navigation" || scene == L"module-toggle" || scene == L"binding" || scene == L"auto-req" || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"favorite" || scene == L"packs" || scene == L"navigation" || scene == L"module-toggle" || scene == L"binding" || scene == L"auto-req" || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"gear" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"open-press" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)

@@ -9,6 +9,7 @@
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace toolkitini
 {
@@ -82,7 +83,7 @@ namespace toolkitini
             return result;
         };
         const auto sectionName = toAscii(section), keyName = toAscii(key), newValue = toAscii(value);
-        if (sectionName.empty() || keyName.empty() || newValue.empty()) return false;
+        if (sectionName.empty() || keyName.empty() || (*value && newValue.empty())) return false;
         auto trim = [](const std::string& text)
         {
             auto first = text.find_first_not_of(" \t");
@@ -130,8 +131,17 @@ namespace toolkitini
         return true;
     }
 
-    inline bool SaveValue(const std::wstring& path, const wchar_t* section, const wchar_t* key,
-        const wchar_t* value, const std::function<bool(const std::wstring&)>& validate = {})
+    struct Edit
+    {
+        const wchar_t* section;
+        const wchar_t* key;
+        std::wstring value;
+    };
+
+    // Apply the entire reset or migration to one candidate. A failed
+    // validation or simultaneous edit must leave the original intact.
+    inline bool SaveValues(const std::wstring& path, const std::vector<Edit>& edits,
+        const std::function<bool(const std::wstring&)>& validate = {})
     {
         if (path.empty()) return false;
         const bool missing = GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
@@ -142,13 +152,19 @@ namespace toolkitini
         if (original.bad()) return false;
         original.close();
         const bool utf8 = previous.compare(0, 3, "\xEF\xBB\xBF") == 0;
-        if (!utf8 && !validate)
-            return WritePrivateProfileStringW(section, key, value, path.c_str()) != FALSE;
+        if (edits.empty()) return false;
+        if (!utf8 && !validate && edits.size() == 1)
+        {
+            const auto& edit = edits.front();
+            return WritePrivateProfileStringW(edit.section, edit.key, edit.value.c_str(), path.c_str()) != FALSE;
+        }
 
         // Validate the actual edited file before committing it. A background
         // refresh may still be waiting to deliver other changes to the worker.
         auto bytes = previous;
-        if (utf8 && !EditUtf8Value(bytes, section, key, value)) return false;
+        if (utf8)
+            for (const auto& edit : edits)
+                if (!EditUtf8Value(bytes, edit.section, edit.key, edit.value.c_str())) return false;
         const auto slash = path.find_last_of(L"\\/");
         if (slash == std::wstring::npos) return false;
         wchar_t temporary[MAX_PATH]{};
@@ -158,8 +174,11 @@ namespace toolkitini
             std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
             output.write(bytes.data(), bytes.size());
             output.close();
-            if (output && (utf8 || WritePrivateProfileStringW(section, key, value, temporary)) &&
-                (!validate || validate(temporary)))
+            bool ready = bool(output);
+            if (!utf8)
+                for (const auto& edit : edits)
+                    ready = ready && WritePrivateProfileStringW(edit.section, edit.key, edit.value.c_str(), temporary);
+            if (ready && (!validate || validate(temporary)))
             {
                 if (missing) saved = MoveFileW(temporary, path.c_str()) != FALSE;
                 else
@@ -174,6 +193,12 @@ namespace toolkitini
         }
         if (!saved) DeleteFileW(temporary);
         return saved;
+    }
+
+    inline bool SaveValue(const std::wstring& path, const wchar_t* section, const wchar_t* key,
+        const wchar_t* value, const std::function<bool(const std::wstring&)>& validate = {})
+    {
+        return SaveValues(path, {{section, key, value}}, validate);
     }
 
 }

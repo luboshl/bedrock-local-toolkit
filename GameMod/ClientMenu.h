@@ -43,6 +43,12 @@ namespace clientmenu
         float from = 0, to = 0;
         double start = 0, duration = 0;
 
+        float Linear(double now) const
+        {
+            if (duration <= 0 || now >= start + duration) return to;
+            return from + (to - from) * std::clamp(float((now - start) / duration), 0.f, 1.f);
+        }
+
         float At(double now, bool easeOut = false) const
         {
             if (duration <= 0 || now >= start + duration) return to;
@@ -61,24 +67,36 @@ namespace clientmenu
         }
     };
 
-    // Opacity follows cubic ease-out. Map its inverse to a three-part
-    // smoothstep so pointer coordinates and the presented pose agree.
-    inline float MenuScale(float opacity)
+    // Keep progress with every presented texture and input sample. Opacity
+    // reaches one at the peak and cannot identify the settling pose alone.
+    inline float OpeningAlpha(float progress)
     {
-        const float t = 1.f - std::cbrt((std::max)(0.f, 1.f - opacity));
-        if (t <= .52f) return Motion{.35f, 1.2f, 0, .52}.At(t);
-        if (t <= .8f) return Motion{1.2f, .95f, .52, .28}.At(t);
-        return Motion{.95f, 1.f, .8, .2}.At(t);
+        return Motion{0, 1, 0, .65}.At(progress);
+    }
+
+    inline float MenuScale(float progress)
+    {
+        if (progress <= .65f) return .5f + .65f * OpeningAlpha(progress);
+        return Motion{1.15f, 1, .65, .35}.At(progress);
+    }
+
+    inline float CloseProgress(const Motion& motion, double now)
+    {
+        if (motion.duration <= 0) return 0;
+        const float t = std::clamp(float((now - motion.start) / motion.duration), 0.f, 1.f);
+        return motion.from * (1 - t * t);
     }
 
     struct ScalePose
     {
-        float from = 0, start = 0;
-        float At(float opacity) const
+        float from = 0, start = 0, alpha = 0;
+        float At(float progress) const
         {
-            if (from <= 0) return MenuScale(opacity);
-            if (opacity <= start) return from;
-            return from + (1 - from) * (opacity - start) / (1 - start);
+            return from > 0 ? Motion{from, 1, start, 1. - start}.At(progress) : MenuScale(progress);
+        }
+        float Alpha(float progress) const
+        {
+            return from > 0 ? Motion{alpha, 1, start, 1. - start}.At(progress) : OpeningAlpha(progress);
         }
     };
 
@@ -195,21 +213,23 @@ namespace clientmenu
         Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, MenuPacks, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuMinimumFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
         MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize, MenuFpsX, MenuFpsY,
-        OpenKey, BlurEnabled, MainColor, UseCustomKey, SneakKey, AutoReqEnabled, RequeueDelay, BlurStrength
+        OpenKey, BlurEnabled, MainColor, UseCustomKey, SneakKey, AutoReqEnabled, RequeueDelay, BlurStrength,
+        PanelEnabled, PanelStrength, BoxEnabled, BoxStrength, ResetSettings
     };
 
     inline const std::vector<Control>& Controls(Page page)
     {
         static const std::vector<Control> home{Avatar, MenuDay, MenuAutoReq, MenuFps, MenuBright, MenuNametag, MenuPacks, MenuSneak, MenuZoom};
         static const std::vector<Control> favorites{};
-        static const std::vector<Control> autoReq{Avatar, AutoReqEnabled, RequeueDelay};
-        static const std::vector<Control> sneak{Avatar, UseCustomKey, SneakKey};
+        static const std::vector<Control> autoReq{Avatar, AutoReqEnabled, RequeueDelay, ResetSettings};
+        static const std::vector<Control> sneak{Avatar, UseCustomKey, SneakKey, ResetSettings};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov, MenuMinimumFov,
             MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
-            MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov};
-        static const std::vector<Control> nametag{Avatar, MenuNametagHud};
-        static const std::vector<Control> fps{Avatar, MenuFpsSize, MenuFpsX, MenuFpsY};
-        static const std::vector<Control> general{Avatar, OpenKey, BlurEnabled, BlurStrength, MainColor};
+            MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, ResetSettings};
+        static const std::vector<Control> nametag{Avatar, MenuNametagHud, ResetSettings};
+        static const std::vector<Control> fps{Avatar, MenuFpsSize, MenuFpsX, MenuFpsY, ResetSettings};
+        static const std::vector<Control> general{Avatar, OpenKey, BlurEnabled, BlurStrength,
+            PanelEnabled, PanelStrength, BoxEnabled, BoxStrength, MainColor, ResetSettings};
         switch (page)
         {
         case Page::Home: return home;
@@ -228,6 +248,9 @@ namespace clientmenu
     {
         switch (control)
         {
+        case BlurStrength: return BlurEnabled;
+        case PanelStrength: return PanelEnabled;
+        case BoxStrength: return BoxEnabled;
         case MenuTransition: return MenuInEnabled;
         case MenuZoomOutDuration: return MenuOutEnabled;
         case MenuSmoothingStrength: return MenuSmoothing;
@@ -260,7 +283,6 @@ namespace clientmenu
     inline Control Dependency(Control control)
     {
         if (control == SneakKey) return UseCustomKey;
-        if (control == BlurStrength) return BlurEnabled;
         if (control == RequeueDelay) return AutoReqEnabled;
         return RowSwitch(control);
     }
@@ -273,6 +295,7 @@ namespace clientmenu
     struct HomeMotion
     {
         float scale[Settings + 1]{};
+        float gear[Settings + 1]{};
         int pressed = -1;
         double releaseAt = 0;
         double lastFrame = 0;
@@ -289,12 +312,12 @@ namespace clientmenu
             // worker has already prepared a neutral replacement.
             bool redraw = pressed >= 0;
             for (int i = MenuZoom; i <= Settings; ++i)
-                redraw |= scale[i] != 0 || (displayed && displayed->scale[i] != 0);
+                redraw |= scale[i] || gear[i] || (displayed && (displayed->scale[i] || displayed->gear[i]));
             *this = {};
             return redraw;
         }
 
-        bool Advance(int hovered, double now)
+        bool Advance(int hovered, double now, bool onGear = false)
         {
             if (now - lastFrame < 12) return false;
             const float blend = static_cast<float>((std::min)(now - lastFrame, 25.0) * 1.5 / 55);
@@ -303,6 +326,12 @@ namespace clientmenu
             bool changed = false;
             for (int i = MenuZoom; i <= Settings; ++i)
             {
+                const float highlight = i == hovered && onGear ? 1.f : 0.f;
+                if (gear[i] != highlight)
+                {
+                    gear[i] = std::abs(highlight - gear[i]) < .002f ? highlight : gear[i] + (highlight - gear[i]) * blend;
+                    changed = true;
+                }
                 const float target = i == pressed ? -.03f : i == hovered ? .032f : 0;
                 const float delta = target - scale[i];
                 if (!delta) continue;
@@ -391,9 +420,10 @@ namespace clientmenu
             L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
             L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
             L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Client Menu Key", L"Background Blur", L"Main Color", L"Use Custom Key", L"Custom Key",
-            L"Auto RQ (The Hive)", L"Requeue delay (s)", L"Blur intensity"
+            L"Auto RQ (The Hive)", L"Requeue delay (s)", L"Background Blur",
+            L"Menu Blur", L"Menu Blur", L"Box Blur", L"Box Blur", L"Reset Settings"
         };
-        static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
+        static_assert(sizeof(labels) / sizeof(*labels) == ResetSettings + 1);
         return labels[control];
     }
 }

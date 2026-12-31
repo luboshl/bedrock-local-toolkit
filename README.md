@@ -29,7 +29,7 @@ The launcher started Minecraft and reloaded the module in an existing session wi
 | Always day | F6 | Keeps the rendered sun at noon and the moon below the horizon, with daytime sky colours. World time keeps progressing normally. Day/night toggling was visually checked in a local world; exact celestial position still needs a dedicated check. |
 | Nametag | F7 | Displays your name in both third-person views, including when F1 hides the HUD. Both third-person views, hidden HUD, F7 toggling, and first-person suppression were checked in a local world. |
 | Full Bright | F8 | Temporarily changes parameters of the standard local light texture; it does not change gamma, player state, or saved lighting. F8 visibly changed cave lighting in the local test world. |
-| FPS counter | INI setting | Bottom-left `FPS: 60` display with larger white Minecraft-style text and a black, 65%-opaque rectangular background. Counts game updates over one-second intervals; enabled by default and configurable. The display was visible in gameplay with the HUD shown and hidden. |
+| FPS counter | INI setting | Bottom-left `FPS: 60` display with a white label and cyan number and a black, 65%-opaque rectangular background. Counts game updates over one-second intervals; enabled by default and configurable. The display was visible in gameplay with the HUD shown and hidden. |
 
 Always day and Full Bright are enabled automatically after their profiles are verified, and Nametag is enabled when valid camera options are available. Their shortcuts toggle them off and on. Zoom preparation is automatic, but Zoom remains hold-to-use.
 
@@ -41,11 +41,11 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
 Press the menu key (default **6**) during windowed or borderless gameplay to open the menu over the lightly blurred world.
-The glass panel bounces into place and fades out when closed. The three icons above it open **Home**, **Favorites** and **Settings**. The Windows hand pointer marks clickable controls.
+The transparent panel grows briefly past full size and settles into place. It shrinks and fades when closed. The three icons above it open **Home**, **Favorites** and **Settings**. The Windows hand pointer marks clickable controls.
 
 - **Home** lists modules alphabetically across each row beneath the bundled portrait. A cyan square means on and a dark grey square means off. Click a row or its square to toggle a module. Click its gear or right-click the row to open its settings. Pack Switcher has a session switch and no settings page. Use the wheel over the list, drag the scrollbar thumb, or click the track to scroll without changing your hotbar slot.
-- **Favorites** shows your pinned modules. Click the star on a module page to add or remove it. For modules without settings, right-click their row. A cyan star means pinned. The list is saved in the toolkit INI. Use the back arrow to return to the originating grid.
-- **Settings** always opens General Settings, including from a module page. It controls the menu shortcut, background blur and accent color.
+- **Favorites** starts with Always Day, Full Bright, Nametag and Zoom. An existing list, including an empty one, stays as you saved it. Click the star on a module page to add or remove it. For modules without settings, right-click their row. A cyan star means pinned. The list is saved in the toolkit INI. Use the back arrow to return to the originating grid.
+- **Settings** always opens General Settings, including from a module page. It controls the menu shortcut, three blur layers and accent color.
 
 Module headings use Minecraft TEN from the installed game. Values use Minecraftia or the game's Mojangles fallback. Labels use Proxima Soft Bold, falling back to Arial Rounded MT Bold and then Segoe UI Bold. Without any of those three faces the menu renderer cannot start. No fonts are bundled or downloaded.
 
@@ -62,14 +62,14 @@ Camera smoothing, Ease out and both animation times have separate keyboard selec
 Use **Tab** to cycle through the three tabs unless it is your menu key. Use the arrows to navigate Home,
 **Enter** to toggle the selected module, and the keyboard **Menu** key to open its
 settings. Press **F** to pin or unpin a selected module or the current module page if F is not your menu shortcut. Select the back arrow and press **Enter** to return to the grid. In a settings page,
-use **Left** and **Right** to adjust a slider or **Enter** to edit a key binding or toggle a switch. Only a click inside the number box starts numeric typing. **Esc** or the menu key closes the menu. A click outside the panel and navigation closes the menu. While editing, **Esc** or an outside click cancels the edit and leaves the menu open.
+use **Left** and **Right** to adjust a slider or **Enter** to edit a key binding or toggle a switch. Only a click inside the number box starts numeric typing. **Esc** or the menu key closes the menu. A click outside the panel and navigation closes the menu. While waiting for a key, an outside click cancels the binding and closes the menu. **Esc** cancels an edit in place. An outside click during numeric or color editing cancels that edit in place.
 The gameplay crosshair disappears while the menu is open. Closing restores it and Minecraft's mouse controls.
 Switching applications with **Alt+Tab** or clicking another window keeps the menu anchored to Minecraft. Windows covering Minecraft also cover the menu. While another app has focus, clicks, scrolling and keys pass through to that app. Only the game scene is blurred. Return to Minecraft to interact with the menu again, or press **Esc** or your menu shortcut there to close it. The page, selection, scroll position and unfinished edit survive the switch.
 
 Minimizing Minecraft or opening pause, chat or inventory hides the menu until verified gameplay resumes. Minecraft's usual focus-loss pause applies again after you close the menu.
-In **Settings**, turn **Background Blur** off to keep the scene sharp without losing the saved level. Turn it on and drag **Blur intensity** or use the left and right arrows to adjust the blur
-from 0 to 8 pixels. The default is 4 for new configurations. Blur is stronger inside the panel and strongest behind the rows. The background updates immediately and the toolkit saves
-the value in its INI file.
+In **Settings**, adjust **Background Blur** for the game scene, **Menu Blur** for the panel and **Box Blur** for individual rows. Each has a switch and a slider from 0 to 8. New configurations start at 4. Each layer adds to the blur beneath it. Turning a layer off preserves its value. Changes apply immediately and persist across launches.
+
+**Reset Settings** restores a single module's defaults. Scroll to the bottom of Zoom to find it. In General Settings, choose **Reset All Settings** and then **Confirm Reset All** to restore the menu and every configurable module. Press **Esc** to cancel. Resets preserve your Favorites, session switches and launcher-only settings. If a default key conflicts with a shortcut outside the reset, free the key first.
 
 Choose **Settings → Main Color** and click the color value. Type six hexadecimal digits after the supplied #, or paste **#FF8800** or **FF8800** with **Ctrl+V**. A complete valid color saves immediately. Use **Backspace** to correct a digit, **Delete** to clear the field and **Enter** to finish. **Esc** discards unfinished input. The preview, sliders and notification branding update immediately. Enabled module names and squares always use cyan (#00BFFF). The default is `[ClientMenu] MainColor=#00BAFF`.
 

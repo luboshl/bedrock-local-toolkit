@@ -4945,10 +4945,22 @@ namespace
     }
 
     template<class Allowed>
-    bool ObserveModuleShortcut(DWORD vk, bool down, bool up, Allowed allowed)
+    bool ObserveModuleShortcut(const KBDLLHOOKSTRUCT& event, bool down, bool up, Allowed allowed)
     {
         if (!down && !up) return false;
+        const DWORD vk = event.vkCode;
         const int tab = g_tabListReady && g_zoomConfig.tabList.enabled ? g_zoomConfig.tabList.key : 0;
+        // Both orders can start and finish a chord between worker polls.
+        // CaptureMenuKey has already recorded the current down/up event.
+        const bool alt = vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU;
+        if (tab && down && ((vk == DWORD(tab) && (event.flags & LLKHF_ALTDOWN)) ||
+            (alt && (g_menuKeysDown[tab] || (GetAsyncKeyState(tab) & 0x8000)))))
+        {
+            ObserveShortcut(tab, true, false);
+            std::atomic_store(&menupresent::tabPixels, std::shared_ptr<const tablist::Frame>{});
+            WakeZoomWorker();
+            return false;
+        }
         for (const int key : {g_zoomConfig.zoomKey, g_zoomConfig.nametagKey, g_zoomConfig.alwaysDayKey,
             g_zoomConfig.fullBrightKey, g_zoomConfig.exitKey, tab})
         {
@@ -4961,7 +4973,8 @@ namespace
         return false;
     }
 
-    LRESULT CALLBACK ZoomKeyboardHookProc(int code, WPARAM message, LPARAM data)
+    template<class Gameplay, class Forward>
+    LRESULT RouteKeyboard(int code, WPARAM message, LPARAM data, Gameplay gameplay, Forward forward)
     {
         if (code == HC_ACTION && data != 0)
         {
@@ -4982,8 +4995,7 @@ namespace
             const bool neededRelease = ShortcutNeedsRelease(static_cast<int>(keyboard->vkCode));
             if (keyboard->vkCode == static_cast<DWORD>(g_zoomConfig.zoomKey) && keyUp && neededRelease)
                 InterlockedExchange(&g_zoomReleasePassPending, kZoomReleasePassAll);
-            const bool shortcutsAllowed = ObserveModuleShortcut(keyboard->vkCode, keyDown, keyUp,
-                [] { return ModuleShortcutsAllowed(g_trackedGameWindow); });
+            const bool shortcutsAllowed = ObserveModuleShortcut(*keyboard, keyDown, keyUp, gameplay);
             if (newExitPress && !neededRelease && shortcutsAllowed)
             {
                 g_pendingDetach = true;
@@ -5016,7 +5028,14 @@ namespace
             }
             if (menuCaptured) return 1;
         }
-        return CallNextHookEx(g_zoomKeyboardHook, code, message, data);
+        return forward();
+    }
+
+    LRESULT CALLBACK ZoomKeyboardHookProc(int code, WPARAM message, LPARAM data)
+    {
+        return RouteKeyboard(code, message, data,
+            [] { return ModuleShortcutsAllowed(g_trackedGameWindow); },
+            [&] { return CallNextHookEx(g_zoomKeyboardHook, code, message, data); });
     }
 
     void BeginZoomRestoreTransition(double releasedAt, ZoomTransition transition = ZoomTransition::Restore)
@@ -7541,7 +7560,8 @@ namespace
         static bool Active(int key, bool held, bool gameplay, bool alt, int sneakKey)
         {
             const bool allowed = gameplay && !alt && key != sneakKey;
-            ObserveShortcut(key, held, allowed);
+            // Windows can still report up just after the low-level down event.
+            if (held || !g_menuKeysDown[key]) ObserveShortcut(key, held, allowed);
             return allowed && held && !ShortcutNeedsRelease(key);
         }
 
@@ -7558,6 +7578,17 @@ namespace
             std::atomic_store(&menupresent::tabPixels, frame);
         }
 
+        bool Due(const tablist::Settings& settings, ULONGLONG now)
+        {
+            // A blocked chord and a fresh press may both precede this update.
+            // Never reuse the cached frame withdrawn by the hook.
+            if (!tablist::Same(settings, previous) || (frame && !std::atomic_load(&menupresent::tabPixels))) Hide();
+            previous = settings;
+            if (now < next) return false;
+            next = now + 33;
+            return true;
+        }
+
         void Update(HWND game, bool gameplay, ULONGLONG now)
         {
             const auto& settings = g_zoomConfig.tabList;
@@ -7567,10 +7598,7 @@ namespace
                 !menupresent::drawing.load() && MenuFocused(game);
             if (!Active(key, held, allowed, (GetAsyncKeyState(VK_MENU) & 0x8000) != 0,
                 g_sneakBinding.load().key)) return Hide();
-            if (!tablist::Same(settings, previous)) Hide();
-            previous = settings;
-            if (now < next) return;
-            next = now + 33;
+            if (!Due(settings, now)) return;
             RECT client{};
             if (!GetClientRect(game, &client)) return Hide();
             Refresh(client.right, client.bottom,
@@ -7579,7 +7607,8 @@ namespace
                     return tablist::Paint(data, settings, g_menuPainter.PixelFont(), client.right, client.bottom);
                 },
                 [&] { return MenuFocused(game) && (GetAsyncKeyState(key) & 0x8000) &&
-                    !(GetAsyncKeyState(VK_MENU) & 0x8000) && !menupresent::drawing.load(); });
+                    !(GetAsyncKeyState(VK_MENU) & 0x8000) && !menupresent::drawing.load() &&
+                    !ShortcutNeedsRelease(key); });
         }
     };
 

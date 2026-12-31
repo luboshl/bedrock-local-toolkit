@@ -881,6 +881,77 @@ namespace
         screens::profileValid = savedProfile;
     }
 
+    void TestTabListAlt()
+    {
+        const auto saved = g_zoomConfig;
+        const auto down = g_menuKeysDown, captured = g_menuKeysCaptured;
+        const bool open = g_menuOpen.exchange(false);
+        const bool ready = std::exchange(g_tabListReady, true);
+        g_menuKeysDown.fill(false);
+        g_menuKeysCaptured.fill(false);
+        g_zoomConfig = {};
+        auto& tab = g_zoomConfig.tabList;
+        tab.key = 'P';
+        tab.enabled = true;
+        const auto send = [&](DWORD key, WPARAM message, DWORD flags = 0)
+        {
+            KBDLLHOOKSTRUCT event{};
+            event.vkCode = key;
+            event.flags = flags;
+            const auto result = RouteKeyboard(HC_ACTION, message, reinterpret_cast<LPARAM>(&event),
+                [] { return true; }, [] { return LRESULT(123); });
+            Check(result == 123, "Tab List forwards the chord and releases to the next hook");
+        };
+        const auto held = [&] { return TabOverlay::Active(tab.key, true, true, false, 0); };
+        const auto published = [] { return std::atomic_load(&menupresent::tabPixels); };
+        TabOverlay panel;
+        const auto show = [&] {
+            panel.frame = std::make_shared<tablist::Frame>();
+            std::atomic_store(&menupresent::tabPixels, panel.frame);
+        };
+
+        // Alt was already down on entry. Its release reaches the hook before
+        // the first worker observation, which can still see the old key state.
+        send('P', WM_SYSKEYDOWN, LLKHF_ALTDOWN);
+        send(VK_LMENU, WM_SYSKEYUP);
+        Check(!TabOverlay::Active('P', false, true, false, 0) && !held(),
+            "a fast Alt release cannot turn Alt+P into a plain press");
+        send('P', WM_KEYDOWN);
+        Check(!held(), "a repeat after releasing Alt cannot rearm Tab List");
+        send('P', WM_KEYUP);
+        send('P', WM_KEYDOWN);
+        Check(held() && panel.Due(tab, 100), "fresh P after release can open the panel");
+        show();
+        send(VK_RMENU, WM_SYSKEYDOWN);
+        send(VK_RMENU, WM_SYSKEYUP);
+        Check(!published() && !held(), "tapping Alt during a hold withdraws the panel before another poll");
+        send('P', WM_KEYUP);
+        send('P', WM_KEYDOWN);
+        Check(held() && panel.Due(tab, 101) && !panel.frame,
+            "a new press refreshes a withdrawn frame before the usual timer");
+        show();
+        send('P', WM_SYSKEYDOWN, LLKHF_ALTDOWN);
+        Check(!published() && !held(), "an Alt-modified repeat invalidates a published frame");
+        send('P', WM_SYSKEYUP, LLKHF_ALTDOWN);
+        panel.Hide();
+
+        tab.enabled = false;
+        send('P', WM_SYSKEYDOWN, LLKHF_ALTDOWN);
+        send(VK_LMENU, WM_SYSKEYDOWN);
+        Check(!ShortcutNeedsRelease('P'), "disabled Tab List ignores both chord orders");
+        send(VK_LMENU, WM_SYSKEYUP);
+        send('P', WM_KEYUP);
+        tab.enabled = true;
+        send(g_zoomConfig.nametagKey, WM_SYSKEYDOWN, LLKHF_ALTDOWN);
+        Check(!ShortcutNeedsRelease(g_zoomConfig.nametagKey), "other shortcuts keep their own Alt behavior");
+        send(g_zoomConfig.nametagKey, WM_SYSKEYUP);
+        g_zoomConfig = saved;
+        g_menuKeysDown = down;
+        g_menuKeysCaptured = captured;
+        g_menuOpen.store(open);
+        g_tabListReady = ready;
+    }
+
     void TestTabListMenu()
     {
         TemporaryToolkitConfig temp;
@@ -908,7 +979,7 @@ namespace
         const auto sendPress = [&](int key)
         {
             for (const bool down : {true, true, false})
-                ObserveModuleShortcut(key, down, !down, [&] { ++checks; return true; });
+                ObserveModuleShortcut(KBDLLHOOKSTRUCT{DWORD(key)}, down, !down, [&] { ++checks; return true; });
         };
         g_tabListReady = true;
         sendPress(VK_TAB);
@@ -8049,6 +8120,7 @@ int wmain(int argc, wchar_t** argv)
         TestMenuHookRecovery();
         TestSneak();
         TestTabListSource();
+        TestTabListAlt();
         TestTabListMenu();
         TestAutoReqIni();
         TestAutoReqMenu();

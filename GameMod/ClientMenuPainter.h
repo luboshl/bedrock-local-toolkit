@@ -106,15 +106,16 @@ namespace clientmenu
         float toastHeight;
         float PanelRadius() const { return (std::min)(panel.Width, panel.Height) * .06f; }
         float BarRadius() const { return bar.Height / 2; }
+        static bool InsideRounded(const Gdiplus::RectF& box, float radius, float x, float y)
+        {
+            if (!box.Contains(x, y)) return false;
+            const float dx = (std::max)(0.f, std::abs(x - (box.X + box.Width / 2)) - (box.Width / 2 - radius));
+            const float dy = (std::max)(0.f, std::abs(y - (box.Y + box.Height / 2)) - (box.Height / 2 - radius));
+            return dx * dx + dy * dy <= radius * radius;
+        }
         bool OnGlass(float x, float y) const
         {
-            const auto inside = [&](const Gdiplus::RectF& box, float r) {
-                if (!box.Contains(x, y)) return false;
-                const float dx = (std::max)(0.f, std::abs(x - (box.X + box.Width / 2)) - (box.Width / 2 - r));
-                const float dy = (std::max)(0.f, std::abs(y - (box.Y + box.Height / 2)) - (box.Height / 2 - r));
-                return dx * dx + dy * dy <= r * r;
-            };
-            return inside(panel, PanelRadius()) || inside(bar, BarRadius());
+            return InsideRounded(panel, PanelRadius(), x, y) || InsideRounded(bar, BarRadius(), x, y);
         }
         static Gdiplus::RectF Gear(const Gdiplus::RectF& rect, Control)
         {
@@ -245,19 +246,28 @@ namespace clientmenu
 
         int Hit(float x, float y, const HomeMotion* motion = nullptr) const
         {
-            if (!panel.Contains(x, y)) return -1;
+            if (opacity <= 0 || !panel.Contains(x, y)) return -1;
+            int fallback = -1;
             // The last painted box is on top during a grid transition.
             for (int i = static_cast<int>(items.size()) - 1; i >= 0; --i)
             {
                 const auto& item = items[i];
-                if (opacity <= 0) return -1;
                 const bool tile = columns == Navigation::kHomeColumns && item.control != Avatar;
-                // Do not lose the hover or a second click during contraction.
-                const auto rect = tile && motion ? item.Scaled((std::max)(0.f, motion->scale[item.control])) : item.rect;
                 if (item.control != Avatar && (!tile || maxScroll) && !viewport.Contains(x, y)) continue;
+                if (tile)
+                {
+                    const float scale = motion ? motion->scale[item.control] : 0;
+                    const auto painted = item.Scaled(scale);
+                    if (InsideRounded(painted, painted.Height * .33f, x, y)) return item.index;
+                    // Preserve the original rectangular target at an isolated
+                    // corner or during contraction. Any painted tile wins first.
+                    if (fallback < 0 && item.rect.Contains(x, y)) fallback = item.index;
+                    continue;
+                }
+                const auto& rect = item.rect;
                 if (!rect.Contains(x, y)) continue;
                 if (item.control == Avatar && columns == Navigation::kHomeColumns) return -1;
-                if (!tile && item.control != Avatar)
+                if (item.control != Avatar)
                 {
                     const RowParts parts(rect, item.control);
                     if (RowSwitch(item.control) != item.control && parts.toggle.Contains(x, y))
@@ -265,9 +275,9 @@ namespace clientmenu
                     if (!parts.track.IsEmptyArea() && !parts.OnSlider(x, y) && !parts.OnValue(x, y))
                         return -1;
                 }
-                return items[i].index;
+                return item.index;
             }
-            return -1;
+            return fallback;
         }
     };
 

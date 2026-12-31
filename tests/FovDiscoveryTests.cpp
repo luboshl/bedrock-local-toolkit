@@ -4335,6 +4335,136 @@ namespace
         }
     }
 
+    void TestMovingGridInput()
+    {
+        using namespace menupresent;
+        TemporaryToolkitConfig config;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        ClearMenuFrame();
+        g_menuSize = {1280, 720};
+        g_menuOpen.store(true);
+        menuOpacity.store(1);
+        g_homeMotion = {};
+        g_menuNavigation = {};
+        const auto present = [](Page page, double now)
+        {
+            if (page != g_menuNavigation.page) g_menuNavigation.Show(page);
+            auto view = MenuView();
+            SampleMenuSwitches(view, 0, now);
+            CommitMenuPage({view, 0, 0});
+            auto bitmap = std::make_shared<MenuPixels>();
+            bitmap->geometry = std::make_shared<MenuGeometry>(g_menuSession, 1280, 720, view,
+                GridLayout(Layout(1280, 720, view.navigation), view), g_homeMotion, 0.f, true, nullptr);
+            bitmap->state = std::make_shared<MenuState>(MenuState{*g_displayedPage, {}, g_switchMotion, now, g_switchesMoving});
+            Check(presentedMenu.Complete({bitmap, 1, ++menuSerial}, S_OK, S_OK, true, now), "present grid input fixture");
+            presentedMenu.AnchorGrid(g_switchMotion.grid);
+            return presentedMenu.Read();
+        };
+        g_menuNavigation.SetFavorites((1u << MenuDay) | (1u << MenuFps) | (1u << MenuBright));
+        present(Page::Home, 0);
+        present(Page::Favorites, 10);
+        const auto middle = present(Page::Favorites, 87.5);
+        const auto& layout = middle.geometry->layout;
+        const auto& front = *layout.Find(MenuBright);
+        const auto& rear = *layout.Find(MenuFps);
+        const float u = front.rect.Height / 86;
+        const auto hit = [&](float x, float y, const HomeMotion* home = nullptr)
+        {
+            return layout.Hit(front.rect.X + x * u, front.rect.Y + y * u, home);
+        };
+        Check(hit(5, 5) == rear.index && hit(40, 10) == front.index,
+            "a clear rounded corner exposes FPS while a solid overlap belongs to Full Bright");
+        HomeMotion home;
+        home.scale[MenuBright] = -.02f;
+        Check(hit(5, 14, &home) == rear.index && hit(3, 43, &home) == front.index,
+            "contraction cannot steal a visible rear hit but keeps the isolated press edge");
+        home.scale[MenuBright] = .032f;
+        Check(hit(-5, 43, &home) == front.index && hit(-5, 1, &home) == -1,
+            "expanded fill accepts its new edge but keeps the rounded corner clear");
+
+        const auto click = [&](float x, float y)
+        {
+            UseMenuMouseEvent({MenuMouseEvent::Left, int(std::lround(x)), int(std::lround(y)), 0, middle});
+        };
+        const auto gear = Layout::Gear(rear.rect, MenuFps);
+        click(gear.X + gear.Width / 2, gear.GetBottom() - 3 * u);
+        Check(g_menuNavigation.page == Page::Favorites && g_homeMotion.pressed == MenuBright,
+            "a covered gear cannot open the obscured module");
+        click(gear.X + gear.Width / 2, gear.Y + gear.Height / 2);
+        Check(g_menuNavigation.page == Page::Fps, "the exposed part of a moving gear opens its own settings");
+
+        const auto returning = [&](unsigned mask)
+        {
+            ClearMenuFrame();
+            g_homeMotion = {};
+            g_menuHasSelection = g_menuKeyboardSelection = false;
+            g_menuNavigation.SetFavorites(mask);
+            present(Page::Favorites, 100);
+            return present(Page::Home, 110);
+        };
+        constexpr unsigned fps = 1u << MenuFps;
+        auto held = returning(fps);
+        Check(!held.geometry->layout.Find(MenuDay) && held.geometry->layout.Find(MenuFps),
+            "the first Home frame withholds Always Day while FPS occupies the slot");
+        g_menuKeysPending = {VK_DOWN, VK_RETURN};
+        present(Page::Home, 265);
+        DrainMenuKeys(false);
+        Check(!g_menuHasSelection && g_homeMotion.pressed < 0,
+            "a delayed Down and Enter cannot activate a tile absent when the keys were captured");
+        g_menuKeysPending = {VK_DOWN, VK_RETURN};
+        DrainMenuKeys(false);
+        Check(g_menuHasSelection && g_homeMotion.pressed == MenuDay,
+            "new keyboard selection and activation work after the slot clears");
+
+        for (const int arrow : {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT})
+        {
+            returning(fps);
+            g_menuHasSelection = true;
+            const int start = arrow == VK_UP ? 3 : arrow == VK_DOWN || arrow == VK_RIGHT ? 9 : 2;
+            g_menuNavigation.index = start;
+            g_menuKeysPending = {arrow};
+            present(Page::Home, 265);
+            DrainMenuKeys(false);
+            Check(g_menuNavigation.index == start, "queued arrows reject a withheld destination");
+        }
+        returning(fps);
+        g_menuHasSelection = true;
+        g_menuKeysPending = {VK_RETURN, 'F'};
+        present(Page::Home, 265);
+        DrainMenuKeys(false);
+        Check(g_homeMotion.pressed < 0 && g_menuNavigation.favorites == fps,
+            "Enter and F independently reject an already selected but hidden tile");
+        g_menuKeysPending = {'F'};
+        DrainMenuKeys(false);
+        Check(g_menuNavigation.Favorite(MenuDay), "fresh F pins the revealed tile");
+
+        held = returning(fps | (1u << MenuBright));
+        Check(!held.geometry->layout.Find(MenuAutoReq), "Full Bright initially covers the Auto RQ slot");
+        g_menuHasSelection = true;
+        g_menuNavigation.index = 2;
+        g_menuKeysPending = {VK_APPS};
+        present(Page::Home, 265);
+        DrainMenuKeys(false);
+        Check(g_menuNavigation.page == Page::Home, "queued Apps cannot open an unseen settings gear");
+        g_menuKeysPending = {VK_APPS};
+        DrainMenuKeys(false);
+        Check(g_menuNavigation.page == Page::AutoReq, "fresh Apps opens settings after the slot clears");
+
+        ClearMenuFrame();
+        g_menuNavigation.SetFavorites(fps);
+        present(Page::Favorites, 400);
+        g_menuHasSelection = true;
+        g_menuKeysPending = {VK_RETURN, 'F', VK_APPS};
+        g_menuNavigation.SetFavorites(1u << MenuZoom);
+        present(Page::Favorites, 410);
+        DrainMenuKeys(false);
+        Check(g_menuNavigation.page == Page::Favorites && g_menuNavigation.Favorite(MenuZoom) &&
+            g_homeMotion.pressed < 0, "a different module at the same Favorites index cannot inherit queued keys");
+        CloseMenu();
+        g_menuNavigation = {};
+        g_toolkitConfigPath = previousPath;
+    }
+
     void TestIconMenu()
     {
         TemporaryToolkitConfig config;
@@ -8645,6 +8775,7 @@ int wmain(int argc, wchar_t** argv)
         std::fputs("Running menu navigation and overlay tests\n", stderr);
         TestGridMotion();
         TestGridPresentationClock();
+        TestMovingGridInput();
         TestIconMenu();
         TestMenuReset();
         TestKeyPromptFade();

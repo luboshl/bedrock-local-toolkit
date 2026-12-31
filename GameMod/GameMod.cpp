@@ -638,7 +638,8 @@ namespace
 
         QueuedMenuKey(int value) : key(value)
         {
-            if (key == 'F' || key == VK_RETURN || key == VK_APPS || key == VK_TAB || key == VK_LEFT || key == VK_RIGHT)
+            if (key == 'F' || key == VK_RETURN || key == VK_APPS || key == VK_TAB ||
+                key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN)
                 input = menupresent::presentedMenu.Read();
         }
     };
@@ -6861,6 +6862,25 @@ namespace
             }
             // Tab and dismissal remain available on pages without controls.
             if (g_menuNavigation.Items().empty()) return;
+            // The logical grid includes returning tiles before they can be
+            // drawn. Resolve both selection and activation against the frame
+            // captured by this key, even if a newer bitmap has since arrived.
+            if (Grid(g_menuNavigation.page) && input.geometry && Grid(input.geometry->page))
+            {
+                const auto& frame = *input.geometry;
+                if (frame.page != g_menuNavigation.page || !frame.interactive ||
+                    (frame.page == Page::Favorites && frame.favorites != g_menuNavigation.favorites)) return;
+                const int dx = (key == VK_RIGHT) - (key == VK_LEFT);
+                const int dy = (key == VK_DOWN) - (key == VK_UP);
+                // Arrows on a scrolling grid can reveal an offscreen row.
+                if (!frame.layout.maxScroll || (!dx && !dy))
+                {
+                    const int index = g_menuHasSelection && (dx || dy)
+                        ? g_menuNavigation.MovedIndex(dx, dy) : g_menuNavigation.index;
+                    const auto* tile = frame.layout.Find(g_menuNavigation.Items()[index]);
+                    if (!tile || tile->index != index) return;
+                }
+            }
             if (key == 'F')
             {
                 // A prepared page can precede its first successful presentation.

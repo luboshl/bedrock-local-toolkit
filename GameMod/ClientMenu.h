@@ -387,23 +387,22 @@ namespace clientmenu
             }
         }
 
-        void Move(int horizontal, int vertical)
+        int MovedIndex(int horizontal, int vertical) const
         {
-            if (Items().empty()) return;
+            if (Items().empty()) return index;
             const int last = static_cast<int>(Items().size()) - 1;
             if (Grid(page) && vertical)
             {
-                if (index == 0) index = vertical > 0 ? 1 : 1 + (last - 1) / kHomeColumns * kHomeColumns;
-                else if (vertical > 0) index = index + kHomeColumns <= last ? index + kHomeColumns : 1;
-                else index = index > kHomeColumns ? index - kHomeColumns : 1 + (last - 1) / kHomeColumns * kHomeColumns;
+                const int bottom = 1 + (last - 1) / kHomeColumns * kHomeColumns;
+                if (index == 0) return vertical > 0 ? 1 : bottom;
+                if (vertical > 0) return index + kHomeColumns <= last ? index + kHomeColumns : 1;
+                return index > kHomeColumns ? index - kHomeColumns : bottom;
             }
-            else
-            {
-                const int delta = horizontal + vertical;
-                index = (index + delta + last + 1) % (last + 1);
-                if (Grid(page) && !index && last) index = delta > 0 ? 1 : last;
-            }
+            const int delta = horizontal + vertical;
+            const int next = (index + delta + last + 1) % (last + 1);
+            return Grid(page) && !next && last ? (delta > 0 ? 1 : last) : next;
         }
+        void Move(int horizontal, int vertical) { index = MovedIndex(horizontal, vertical); }
     };
 
     inline const wchar_t* Label(Control control)

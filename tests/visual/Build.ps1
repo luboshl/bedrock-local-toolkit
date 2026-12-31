@@ -27,6 +27,9 @@ if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bBl
     $options += '/DVISUAL_ICON_MENU'
     if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern 'kDefaultMenuDurationMs' -Quiet) {
         $options += '/DVISUAL_GRID_MOTION'
+        if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuPresent.h') -Pattern 'void AnchorGrid' -Quiet) {
+            $options += '/DVISUAL_GRID_COMMIT'
+        }
     }
     if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bPanelStrength\b' -Quiet) {
         $options += '/DVISUAL_LAYERED_BLUR'

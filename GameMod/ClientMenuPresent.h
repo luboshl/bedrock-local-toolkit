@@ -335,6 +335,7 @@ namespace clientmenu
                 visible_ = {};
                 shown_ = {};
                 firstShown_.reset();
+                gridId_ = 0;
                 return ++session_;
             }
 
@@ -412,6 +413,13 @@ namespace clientmenu
                 return firstShown_;
             }
 
+            void AnchorGrid(GridMotion& grid)
+            {
+                if (!grid.pending) return;
+                std::lock_guard lock(mutex_);
+                if (grid.pending == gridId_) grid.Confirm(gridStarted_);
+            }
+
             void Opening(Motion motion)
             {
                 std::lock_guard lock(mutex_);
@@ -443,6 +451,7 @@ namespace clientmenu
                 // Discard pending input and any completion already in flight.
                 visible_ = {};
                 firstShown_.reset();
+                gridId_ = 0;
                 pending_ = {};
                 last_ = menuSerial.load();
                 session = ++session_;
@@ -531,6 +540,17 @@ namespace clientmenu
                     {
                         handoff_ = {};
                         passive_.store(false);
+                        // Only the first visible foreground commit can start
+                        // this grid movement. A repaint must not reset its clock.
+                        if (const auto& state = rendered.bitmap->state)
+                        {
+                            const auto id = state->switches.grid.pending;
+                            if (id && id != gridId_)
+                            {
+                                gridId_ = id;
+                                gridStarted_ = now;
+                            }
+                        }
                         if (rendered.offset && slideId_ != rendered.bitmap->slide.start)
                         {
                             slideId_ = rendered.bitmap->slide.start;
@@ -556,6 +576,8 @@ namespace clientmenu
             }
             Motion opening_{};
             double slideId_ = -1, slideStarted_ = 0;
+            uint64_t gridId_ = 0;
+            double gridStarted_ = 0;
             std::atomic<bool> passive_{false};
             MenuInput visible_;
             MenuFrame shown_, handoff_, pending_;

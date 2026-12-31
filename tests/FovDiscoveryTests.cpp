@@ -4193,6 +4193,89 @@ namespace
         g_menuNavigation = {};
     }
 
+    void TestGridPresentationClock()
+    {
+        using namespace menupresent;
+        for (const auto source : {Page::Home, Page::Favorites})
+        {
+            constexpr int width = 1280, height = 720;
+            PresentedMenu presentation;
+            const auto session = presentation.Reset();
+            const auto destination = source == Page::Home ? Page::Favorites : Page::Home;
+            View view;
+            view.navigation.SetFavorites((1u << MenuDay) | (1u << MenuFps));
+            SwitchMotion motion;
+            const auto prepare = [&](Page page, double now)
+            {
+                view.navigation.Show(page);
+                presentation.AnchorGrid(motion.grid);
+                const bool moving = motion.Sample(view, now);
+                auto layout = GridLayout(Layout(width, height, view.navigation), view);
+                auto bitmap = std::make_shared<MenuPixels>();
+                bitmap->SetBlurMasks(layout, view);
+                bitmap->geometry = std::make_shared<MenuGeometry>(session, width, height, view,
+                    std::move(layout), HomeMotion{}, 0.f, true, nullptr);
+                bitmap->state = std::make_shared<MenuState>(MenuState{{view, 0, 0}, {}, motion, now, moving});
+                return MenuFrame{bitmap, 1, ++menuSerial};
+            };
+            const auto tile = [](const MenuFrame& frame)
+            {
+                return frame.bitmap->geometry->layout.Find(MenuFps)->rect;
+            };
+            const auto commit = [&](const MenuFrame& frame, double now)
+            {
+                Check(presentation.Complete(frame, S_OK, S_OK, true, now), "confirm grid frame");
+                const auto input = presentation.Read();
+                const auto rect = tile(frame);
+                const auto gear = Layout::Gear(rect, MenuFps);
+                const int x = int(gear.X + gear.Width / 2), y = int(gear.Y + gear.Height / 2);
+                const auto& masks = frame.bitmap->incomingBoxes;
+                bool matched = false;
+                for (UINT i = 0; i < masks.count; ++i)
+                    matched |= masks.shapes[i].rect.left == rect.X && masks.shapes[i].rect.top == rect.Y;
+                Check(matched && input.Hit(x, y, width, height) == input.geometry->layout.Find(MenuFps)->index &&
+                    input.GearAt(MenuFps, x, y), "grid blur and hit follow the committed gear");
+            };
+
+            const auto original = prepare(source, 0);
+            commit(original, 0);
+            const auto first = prepare(destination, 10);
+            presentation.Complete(first, S_OK, E_FAIL, true, 20);
+            presentation.Complete(first, S_OK, S_OK, false, 40);
+            presentation.Complete(first, E_FAIL, S_OK, true, 60);
+            const auto delayed = prepare(destination, 220);
+            Check(tile(first).Equals(tile(original)) && tile(delayed).Equals(tile(original)) && motion.grid.pending,
+                "a 200 ms delay and failed or passive presents cannot consume grid travel");
+            commit(delayed, 250);
+            Check(!presentation.Complete(first, S_OK, S_OK, true, 260), "ignore late first bitmap");
+            commit(prepare(destination, 250), 270);
+            const auto middle = prepare(destination, 327.5);
+            commit(middle, 330);
+            const auto endpoint = prepare(destination, 405);
+            const auto from = tile(original), half = tile(middle), to = tile(endpoint);
+            Check(!from.Equals(to) && std::abs(half.X - (from.X + to.X) / 2) < .01f &&
+                std::abs(half.Y - (from.Y + to.Y) / 2) < .01f && !view.movingTiles,
+                "the first confirmed destination anchors the full 155 ms grid movement");
+
+            // The newer endpoint was prepared but never shown. A queued
+            // reversal restores the displayed motion, just as AnimatePageChange does.
+            motion = presentation.Read().state->switches;
+            const auto reverse = prepare(source, 420);
+            const auto held = prepare(source, 620);
+            Check(tile(reverse).Equals(half) && tile(held).Equals(half) && motion.grid.pending,
+                "a delayed reversal starts from the displayed midpoint");
+            commit(held, 650);
+            const auto returning = prepare(source, 727.5);
+            commit(returning, 730);
+            Check(std::abs(tile(returning).X - (from.X + half.X) / 2) < .01f &&
+                std::abs(tile(returning).Y - (from.Y + half.Y) / 2) < .01f,
+                "the reverse movement has its own confirmed start");
+            const auto finish = prepare(source, 805);
+            commit(finish, 805);
+            Check(tile(finish).Equals(from) && !view.movingTiles, "the reversal reaches its original cell");
+        }
+    }
+
     void TestGridMotion()
     {
         for (const int width : {640, 1280, 2566})
@@ -4205,6 +4288,7 @@ namespace
             {
                 view.navigation.Show(page);
                 motion.Sample(view, now);
+                motion.grid.Confirm(now);
                 return GridLayout(Layout(width, height, view.navigation), view);
             };
             const auto home = sample(Page::Home, 0);
@@ -8560,6 +8644,7 @@ int wmain(int argc, wchar_t** argv)
         TestMenuTabsAndPacks();
         std::fputs("Running menu navigation and overlay tests\n", stderr);
         TestGridMotion();
+        TestGridPresentationClock();
         TestIconMenu();
         TestMenuReset();
         TestKeyPromptFade();

@@ -7450,7 +7450,10 @@ namespace
         // The worker prepares sharp artwork independently. Once committed,
         // sample the opening pose at Present cadence instead of the worker poll.
         menupresent::presentedMenu.Opening(!g_menuOpeningPending && opacity < 1 ? g_menuVisibility : Motion{});
-        const bool animate = now - g_menuFrameTime >= 8 && g_switchesMoving;
+        // A delayed Present must still see the initial tile positions.
+        // Other dirty events may repaint them while the grid clock waits.
+        menupresent::presentedMenu.AnchorGrid(g_switchMotion.grid);
+        const bool animate = now - g_menuFrameTime >= 8 && g_switchesMoving && !g_switchMotion.grid.pending;
         g_menuDirty |= animate;
         g_menuDirty |= AdvanceMenuScroll(now);
         AdvanceToast(now, opacity);

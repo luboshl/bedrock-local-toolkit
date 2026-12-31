@@ -4,6 +4,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -326,6 +327,16 @@ namespace clientmenu
         std::optional<Page> page;
         TilePositions source{}, displayed{};
         Motion travel{};
+        // Several bitmaps can be prepared for one destination. Give each
+        // change its own identity, even when reversing to the previous tab.
+        uint64_t pending = 0;
+
+        void Confirm(double now)
+        {
+            if (!pending) return;
+            travel.start = now;
+            pending = 0;
+        }
 
         bool Sample(View& view, double now)
         {
@@ -337,11 +348,13 @@ namespace clientmenu
             }
             if (page && next != *page)
             {
+                static std::atomic<uint64_t> nextId{};
+                pending = ++nextId;
                 source = displayed;
-                travel = {1, 0, now, 155};
+                travel = {1, 0, 0, 155};
             }
             page = next;
-            const float remaining = travel.At(now);
+            const float remaining = pending ? 1.f : travel.At(now);
             displayed = {};
             int index = 0;
             for (const auto key : view.navigation.Items())

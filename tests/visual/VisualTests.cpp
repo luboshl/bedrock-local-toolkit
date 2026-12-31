@@ -583,6 +583,9 @@ namespace
             else if (scene == L"binding") view.values[ActivationKey] = L"J";
             else view.enabled[MenuZoom] = false;
             motion.Sample(view, 0);
+#ifdef VISUAL_GRID_COMMIT
+            motion.grid.Confirm(0);
+#endif
             motion.Sample(view, t * 155);
         }
 #ifdef VISUAL_LAYERED_BLUR

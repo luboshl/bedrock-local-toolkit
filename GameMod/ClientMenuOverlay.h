@@ -291,13 +291,14 @@ namespace clientmenu
         // geometry without granting input or advancing the foreground clocks.
         template<typename Snapshot, typename Eligible>
         bool Refresh(HWND game, const Painter& painter, Snapshot snapshot, float scroll,
-            bool revealSelection, Eligible eligible, int blur, const NoticeSample& notice = {}, SIZE layoutSize = {})
+            bool revealSelection, Eligible eligible, int blur, const NoticeSample& notice = {}, SIZE layoutSize = {}, int panel = 0, int rows = 0)
         {
             DpiScope dpi(game);
             POINT origin{};
             SIZE size{};
             if (!dpi.previous || !shown_ || !Bounds(game, origin, size) || !eligible()) return false;
-            if (!dirty_ && size.cx == painted_.cx && size.cy == painted_.cy && shown_->blur == blur)
+            if (!dirty_ && size.cx == painted_.cx && size.cy == painted_.cy && shown_->blur == blur &&
+                shown_->panel == panel && shown_->rows == rows)
                 return Present(game, shown_, opacity_, offset_, eligible, notice) == S_OK;
             try
             {
@@ -305,6 +306,8 @@ namespace clientmenu
                 raster->width = size.cx;
                 raster->height = size.cy;
                 raster->blur = float(blur);
+                raster->panel = float(panel);
+                raster->rows = float(rows);
                 raster->pose = shown_->pose;
                 raster->bgra.resize(size_t(size.cx) * size.cy * 4);
                 // Match PublishClientMenu: reveal keyboard selection on a

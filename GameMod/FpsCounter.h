@@ -183,7 +183,7 @@ namespace fpscounter
     }
 
     inline bool CenterText(uint32_t* pixels, LONG width, LONG height, SIZE& panel,
-        LONG padding, int samples = 1, LONG vertical = -1, RECT ink = {})
+        LONG padding, int samples = 1, LONG vertical = -1, RECT ink = {}, LONG accentStart = LONG_MAX)
     {
         if (IsRectEmpty(&ink)) ink = InkBounds(pixels, width, height);
         if (IsRectEmpty(&ink)) return false;
@@ -205,8 +205,12 @@ namespace fpscounter
                         total += pixels[(ink.top + y * samples + dy) * width + ink.left + x * samples + dx] & 255;
                 // Snap the pixel font to the device grid. Keep whole strokes
                 // opaque instead of blending a supersampled edge into the panel.
-                pixels[y * width + x] = Pixel(samples == 1 ? BYTE(total) :
-                    BYTE(total * 2 >= 255u * samples * samples ? 255 : 0));
+                const BYTE coverage = samples == 1 ? BYTE(total) :
+                    BYTE(total * 2 >= 255u * samples * samples ? 255 : 0);
+                auto color = Pixel(coverage);
+                if (ink.left + x * samples >= accentStart)
+                    color = (color & 0xFF0000FF) | ((coverage * 191u / 255u) << 8);
+                pixels[y * width + x] = color;
             }
         if (samples > 1)
         {
@@ -369,7 +373,14 @@ namespace fpscounter
                         if (!present(reserved, right, pixels, width, true)) return false;
                     }
                     if (labels.fps.empty()) return true;
-                    if (!CenterText(pixels, width, rows, left, fpsX, scale, fpsY, fpsInk)) return false;
+                    // Preserve the single glyph run and all of its bearings.
+                    // Measure through the colon in the font used for this mask.
+                    const auto previous = SelectObject(dc, scale == 1 ? fpsFont : font);
+                    SIZE prefix{};
+                    const bool measured = GetTextExtentPoint32W(dc, L"FPS:", 4, &prefix) != FALSE;
+                    SelectObject(dc, previous);
+                    if (!measured || !CenterText(pixels, width, rows, left, fpsX, scale, fpsY, fpsInk,
+                        padding + prefix.cx)) return false;
                     return present(PanelRect(client, left.cx, left.cy, dpi, position, both ? &reserved : nullptr),
                         left, pixels, width, false);
                 }

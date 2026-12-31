@@ -44,8 +44,9 @@ namespace clientmenu
             const float center = row.Y + h / 2;
             thumb = h * (38.f / 82);
             float limit = right;
+            if (control == ResetSettings) return;
             const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov ||
-                control == UseCustomKey || control == AutoReqEnabled || control == BlurEnabled;
+                control == UseCustomKey || control == AutoReqEnabled;
             if (!switchOnly)
             {
                 const bool key = control == SneakKey || control == ActivationKey || control == OpenKey || control == MainColor;
@@ -61,7 +62,7 @@ namespace clientmenu
             }
             if (switchOnly || RowSwitch(control) != control)
             {
-                toggle = Square(row, limit);
+                toggle = Square(row, switchOnly ? row.GetRight() - h * (18.f / 82) : limit);
                 limit = toggle.X - gap;
             }
             label = {row.X, row.Y, limit - row.X, h};
@@ -115,8 +116,8 @@ namespace clientmenu
         static Gdiplus::RectF Gear(const Gdiplus::RectF& rect, Control)
         {
             const float h = rect.Height;
-            return {rect.GetRight() - 1.65f * h,
-                rect.Y + .18f * h, .64f * h, .64f * h};
+            return {rect.GetRight() - h * (139.f/86),
+                rect.Y + h * (18.f/86), h * (50.f/86), h * (50.f/86)};
         }
         int TabAt(float x, float y) const
         {
@@ -212,7 +213,9 @@ namespace clientmenu
                 const float y = top + visualRows[i] * rowPitch - offset;
                 if (y + rowHeight <= viewport.Y + .001f || y >= viewport.GetBottom() - .001f)
                     continue;
-                items.push_back({control, RectF(x, y, cellWidth, rowHeight), i});
+                const float boxWidth = control == ResetSettings ?
+                    rowHeight * (nav.page == Page::General ? 6.4f : 4.55f) : cellWidth;
+                items.push_back({control, RectF(x + (cellWidth - boxWidth) / 2, y, boxWidth, rowHeight), i});
             }
         }
 
@@ -269,33 +272,38 @@ namespace clientmenu
     {
         Navigation navigation;
         unsigned mainColor = kDefaultMainColor;
+        float gear[Settings + 1]{};
+        std::optional<float> star;
+        bool confirmReset = false;
         std::wstring toast;
         float toastOpacity = 0;
         float scale[Settings + 1]{};
-        float progress[BlurStrength + 1]{};
-        std::optional<float> sliderPosition[BlurStrength + 1];
+        float progress[ResetSettings + 1]{};
+        std::optional<float> sliderPosition[ResetSettings + 1];
         std::optional<Control> dragging;
         float DisplayProgress(Control key) const { return sliderPosition[key].value_or(progress[key]); }
         std::optional<float> tabWeight[3];
-        float valueScale[BlurStrength + 1]{};
-        std::wstring values[BlurStrength + 1];
-        bool enabled[BlurStrength + 1]{};
-        std::optional<float> switchPosition[BlurStrength + 1];
+        float valueScale[ResetSettings + 1]{};
+        std::wstring values[ResetSettings + 1];
+        bool enabled[ResetSettings + 1]{};
+        std::optional<float> switchPosition[ResetSettings + 1];
     };
 
     struct SwitchMotion
     {
-        std::optional<Motion> positions[BlurStrength + 1];
+        std::optional<Motion> positions[ResetSettings + 1];
 
-        std::optional<Motion> tabs[3];
-        std::wstring lastValue[BlurStrength + 1];
-        Motion valuePulse[BlurStrength + 1];
-        std::optional<Motion> sliders[BlurStrength + 1];
+        std::optional<Motion> tabs[3], stars[Settings + 1];
+        std::wstring lastValue[ResetSettings + 1];
+        Motion valuePulse[ResetSettings + 1];
+        std::optional<Motion> sliders[ResetSettings + 1];
 
         // A closing bitmap holds the last sampled position. On reversal,
         // resume the same easing curve without spending time behind the fade.
         void Resume(double sampledAt, double now)
         {
+            for (auto& star : stars)
+                if (star) star->start += now - sampledAt;
             for (auto& tab : tabs)
                 if (tab) tab->start += now - sampledAt;
             for (auto& pulse : valuePulse) pulse.start += now - sampledAt;
@@ -346,9 +354,21 @@ namespace clientmenu
                 view.switchPosition[key] = position->At(now);
                 moving |= view.switchPosition[key] != target;
             }
-            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, UseCustomKey, AutoReqEnabled, BlurEnabled})
+            for (auto* layer : {&view, outgoing})
             {
-                const auto page = control == BlurEnabled ? Page::General : control == MenuNametagHud ? Page::Nametag :
+                if (!layer) continue;
+                const auto module = Module(layer->navigation.page);
+                if (module == Settings) continue;
+                auto& star = stars[module];
+                const float target = view.navigation.Favorite(module) ? 1.f : 0.f;
+                if (!star) star = Motion{target, target};
+                star->Animate(target, now, 120);
+                layer->star = star->At(now);
+                moving |= layer->star != target;
+            }
+            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, UseCustomKey, AutoReqEnabled, BlurEnabled, PanelEnabled, BoxEnabled})
+            {
+                const auto page = (control == BlurEnabled || control == PanelEnabled || control == BoxEnabled) ? Page::General : control == MenuNametagHud ? Page::Nametag :
                     control == UseCustomKey ? Page::Sneak : control == AutoReqEnabled ? Page::AutoReq : Page::Zoom;
                 auto* layer = view.navigation.page == page ? &view : outgoing;
                 auto& position = positions[control];
@@ -655,14 +675,15 @@ namespace clientmenu
             {
                 return square(rect, view.switchPosition[key].value_or(view.enabled[key] ? 1.f : 0.f));
             };
-            auto headerButton = [&](RectF rect, int icon, Color color)
+            auto headerButton = [&](RectF rect, int icon, Color color, float weight = 1.f)
             {
-                box(rect, rect.Height * .38f, Color(alpha(46),255,255,255));
+                box(rect, rect.Height * .38f, Color(alpha(46 * weight),255,255,255));
                 GraphicsPath outline;
                 Rounded(outline, rect, rect.Height * .38f);
-                Pen pen(Color(alpha(105), 255,255,255), rect.Height * .05f);
+                Pen pen(Color(alpha(105 * weight), 255,255,255), rect.Height * .05f);
                 graphics.DrawPath(&pen, &outline);
-                rect.Inflate(-rect.Width * .15f, -rect.Height * .15f);
+                const float inset = rect.Width * (icon == 4 ? .07f : .15f);
+                rect.Inflate(-inset, -inset);
                 Icon(graphics, icon, rect, color);
             };
             auto rowBox = [&](RectF rect) { box(rect, rect.Height * .33f, controlFill); };
@@ -682,7 +703,10 @@ namespace clientmenu
                         text(name, layout.title, layout.fontSize * 3.2f, StringAlignmentCenter, white, Type::Heading);
                         headerButton(rect, 3, white);
                         if (heading != Settings)
-                            headerButton(layout.favorite, 1, view.navigation.Favorite(heading) ? Color(alpha(255),0,191,255) : white);
+                        {
+                            const float t = view.star.value_or(view.navigation.Favorite(heading) ? 1.f : 0.f);
+                            headerButton(layout.favorite, 1, Color(alpha(255), BYTE(255 * (1-t)), BYTE(255 - 64*t), 255));
+                        }
                     }
                     if (!Grid(page) || layout.maxScroll)
                         graphics.SetClip(layout.viewport, CombineModeIntersect);
@@ -697,8 +721,7 @@ namespace clientmenu
                     if (Configurable(item.control))
                     {
                         auto gear = Layout::Gear(rect, item.control);
-                        gear.Inflate(-gear.Width * .11f, -gear.Height * .11f);
-                        Icon(graphics, 4, gear, white);
+                        headerButton(gear, 4, white, view.gear[item.control]);
                     }
                     rect.Width -= h * 2.05f;
                     const auto& status = view.values[item.control];
@@ -715,6 +738,14 @@ namespace clientmenu
                 else
                 {
                     rowBox(rect);
+                    if (item.control == ResetSettings)
+                    {
+                        const auto label = view.navigation.page != Page::General ? L"RESET SETTINGS" :
+                            view.confirmReset ? L"CONFIRM RESET ALL" : L"RESET ALL SETTINGS";
+                        rect.Inflate(-rect.Height * .25f, 0);
+                        text(label, rect, rect.Height * .49f, StringAlignmentCenter, white);
+                        continue;
+                    }
                     const RowParts parts(rect, item.control, view.values[item.control].size());
                     const auto label = parts.toggle.IsEmptyArea() ? white : indicator(parts.toggle, RowSwitch(item.control));
                     const auto parent = Dependency(item.control);
@@ -777,11 +808,31 @@ namespace clientmenu
                 else graphics.ResetClip();
                 const auto& bar = layout.bar;
                 const float h = layout.toastHeight;
-                const float width = (std::min)(layout.panel.Width, h * (.42f * view.toast.size() + 1.2f));
-                RectF toast(bar.X + (bar.Width - width)/2, (bar.Y-h)/2, width, h);
-                box(toast, h/2, Color(alpha(210 * view.toastOpacity),0,0,0));
-                toast.Inflate(-h * .38f, 0);
-                text(view.toast, toast, h * .58f, StringAlignmentCenter, Color(alpha(255 * view.toastOpacity),255,255,255));
+                const size_t split = view.toast == L"Press a key" ? 8 :
+                    view.toast.size() >= 9 && view.toast.compare(view.toast.size()-9, 9, L"FAVORITES") == 0 ? view.toast.size() - 9 : view.toast.size();
+                const auto prefix = view.toast.substr(0, split);
+                const auto emphasis = view.toast.substr(split);
+                const float size = h * .61f;
+                const auto measure = [&](const std::wstring& value)
+                {
+                    GraphicsPath path;
+                    if (value.empty()) return 0.f;
+                    path.AddString(value.c_str(), -1, menuFont_.get(), menuStyle_, size, PointF(0, 0), nullptr);
+                    RectF ink;
+                    path.GetBounds(&ink);
+                    return ink.Width;
+                };
+                const float left = measure(prefix), right = measure(emphasis), gap = right ? h * .17f : 0;
+                const float width = (std::min)(layout.panel.Width, left + gap + right + h * .6f);
+                RectF toast(bar.X + (bar.Width - width)/2, (bar.Y-h)/2 + h * .18f * (1-view.toastOpacity), width, h);
+                box(toast, h/2, Color(alpha(184 * view.toastOpacity),0,0,0));
+                toast.Inflate(-h * .3f, 0);
+                const BYTE a = alpha(255 * view.toastOpacity);
+                if (right) toast.Width = left;
+                text(prefix, toast, size, StringAlignmentCenter, Color(a,255,255,255));
+                toast.X += left + gap;
+                toast.Width = right;
+                text(emphasis, toast, size, StringAlignmentCenter, Color(a,0,191,255));
             }
         }
 
@@ -820,11 +871,8 @@ namespace clientmenu
                         const float light = .28f * falloff * falloff + .26f *
                             std::clamp(1.5f + distance / (radius * .07f), 0.f, 1.f);
                         const float cover = (std::min)(1.f, .5f - distance);
-                        const auto tint = [light, cover](float channel, float outer = 0.f)
-                        {
-                            return ARGB(cover * (channel + (255 - channel) * light) + (1-cover) * outer + .5f);
-                        };
-                        return tint(40, 41) << 24 | tint(8) << 16 | tint(27) << 8 | tint(40);
+                        const auto white = ARGB(cover * 255 * light + .5f);
+                        return ((white + ARGB((1-cover) * 41 + .5f)) << 24) | (white * 0x010101);
                     }
                     if (distance <= -.5f) return panelAlpha * 0x01010101;
                     const float glow = (notice ? .395f : .16f) * GlowProfile(distance, glowWidth);

@@ -4944,6 +4944,23 @@ namespace
         return true;
     }
 
+    template<class Allowed>
+    bool ObserveModuleShortcut(DWORD vk, bool down, bool up, Allowed allowed)
+    {
+        if (!down && !up) return false;
+        const int tab = g_tabListReady && g_zoomConfig.tabList.enabled ? g_zoomConfig.tabList.key : 0;
+        for (const int key : {g_zoomConfig.zoomKey, g_zoomConfig.nametagKey, g_zoomConfig.alwaysDayKey,
+            g_zoomConfig.fullBrightKey, g_zoomConfig.exitKey, tab})
+        {
+            if (!key || vk != static_cast<DWORD>(key)) continue;
+            const bool active = allowed();
+            ObserveShortcut(key, down, active);
+            if (key == tab) WakeZoomWorker();
+            return active;
+        }
+        return false;
+    }
+
     LRESULT CALLBACK ZoomKeyboardHookProc(int code, WPARAM message, LPARAM data)
     {
         if (code == HC_ACTION && data != 0)
@@ -4963,20 +4980,10 @@ namespace
             const bool menuCaptured = CaptureMenuKey(*keyboard, keyDown, keyUp);
             if (keyboard->vkCode == VK_ESCAPE && keyDown) g_pendingZoomPress = {};
             const bool neededRelease = ShortcutNeedsRelease(static_cast<int>(keyboard->vkCode));
-            bool shortcutsAllowed = false;
             if (keyboard->vkCode == static_cast<DWORD>(g_zoomConfig.zoomKey) && keyUp && neededRelease)
                 InterlockedExchange(&g_zoomReleasePassPending, kZoomReleasePassAll);
-            for (const int key : {g_zoomConfig.zoomKey, g_zoomConfig.nametagKey, g_zoomConfig.alwaysDayKey,
-                g_zoomConfig.fullBrightKey, g_zoomConfig.exitKey, g_zoomConfig.tabList.key})
-            {
-                if (keyboard->vkCode == static_cast<DWORD>(key) && (keyDown || keyUp))
-                {
-                    shortcutsAllowed = ModuleShortcutsAllowed(g_trackedGameWindow);
-                    ObserveShortcut(key, keyDown, shortcutsAllowed);
-                    if (key == g_zoomConfig.tabList.key && g_zoomConfig.tabList.enabled) WakeZoomWorker();
-                    break;
-                }
-            }
+            const bool shortcutsAllowed = ObserveModuleShortcut(keyboard->vkCode, keyDown, keyUp,
+                [] { return ModuleShortcutsAllowed(g_trackedGameWindow); });
             if (newExitPress && !neededRelease && shortcutsAllowed)
             {
                 g_pendingDetach = true;
@@ -7538,6 +7545,19 @@ namespace
             return allowed && held && !ShortcutNeedsRelease(key);
         }
 
+        template<class Sample, class Render, class Eligible>
+        void Refresh(UINT width, UINT height, Sample sample, Render render, Eligible eligible)
+        {
+            tablist::List current;
+            if (!sample(current) || !eligible()) return Hide();
+            if (frame && frame->screenWidth == width && frame->screenHeight == height && current == last) return;
+            auto painted = render(current);
+            if (!painted || !eligible()) return Hide();
+            last = std::move(current);
+            frame = std::move(painted);
+            std::atomic_store(&menupresent::tabPixels, frame);
+        }
+
         void Update(HWND game, bool gameplay, ULONGLONG now)
         {
             const auto& settings = g_zoomConfig.tabList;
@@ -7552,15 +7572,14 @@ namespace
             if (now < next) return;
             next = now + 33;
             RECT client{};
-            tablist::List current;
-            if (!GetClientRect(game, &client) || !tablist::Snapshot(settings, current)) return Hide();
-            if (frame && frame->screenWidth == UINT(client.right) && frame->screenHeight == UINT(client.bottom) &&
-                current == last) return;
-            auto painted = tablist::Paint(current, settings, g_menuPainter.PixelFont(), client.right, client.bottom);
-            if (!painted || !MenuFocused(game) || !(GetAsyncKeyState(key) & 0x8000)) return Hide();
-            last = std::move(current);
-            frame = std::move(painted);
-            std::atomic_store(&menupresent::tabPixels, frame);
+            if (!GetClientRect(game, &client)) return Hide();
+            Refresh(client.right, client.bottom,
+                [&](tablist::List& data) { return tablist::Snapshot(settings, data); },
+                [&](const tablist::List& data) {
+                    return tablist::Paint(data, settings, g_menuPainter.PixelFont(), client.right, client.bottom);
+                },
+                [&] { return MenuFocused(game) && (GetAsyncKeyState(key) & 0x8000) &&
+                    !(GetAsyncKeyState(VK_MENU) & 0x8000) && !menupresent::drawing.load(); });
         }
     };
 

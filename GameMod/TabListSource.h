@@ -129,6 +129,12 @@ namespace tablist
                 count > 0 && count <= 4096 && LocalId(client, local);
         }
 
+        bool SameOwner(const Source& other) const
+        {
+            return level == other.level && levelGuard == other.levelGuard && map == other.map &&
+                mapGuard == other.mapGuard && head == other.head && local == other.local;
+        }
+
         bool Copy(const Settings& settings, List& list) const
         {
             list = {};
@@ -165,15 +171,43 @@ namespace tablist
         }
     };
 
+    // A join or leave can race either traversal. Retry once within this refresh,
+    // but never carry a sample across changes of world, player or screen.
+    template<class Copy, class Current>
+    bool StableSnapshot(uintptr_t client, List& output, Copy copy, Current current)
+    {
+        Source before;
+        if (!before.Open(client)) return false;
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            List sample, check;
+            Source middle, after;
+            const bool copied = copy(before, sample);
+            if (!middle.Open(client) || !before.SameOwner(middle) || !current()) return false;
+            if (!copied || before.count != middle.count)
+            {
+                before = middle;
+                continue;
+            }
+
+            // The first 64 rows can be identical even when the tail changed.
+            const bool checked = copy(middle, check);
+            if (!after.Open(client) || !middle.SameOwner(after) || !current()) return false;
+            if (checked && middle.count == after.count && sample == check)
+            {
+                output = std::move(sample);
+                return true;
+            }
+            before = after;
+        }
+        return false;
+    }
+
     inline bool Snapshot(const Settings& settings, List& output)
     {
         const auto client = screens::client.load();
-        Source first, second;
-        List check;
-        return first.Open(client) && first.Copy(settings, output) && second.Open(client) &&
-            first.level == second.level && first.levelGuard == second.levelGuard &&
-            first.map == second.map && first.mapGuard == second.mapGuard && first.head == second.head &&
-            first.local == second.local && first.count == second.count && second.Copy(settings, check) &&
-            output == check && client == screens::client.load() && screens::AllowsShortcuts();
+        return StableSnapshot(client, output,
+            [&](const Source& source, List& list) { return source.Copy(settings, list); },
+            [&] { return client == screens::client.load() && screens::AllowsShortcuts(); });
     }
 }

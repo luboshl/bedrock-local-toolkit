@@ -21,7 +21,7 @@ The entry's shared skin at +A0/+A8 comes from `3B14E29`. The first image in the 
 
 ## Runtime boundaries and verification
 
-[TabListSource.h](../GameMod/TabListSource.h) copies bounded data through the existing checked in-process reader. It checks linked-list consistency, duplicate UUIDs, UTF-8 strings and lifetime flags. It samples twice and compares the owner identities, count and display data. This reduces exposure to transitions without taking a game lock. A mismatch hides the panel until the next consistent sample. The sanity limit is 4,096 entries. The reader copies display data for up to 64 players. No session data is written to disk.
+[TabListSource.h](../GameMod/TabListSource.h) copies bounded data through the existing checked in-process reader. It checks linked-list consistency, duplicate UUIDs, UTF-8 strings and lifetime flags. It compares two copies and rechecks the owner and full count after each traversal, including when only the first 64 players fit. A membership change or inconsistent copy triggers one immediate retry in the same world. The worker replaces the displayed frame only after a coherent result. An owner or screen change, lost eligibility or a second failure hides the panel. This limits races without taking a game lock. The sanity limit is 4,096 entries. The reader copies display data for up to 64 players. No session data is written to disk.
 
 The worker samples at intervals of at least 33 ms while held. It regenerates the bitmap only on relevant changes. The existing DXGI callback checks the foreground game, screen state, activation key and Alt before compositing. Release requires no further roster sample. No additional key capture, packet observation or game object writes are involved.
 

@@ -787,6 +787,91 @@ namespace
         string(first+0x38, "New player");
         Check(source.Open(client) && source.Copy({}, list) && list.count == 2 &&
             list.players[0].name == L"New player" && list.players[1].local, "rejoining rebuilds the list");
+
+        // Keep a visible frame while changing the real reader's synthetic map.
+        // Changes beyond row 64 leave the entire visible prefix and its links intact.
+        TabOverlay panel;
+        const auto published = [] { return std::atomic_load(&menupresent::tabPixels); };
+        const auto populate = [&](size_t count)
+        {
+            const uintptr_t base = start + 0x6800;
+            put(map+16, count);
+            put(head, base);
+            put(head+8, base + (count-1)*0x100);
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto node = base + i*0x100;
+                const tablist::Id id = i ? tablist::Id{i, 5} : self;
+                put(node, i+1 == count ? head : node+0x100);
+                put(node+8, i ? node-0x100 : head);
+                put(node+16, id);
+                put(node+40, id);
+                string(node+0x38, ("Player"+std::to_string(i)).c_str());
+            }
+        };
+        bool eligible = true;
+        int copies = 0, renders = 0;
+        const auto refresh = [&](auto inject)
+        {
+            const auto prior = published();
+            copies = renders = 0;
+            panel.Refresh(1280, 720, [&](tablist::List& data) {
+                return tablist::StableSnapshot(client, data, [&](const tablist::Source& view, tablist::List& rows) {
+                    Check(published() == prior, "sampling never clears or replaces the held panel");
+                    ++copies;
+                    inject(copies, false);
+                    const bool copied = view.Copy({}, rows);
+                    inject(copies, true);
+                    return copied;
+                }, [&] { return eligible; });
+            }, [&](const tablist::List&) {
+                Check(published() == prior, "the previous frame stays published until the new one is ready");
+                ++renders;
+                auto image = std::make_shared<tablist::Frame>();
+                image->screenWidth = 1280;
+                image->screenHeight = 720;
+                return image;
+            }, [&] { return eligible; });
+        };
+        const auto verify = [&](size_t count)
+        {
+            Check(published() && published() == panel.frame && renders == 1 && panel.last.count == count &&
+                panel.last.players.size() == (std::min)(count, size_t(64)), "publish one coherent roster and full count");
+            for (size_t i = 0; i < panel.last.players.size(); ++i)
+                Check(panel.last.players[i].name == L"Player"+std::to_wstring(i) &&
+                    panel.last.players[i].local == (i == 0), "publication uses the new rows without stale entries");
+        };
+        const auto stable = [](int, bool) {};
+        populate(8);
+        refresh(stable);
+        verify(8);
+        for (const size_t count : {9, 8})
+        {
+            refresh([&](int read, bool after) { if (read == 1 && after) populate(count); });
+            Check(copies == 3, "one immediate retry after joining or leaving between traversals");
+            verify(count);
+        }
+        populate(65);
+        refresh(stable);
+        verify(65);
+        for (const size_t count : {66, 65})
+        {
+            refresh([&](int read, bool after) { if (read == 2 && !after) populate(count); });
+            Check(copies == 4, "tail membership changed after the second count read");
+            verify(count);
+        }
+        refresh([&](int read, bool after) { if (read == 2 && after) put(holder+8, guard); });
+        Check(copies == 2 && !published() && !renders, "changed owner after final traversal fails closed");
+        put(holder+8, mapGuard);
+        refresh(stable);
+        verify(65);
+        refresh([&](int read, bool after) { if (after) populate(read == 1 ? 66 : 65); });
+        Check(copies == 2 && !published() && !renders, "persistent instability hides the panel after one retry");
+        refresh(stable);
+        verify(65);
+        refresh([&](int, bool after) { if (after) eligible = false; });
+        Check(copies == 1 && !published() && !renders, "lost eligibility never retries or retains an old frame");
+
         put(entity, 0x40000);
         Check(!source.Open(client), "stale entity generation rejected");
         put(entity, 0);
@@ -819,6 +904,20 @@ namespace
         g_menuNavigation.index = int(std::find(home.begin(), home.end(), MenuTabList) - home.begin());
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.tabList.enabled &&
             g_zoomConfig.tabList.key == VK_TAB, "Tab List is opt-in");
+        int checks = 0;
+        const auto sendPress = [&](int key)
+        {
+            for (const bool down : {true, true, false})
+                ObserveModuleShortcut(key, down, !down, [&] { ++checks; return true; });
+        };
+        g_tabListReady = true;
+        sendPress(VK_TAB);
+        Check(!checks, "disabled Tab List skips eligibility checks for down, repeat and release");
+        g_tabListReady = false;
+        g_zoomConfig.tabList.enabled = true;
+        sendPress(VK_TAB);
+        Check(!checks, "unavailable Tab List skips eligibility checks even with saved enablement");
+        g_zoomConfig.tabList.enabled = false;
         ActivateMenuControl(MenuTabList);
         Check(!g_zoomConfig.tabList.enabled, "unsupported builds cannot enable Tab List");
         g_tabListReady = true;
@@ -830,6 +929,16 @@ namespace
         Check(g_menuEditing, "Tab List rejects an existing shortcut");
         EditMenuValue(TabKey, 'P');
         Check(!g_menuEditing && MenuView().values[TabKey] == L"P", "Tab List accepts an unused binding");
+        sendPress(VK_TAB);
+        Check(!checks, "the previous Tab List key no longer queries gameplay");
+        sendPress('P');
+        Check(checks == 3, "the enabled remapped key checks gameplay");
+        const int zoomKey = std::exchange(g_zoomConfig.zoomKey, VK_TAB);
+        g_tabListReady = false;
+        sendPress(VK_TAB);
+        Check(checks == 6, "another shortcut rebound to Tab still checks gameplay");
+        g_tabListReady = true;
+        g_zoomConfig.zoomKey = zoomKey;
         Check(!SaveMenuNumber(TabRows, 9) && !SaveMenuNumber(TabText, 18.5) &&
             SaveMenuNumber(TabRows, 5) && SaveMenuNumber(TabText, 28) && SaveMenuNumber(TabAvatar, 35) &&
             SaveMenuNumber(TabX, 10) && SaveMenuNumber(TabY, 20) && SaveMenuNumber(TabScale, 110) &&

@@ -308,7 +308,6 @@ namespace clientmenu
                 raster->blur = float(blur);
                 raster->panel = float(panel);
                 raster->rows = float(rows);
-                raster->pose = shown_->pose;
                 raster->bgra.resize(size_t(size.cx) * size.cy * 4);
                 // Match PublishClientMenu: reveal keyboard selection on a
                 // real layout change only. A wheel can scroll it offscreen.

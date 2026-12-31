@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'Home', 'Player', 'Home-Scroll', 'Sneak', 'Auto-Req', 'Tab-List', 'Tab-Settings', 'Tab-Custom', 'Tab-Favorites', 'Navigation', 'Packs', 'Packs-Invalid', 'Gear', 'Favorite', 'Confirm', 'Menu-Only', 'Boxes-Only', 'Background-Only', 'Module-Toggle', 'Binding', 'General', 'Main-Color', 'Zoom', 'Zoom-Bottom', 'Fps', 'Nametag',
+    [ValidateSet('All', 'Home', 'Player', 'Home-Scroll', 'Sneak', 'Auto-Req', 'Tab-List', 'Tab-Settings', 'Tab-Custom', 'Tab-Favorites', 'Navigation', 'Navigation-Back', 'Packs', 'Packs-Invalid', 'Gear', 'Favorite', 'Confirm', 'Menu-Only', 'Boxes-Only', 'Background-Only', 'Module-Toggle', 'Binding', 'General', 'Main-Color', 'Zoom', 'Zoom-Bottom', 'Fps', 'Nametag',
         'Hover', 'Press', 'Scroll', 'Drag', 'Open', 'Open-Press', 'Close', 'Suspend', 'Background', 'Slide', 'Return', 'Switch',
         'Started', 'Closing', 'Notice-Menu', 'Hud-Open', 'Hud-Close', 'Fov-Only', 'Fps-Only', 'Hud-Large', 'Zoom-In', 'Zoom-Out', 'Zoom-Partial', 'Zoom-Deep', 'Zoom-Linear', 'Zoom-Gentle', 'Zoom-Strong', 'Zoom-Wheel', 'Hud-Dpi', 'Zoom-Switches', 'Fps-Position')]
     [string]$Scene = 'All',
@@ -58,7 +58,8 @@ finally {
     $env:LIB = $previousLib
 }
 Write-Host "D3D12 WARP $Width x $Height, source $source"
-& $exe $Width $Height $Blur $Frames $Tolerance $outDir "$Baseline" "$Background" $Scene.ToLowerInvariant() $avatar "$font" "$title"
+$level = if ($PSBoundParameters.ContainsKey('Blur')) { $Blur } else { -1 }
+& $exe $Width $Height $level $Frames $Tolerance $outDir "$Baseline" "$Background" $Scene.ToLowerInvariant() $avatar "$font" "$title"
 $result = $LASTEXITCODE
 if ($result -notin 0, 1) { throw "Visual rendering failed ($result)." }
 $images = @(Get-ChildItem -LiteralPath $outDir -File | Where-Object Name -Match '^[a-z0-9-]+\.png$' |

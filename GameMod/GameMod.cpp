@@ -190,6 +190,7 @@ namespace
         float Maximum() const { return originalValue > 0 ? originalValue : kZoomMaximumFov; }
         float startScale = 1;
         bool easeOut = true;
+        bool projectedKey = false;
         float easeOutStrength = zoom::motion::kDefaultStrength;
         float transitionStartValue = 0.0f;
         float transitionTargetValue = 0.0f;
@@ -314,6 +315,9 @@ namespace
         const double range = double(zoom.transitionTargetValue) - zoom.transitionStartValue;
         zoom.initialSlope = !wheel || range == 0 ? 0 :
             std::clamp(velocity * zoom.transitionDurationMs / range, 0., 4.);
+        // Equal angular steps near the narrower endpoint move the image
+        // farther. Pair key presses and their releases in log magnification.
+        zoom.projectedKey = press || (transition == ZoomTransition::Restore && zoom.transition == ZoomTransition::Preset);
         zoom.transition = transition;
         zoom.firstWritePending = true;
         zoom.transitionStartedAt = startedAt;
@@ -327,7 +331,7 @@ namespace
         if (elapsedMs <= 0) return zoom.transitionStartValue;
 
         const double eased = SampleZoomCurve(zoom, elapsedMs / zoom.transitionDurationMs).progress;
-        const float sample = zoom.easeOut ?
+        const float sample = zoom.easeOut && !zoom.projectedKey ?
             zoom::motion::AngularFov(zoom.transitionStartValue, zoom.transitionTargetValue, eased) :
             zoom::motion::ProjectedFov(zoom.transitionStartProjection, zoom.transitionTargetProjection, eased);
         // Keep the exact endpoint for the deadline, even when the last
@@ -430,7 +434,7 @@ namespace
     auto& g_menuPainter = g_menuPainterStorage.value;
     auto& g_menuOverlay = g_menuOverlayStorage.value;
     Motion g_menuVisibility;
-    ScalePose g_menuPose;
+    int g_menuDurationMs = kDefaultMenuDurationMs;
     std::wstring g_toast;
     double g_toastStart = 0;
     Motion g_toastFade;
@@ -634,7 +638,8 @@ namespace
 
         QueuedMenuKey(int value) : key(value)
         {
-            if (key == 'F' || key == VK_RETURN || key == VK_APPS || key == VK_TAB || key == VK_LEFT || key == VK_RIGHT)
+            if (key == 'F' || key == VK_RETURN || key == VK_APPS || key == VK_TAB ||
+                key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN)
                 input = menupresent::presentedMenu.Read();
         }
     };
@@ -5451,7 +5456,7 @@ namespace
         int strength = kDefaultBlur;
         int Effective() const { return enabled ? strength : 0; }
     };
-    MaskBlur g_panelBlur, g_boxBlur;
+    MaskBlur g_panelBlur{true, kDefaultPanelBlur}, g_boxBlur{true, kDefaultBoxBlur};
 
     int EffectiveBlur() { return g_blurEnabled ? g_menuBlur : 0; }
 
@@ -5508,21 +5513,27 @@ namespace
     HomeMotion g_homeMotion;
     bool g_menuKeyboardSelection = false;
 
-    int LoadMenuBlur(const std::wstring& path, const wchar_t* key = L"BackgroundBlurStrength",
-        int fallback = kDefaultBlur)
+    int MenuInteger(const std::wstring& path, const wchar_t* key, int fallback, int maximum)
     {
         const auto value = MenuPreference(path, key);
         wchar_t* end = nullptr;
         const long number = std::wcstol(value.c_str(), &end, 10);
-        return end != value.c_str() && !*end && number >= 0 && number <= kMaxBlur ?
+        return end != value.c_str() && !*end && number >= 0 && number <= maximum ?
             static_cast<int>(number) : fallback;
+    }
+
+    int LoadMenuBlur(const std::wstring& path)
+    {
+        return MenuInteger(path, L"BackgroundBlurStrength", kDefaultBlur, kMaxBlur);
     }
 
     MaskBlur LoadMask(const std::wstring& path, bool panel, bool enabled, int strength)
     {
         const auto text = MenuPreference(path, panel ? L"MenuBlurEnabled" : L"BoxBlurEnabled");
         return {text.empty() ? enabled : _wcsicmp(text.c_str(), L"false") != 0,
-            LoadMenuBlur(path, panel ? L"MenuBlurStrength" : L"BoxBlurStrength", strength)};
+            MenuInteger(path, panel ? L"MenuBlurStrength" : L"BoxBlurStrength",
+                MenuPreference(path, L"BackgroundBlurStrength").empty() ?
+                    (panel ? kDefaultPanelBlur : kDefaultBoxBlur) : strength, kMaxBlur)};
     }
 
     void ReloadMenuBlur(const std::wstring& path)
@@ -5531,6 +5542,14 @@ namespace
         g_blurEnabled = LoadBlurEnabled(path);
         g_panelBlur = LoadMask(path, true, g_blurEnabled, g_menuBlur);
         g_boxBlur = LoadMask(path, false, g_blurEnabled, g_menuBlur);
+    }
+
+    void LoadMenuSession(const std::wstring& path)
+    {
+        // Keep this duration through a reset, suspension or reversal. Only a
+        // fresh opening starts a new pair of timed transitions.
+        g_menuDurationMs = MenuInteger(path, L"AnimationDurationMs", kDefaultMenuDurationMs, 500);
+        ReloadMenuBlur(path);
     }
 
     unsigned LoadMainColor(const std::wstring& path)
@@ -6040,7 +6059,7 @@ namespace
         if (release) MoveMenuDrag(*release);
         g_menuDrag.reset();
         const double now = ZoomTimeMs();
-        g_menuVisibility.Animate(1, now, 340, true);
+        g_menuVisibility.Animate(1, now, g_menuDurationMs);
         g_pageSlide.Animate(0, now, 150);
         g_menuDirty = true; // Realign with the saved step even on a stationary release.
     }
@@ -6167,10 +6186,12 @@ namespace
         {
             changes.push_back({L"Shortcuts", L"ClientMenu", KeyName(defaults.menuKey)});
             changes.push_back({L"ClientMenu", L"MainColor", ColorLabel(kDefaultMainColor)});
+            changes.push_back({L"ClientMenu", L"AnimationDurationMs", std::to_wstring(kDefaultMenuDurationMs)});
             for (auto row : {BlurEnabled, BlurStrength, PanelEnabled, PanelStrength, BoxEnabled, BoxStrength})
             {
                 const auto setting = SettingForRow(row);
-                changes.push_back({setting.section, setting.key, setting.step ? std::to_wstring(kDefaultBlur) : L"true"});
+                const int strength = row == PanelStrength ? kDefaultPanelBlur : row == BoxStrength ? kDefaultBoxBlur : kDefaultBlur;
+                changes.push_back({setting.section, setting.key, setting.step ? std::to_wstring(strength) : L"true"});
             }
         }
 
@@ -6205,7 +6226,8 @@ namespace
             g_mainColor = kDefaultMainColor;
             g_blurEnabled = true;
             g_menuBlur = kDefaultBlur;
-            g_panelBlur = g_boxBlur = {};
+            g_panelBlur = {true, kDefaultPanelBlur};
+            g_boxBlur = {true, kDefaultBoxBlur};
         }
         g_fpsCounter.RequestSettingsPoll();
         g_menuOverlay.Invalidate();
@@ -6313,8 +6335,7 @@ namespace
 
     void BeginMenuOpening(double now, float opacity = 0)
     {
-        if (!opacity) g_menuPose = {};
-        g_menuVisibility = {opacity, 1, now, 340 * (1. - opacity)};
+        g_menuVisibility = {opacity, 1, now, g_menuDurationMs * (1. - opacity)};
         g_menuOpeningPending = opacity < 1;
         menuOpacity.store(g_menuVisibility.from);
     }
@@ -6530,7 +6551,7 @@ namespace
         SetMenuScroll(state.primary.scroll);
         g_menuOpeningPending = false;
         g_menuVisibility = {frame.opacity, frame.opacity};
-        g_menuVisibility.Animate(0, ZoomTimeMs(), 140, true);
+        g_menuVisibility.Animate(0, ZoomTimeMs(), g_menuDurationMs);
         return true;
     }
 
@@ -6715,7 +6736,9 @@ namespace
         const auto source = input.geometry ? input.geometry->page : g_displayedPage ? g_displayedPage->view.navigation.page : Page::Home;
         const float direction = Grid(g_menuNavigation.page) &&
             (!Grid(source) || ActiveTab(g_menuNavigation.page) < ActiveTab(source)) ? -1.f : 1.f;
-        const float offset = ChangingMenuPage() ? direction : g_displayedPage ? g_displayedPage->offset : 0.f;
+        const bool betweenGrids = Grid(source) && Grid(g_menuNavigation.page);
+        const float offset = betweenGrids ? 0.f :
+            ChangingMenuPage() ? direction : g_displayedPage ? g_displayedPage->offset : 0.f;
         g_pageSlide = {offset, 0, now, 150 * std::abs(offset)};
         g_homeMotion = input.geometry && input.geometry->page == Page::Home ? input.geometry->home : HomeMotion{};
         SetMenuScroll(returning && returning->view.navigation.page == g_menuNavigation.page ? returning->scroll : 0.f);
@@ -6745,7 +6768,7 @@ namespace
 
     void ReverseMenuClose(double now)
     {
-        const float displayed = menupresent::presentedMenu.Reopen(&g_menuPose);
+        const float displayed = menupresent::presentedMenu.Reopen();
         BeginMenuOpening(now, displayed);
         // Resume both page layers from the last displayed position.
         const float offset = g_displayedPage->offset;
@@ -6800,7 +6823,7 @@ namespace
             g_menuHasSelection = false;
             g_menuKeyboardSelection = false;
             g_homeMotion = {};
-            ReloadMenuBlur(g_toolkitConfigPath);
+            LoadMenuSession(g_toolkitConfigPath);
             g_menuNavigation.SetFavorites(LoadFavorites(g_toolkitConfigPath));
             g_fpsCounter.RequestSettingsPoll();
             g_toast.clear();
@@ -6839,6 +6862,25 @@ namespace
             }
             // Tab and dismissal remain available on pages without controls.
             if (g_menuNavigation.Items().empty()) return;
+            // The logical grid includes returning tiles before they can be
+            // drawn. Resolve both selection and activation against the frame
+            // captured by this key, even if a newer bitmap has since arrived.
+            if (Grid(g_menuNavigation.page) && input.geometry && Grid(input.geometry->page))
+            {
+                const auto& frame = *input.geometry;
+                if (frame.page != g_menuNavigation.page || !frame.interactive ||
+                    (frame.page == Page::Favorites && frame.favorites != g_menuNavigation.favorites)) return;
+                const int dx = (key == VK_RIGHT) - (key == VK_LEFT);
+                const int dy = (key == VK_DOWN) - (key == VK_UP);
+                // Arrows on a scrolling grid can reveal an offscreen row.
+                if (!frame.layout.maxScroll || (!dx && !dy))
+                {
+                    const int index = g_menuHasSelection && (dx || dy)
+                        ? g_menuNavigation.MovedIndex(dx, dy) : g_menuNavigation.index;
+                    const auto* tile = frame.layout.Find(g_menuNavigation.Items()[index]);
+                    if (!tile || tile->index != index) return;
+                }
+            }
             if (key == 'F')
             {
                 // A prepared page can precede its first successful presentation.
@@ -7167,8 +7209,8 @@ namespace
         if (press && !g_menuDrag)
         {
             const auto& layout = input.geometry->layout;
-            const float px = ToMenuCoordinate(event.x, width, input.opacity, input.geometry->pose);
-            const float py = ToMenuCoordinate(event.y, height, input.opacity, input.geometry->pose);
+            const float px = ToMenuCoordinate(event.x, width, input.opacity);
+            const float py = ToMenuCoordinate(event.y, height, input.opacity);
             if (!layout.OnGlass(px, py))
             {
                 const auto selected = g_menuEditing ? g_menuNavigation.Selected() : Avatar;
@@ -7238,9 +7280,9 @@ namespace
         const auto& frame = *input.geometry;
         const auto& layout = frame.layout;
         const float opacity = input.opacity;
-        const float panelX = ToMenuCoordinate(event.x, width, opacity, frame.pose);
+        const float panelX = ToMenuCoordinate(event.x, width, opacity);
         const float x = input.PageX(panelX);
-        const float y = ToMenuCoordinate(event.y, height, opacity, frame.pose);
+        const float y = ToMenuCoordinate(event.y, height, opacity);
         const auto freezeDrag = [&]
         {
             // Freeze both transforms at the last displayed geometry
@@ -7259,7 +7301,7 @@ namespace
                 std::clamp((y - layout.scrollTrack.Y - thumb.Height / 2) / travel, 0.f, 1.f);
             freezeDrag();
             SetMenuScroll(start * layout.maxScroll);
-            g_menuDrag = MenuDrag{Avatar, event.y, travel * frame.pose.At(opacity), start, start, {}, 0, layout.maxScroll};
+            g_menuDrag = MenuDrag{Avatar, event.y, travel * MenuScale(opacity), start, start, {}, 0, layout.maxScroll};
             g_menuHasSelection = g_menuKeyboardSelection = false;
             g_menuDirty = true;
             return;
@@ -7314,7 +7356,7 @@ namespace
                         // Keep the grab point and the exact typed value on a stationary click.
                         const float start = onThumb ? progress : parts.ProgressAt(x);
                         freezeDrag();
-                        g_menuDrag = MenuDrag{control, event.x, parts.Travel() * frame.pose.At(opacity),
+                        g_menuDrag = MenuDrag{control, event.x, parts.Travel() * MenuScale(opacity),
                             start, progress, onThumb ? std::optional<int>(event.x) : std::nullopt};
                         MoveMenuDrag(event.x);
                         g_menuDirty = true;
@@ -7428,7 +7470,10 @@ namespace
         // The worker prepares sharp artwork independently. Once committed,
         // sample the opening pose at Present cadence instead of the worker poll.
         menupresent::presentedMenu.Opening(!g_menuOpeningPending && opacity < 1 ? g_menuVisibility : Motion{});
-        const bool animate = now - g_menuFrameTime >= 8 && g_switchesMoving;
+        // A delayed Present must still see the initial tile positions.
+        // Other dirty events may repaint them while the grid clock waits.
+        menupresent::presentedMenu.AnchorGrid(g_switchMotion.grid);
+        const bool animate = now - g_menuFrameTime >= 8 && g_switchesMoving && !g_switchMotion.grid.pending;
         g_menuDirty |= animate;
         g_menuDirty |= AdvanceMenuScroll(now);
         AdvanceToast(now, opacity);
@@ -7463,7 +7508,7 @@ namespace
         const auto& previous = OutgoingMenuPage();
         // Bound transient CPU rasterization and texture traffic on high-DPI
         // displays. Hit testing and the settled bitmap stay at native resolution.
-        const float rasterScale = (offset && previous) || g_switchesMoving
+        const float rasterScale = (offset && previous) || (g_switchesMoving && !Grid(view.navigation.page))
             ? (std::min)(1.f, std::sqrt(1920.f * 1080 / (width * height))) : 1.f;
         const int rasterWidth = int(std::lround(width * rasterScale));
         const int rasterHeight = int(std::lround(height * rasterScale));
@@ -7482,12 +7527,11 @@ namespace
         menu->blur = static_cast<float>(EffectiveBlur());
         menu->panel = float(g_panelBlur.Effective());
         menu->rows = float(g_boxBlur.Effective());
-        menu->pose = g_menuPose;
         menu->width = rasterWidth;
         menu->height = rasterHeight;
         Gdiplus::Bitmap canvas(rasterWidth, rasterHeight, rasterWidth * 4, PixelFormat32bppPARGB, menu->bgra.data());
         if (canvas.GetLastStatus() != Gdiplus::Ok) return false;
-        Layout layout(rasterWidth, rasterHeight, view.navigation, g_menuScroll, 0, rasterScale);
+        auto layout = GridLayout(Layout(rasterWidth, rasterHeight, view.navigation, g_menuScroll, 0, rasterScale), view);
         menu->SetBlurMasks(layout, view);
         if (offset)
         {
@@ -7497,7 +7541,8 @@ namespace
             if (!menu->outgoing.empty())
             {
                 const auto& source = previous->view;
-                Layout old(rasterWidth, rasterHeight, source.navigation, previous->scroll, 0, rasterScale);
+                auto old = GridLayout(Layout(rasterWidth, rasterHeight, source.navigation, previous->scroll, 0, rasterScale), source);
+                menu->outgoingBoxes.Set(old, source);
                 Gdiplus::Bitmap layer(rasterWidth, rasterHeight, rasterWidth * 4, PixelFormat32bppPARGB, menu->outgoing.data());
                 if (!g_menuPainter.DrawContent(layer, old, source, nullptr, false)) return false;
             }
@@ -7505,10 +7550,9 @@ namespace
         else if (!g_menuPainter.Draw(canvas, layout, view)) return false;
         try
         {
-            if (rasterScale != 1) layout = Layout(width, height, view.navigation, g_menuScroll);
+            if (rasterScale != 1) layout = GridLayout(Layout(width, height, view.navigation, g_menuScroll), view);
             auto geometry = std::make_shared<MenuGeometry>(g_menuSession, width, height, view, std::move(layout),
                 g_homeMotion, offset, !g_menuEditing, offset && previous ? &previous->view : nullptr);
-            geometry->pose = g_menuPose;
             menu->geometry = std::move(geometry);
             menu->state = std::make_shared<MenuState>(MenuState{{view, g_menuScroll, offset},
                 offset ? previous : std::nullopt, g_switchMotion, now, g_switchesMoving,

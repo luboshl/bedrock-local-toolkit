@@ -12,6 +12,9 @@ if (Test-Path -LiteralPath (Join-Path $Module 'ClientMenuOverlay.h')) {
     $options += '/DVISUAL_BACKGROUND_MENU'
     if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'class\s+MenuArtwork' -Quiet) {
         $options += '/DVISUAL_RETAINED_MENU'
+        if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+PageBoxes' -Quiet) {
+            $options += '/DVISUAL_PAGE_BOXES'
+        }
         if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuDxgi.h') -Pattern 'struct\s+NoticeSample' -Quiet) {
             $options += '/DVISUAL_NOTICE_SAMPLE'
         }
@@ -22,6 +25,12 @@ if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMe
 }
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bBlurEnabled\b' -Quiet) {
     $options += '/DVISUAL_ICON_MENU'
+    if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern 'kDefaultMenuDurationMs' -Quiet) {
+        $options += '/DVISUAL_GRID_MOTION'
+        if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuPresent.h') -Pattern 'void AnchorGrid' -Quiet) {
+            $options += '/DVISUAL_GRID_COMMIT'
+        }
+    }
     if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bPanelStrength\b' -Quiet) {
         $options += '/DVISUAL_LAYERED_BLUR'
     }

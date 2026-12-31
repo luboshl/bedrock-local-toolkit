@@ -3,6 +3,8 @@
 #include "ClientMenu.h"
 #include <objidl.h>
 #include <gdiplus.h>
+#include <array>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -104,15 +106,16 @@ namespace clientmenu
         float toastHeight;
         float PanelRadius() const { return (std::min)(panel.Width, panel.Height) * .06f; }
         float BarRadius() const { return bar.Height / 2; }
+        static bool InsideRounded(const Gdiplus::RectF& box, float radius, float x, float y)
+        {
+            if (!box.Contains(x, y)) return false;
+            const float dx = (std::max)(0.f, std::abs(x - (box.X + box.Width / 2)) - (box.Width / 2 - radius));
+            const float dy = (std::max)(0.f, std::abs(y - (box.Y + box.Height / 2)) - (box.Height / 2 - radius));
+            return dx * dx + dy * dy <= radius * radius;
+        }
         bool OnGlass(float x, float y) const
         {
-            const auto inside = [&](const Gdiplus::RectF& box, float r) {
-                if (!box.Contains(x, y)) return false;
-                const float dx = (std::max)(0.f, std::abs(x - (box.X + box.Width / 2)) - (box.Width / 2 - r));
-                const float dy = (std::max)(0.f, std::abs(y - (box.Y + box.Height / 2)) - (box.Height / 2 - r));
-                return dx * dx + dy * dy <= r * r;
-            };
-            return inside(panel, PanelRadius()) || inside(bar, BarRadius());
+            return InsideRounded(panel, PanelRadius(), x, y) || InsideRounded(bar, BarRadius(), x, y);
         }
         static Gdiplus::RectF Gear(const Gdiplus::RectF& rect, Control)
         {
@@ -146,8 +149,7 @@ namespace clientmenu
             using Gdiplus::RectF;
             // Use reference-pixel proportions. The panel remains stationary
             // across pages, including when a partial row is added to Home.
-            // Reserve the outer tenth for the 120% opening overshoot. Keep
-            // enough room above the pill for a legible prompt at rest.
+            // Keep enough room above the pill for a legible prompt at rest.
             const float topMargin = std::clamp(34.f * rasterScale, height * .10f, height * .20f);
             const float u = (std::min)({width * .8f / 1564, (height * .9f - topMargin) / 986,
                 height * .4f / 558,
@@ -171,7 +173,7 @@ namespace clientmenu
             const float inner = w - inset * 2;
             const float avatarX = home ? panel.X + (w - diameter) / 2 : panel.X + inset;
             const auto& controls = nav.Items();
-            if (!controls.empty())
+            if (home || !controls.empty())
                 items.push_back({Avatar, RectF(avatarX + shift, panel.Y + (home ? 32 : 34) * u, diameter, diameter), 0});
             if (Module(nav.page) != Settings)
                 favorite = RectF(left + inner - diameter, panel.Y + 34 * u, diameter, diameter);
@@ -244,18 +246,28 @@ namespace clientmenu
 
         int Hit(float x, float y, const HomeMotion* motion = nullptr) const
         {
-            if (!panel.Contains(x, y)) return -1;
-            for (int i = 0; i < static_cast<int>(items.size()); ++i)
+            if (opacity <= 0 || !panel.Contains(x, y)) return -1;
+            int fallback = -1;
+            // The last painted box is on top during a grid transition.
+            for (int i = static_cast<int>(items.size()) - 1; i >= 0; --i)
             {
                 const auto& item = items[i];
-                if (opacity <= 0) return -1;
                 const bool tile = columns == Navigation::kHomeColumns && item.control != Avatar;
-                // Do not lose the hover or a second click during contraction.
-                const auto rect = tile && motion ? item.Scaled((std::max)(0.f, motion->scale[item.control])) : item.rect;
                 if (item.control != Avatar && (!tile || maxScroll) && !viewport.Contains(x, y)) continue;
+                if (tile)
+                {
+                    const float scale = motion ? motion->scale[item.control] : 0;
+                    const auto painted = item.Scaled(scale);
+                    if (InsideRounded(painted, painted.Height * .33f, x, y)) return item.index;
+                    // Preserve the original rectangular target at an isolated
+                    // corner or during contraction. Any painted tile wins first.
+                    if (fallback < 0 && item.rect.Contains(x, y)) fallback = item.index;
+                    continue;
+                }
+                const auto& rect = item.rect;
                 if (!rect.Contains(x, y)) continue;
                 if (item.control == Avatar && columns == Navigation::kHomeColumns) return -1;
-                if (!tile && item.control != Avatar)
+                if (item.control != Avatar)
                 {
                     const RowParts parts(rect, item.control);
                     if (RowSwitch(item.control) != item.control && parts.toggle.Contains(x, y))
@@ -263,14 +275,23 @@ namespace clientmenu
                     if (!parts.track.IsEmptyArea() && !parts.OnSlider(x, y) && !parts.OnValue(x, y))
                         return -1;
                 }
-                return items[i].index;
+                return item.index;
             }
-            return -1;
+            return fallback;
         }
     };
 
+    // Grid units keep interrupted motion independent of the raster size.
+    struct TilePosition
+    {
+        float column, row;
+    };
+    using TilePositions = std::array<std::optional<TilePosition>, Settings + 1>;
+
     struct View
     {
+        TilePositions tiles{};
+        bool movingTiles = false;
         Navigation navigation;
         unsigned mainColor = kDefaultMainColor;
         float gear[Settings + 1]{};
@@ -290,8 +311,114 @@ namespace clientmenu
         std::optional<float> switchPosition[ResetSettings + 1];
     };
 
+    inline Layout GridLayout(Layout layout, const View& view)
+    {
+        if (!Grid(view.navigation.page) || layout.maxScroll) return layout;
+        if (view.movingTiles)
+            layout.items.erase(std::remove_if(layout.items.begin(), layout.items.end(), [&](const Item& item)
+            {
+                return item.control != Avatar && !view.tiles[item.control];
+            }), layout.items.end());
+        const float gap = layout.rowHeight * (22.f / 86);
+        // Use the same sampled rectangles for paint, masks and queued input.
+        for (auto& item : layout.items)
+        {
+            if (item.control == Avatar) continue;
+            const auto& position = view.tiles[item.control];
+            if (!position) continue;
+            item.rect.X = layout.viewport.X + position->column * (item.rect.Width + gap);
+            item.rect.Y = layout.viewport.Y + position->row * layout.rowPitch;
+        }
+        return layout;
+    }
+
+    struct GridMotion
+    {
+        std::optional<Page> page;
+        TilePositions source{}, displayed{};
+        Motion travel{};
+        // Several bitmaps can be prepared for one destination. Give each
+        // change its own identity, even when reversing to the previous tab.
+        uint64_t pending = 0;
+
+        void Confirm(double now)
+        {
+            if (!pending) return;
+            travel.start = now;
+            pending = 0;
+        }
+
+        bool Sample(View& view, double now)
+        {
+            const Page next = view.navigation.page;
+            if (!Grid(next))
+            {
+                *this = {};
+                return false;
+            }
+            if (page && next != *page)
+            {
+                static std::atomic<uint64_t> nextId{};
+                pending = ++nextId;
+                source = displayed;
+                travel = {1, 0, 0, 155};
+            }
+            page = next;
+            const float remaining = pending ? 1.f : travel.At(now);
+            displayed = {};
+            int index = 0;
+            for (const auto key : view.navigation.Items())
+            {
+                if (key == Avatar) continue;
+                TilePosition tile{float(index % Navigation::kHomeColumns), float(index / Navigation::kHomeColumns)};
+                ++index;
+                if (remaining && source[key])
+                {
+                    // Use one fraction for both axes and every shared box.
+                    // Moving one axis first can send two neighbours through
+                    // exactly the same slot when they exchange columns.
+                    tile.column += (source[key]->column - tile.column) * remaining;
+                    tile.row += (source[key]->row - tile.row) * remaining;
+                }
+                displayed[key] = tile;
+            }
+            // Reveal new tiles only after shared boxes clear their slots.
+            // Reserve the remaining path so a tile cannot flash on and off.
+            if (remaining)
+            {
+                for (auto key : view.navigation.Items())
+                {
+                    if (source[key] || !displayed[key]) continue;
+                    int slot = 0;
+                    for (auto other : view.navigation.Items())
+                    {
+                        if (other == Avatar) continue;
+                        const float x = float(slot % Navigation::kHomeColumns);
+                        const float y = float(slot / Navigation::kHomeColumns);
+                        ++slot;
+                        if (!source[other] || !displayed[other]) continue;
+                        const auto crosses = [](float start, float end, float at, float clearance)
+                        {
+                            return (std::min)(start, end) < at + clearance && (std::max)(start, end) > at - clearance;
+                        };
+                        if (crosses(displayed[other]->column, x, displayed[key]->column, .98f) &&
+                            crosses(displayed[other]->row, y, displayed[key]->row, .81f))
+                        {
+                            displayed[key].reset();
+                            break;
+                        }
+                    }
+                }
+            }
+            view.movingTiles = remaining > 0;
+            view.tiles = displayed;
+            return remaining > 0;
+        }
+    };
+
     struct SwitchMotion
     {
+        GridMotion grid;
         std::optional<Motion> positions[ResetSettings + 1];
 
         std::optional<Motion> tabs[3], stars[Settings + 1];
@@ -303,6 +430,7 @@ namespace clientmenu
         // resume the same easing curve without spending time behind the fade.
         void Resume(double sampledAt, double now)
         {
+            grid.travel.start += now - sampledAt;
             for (auto& star : stars)
                 if (star) star->start += now - sampledAt;
             for (auto& tab : tabs)
@@ -317,7 +445,7 @@ namespace clientmenu
 
         bool Sample(View& view, double now, View* outgoing = nullptr)
         {
-            bool moving = false;
+            bool moving = grid.Sample(view, now);
             for (int i = 0; i < 3; ++i)
             {
                 const float target = view.navigation.page == kTabs[i] ? 1.f : 0.f;
@@ -601,7 +729,7 @@ namespace clientmenu
             Rounded(path, layout.bar, layout.BarRadius());
             SolidBrush fill(Color(184, 0, 0, 0));
             graphics.FillPath(&fill, &path);
-            edge(layout.bar, layout.BarRadius(), 4 * u, Color(110, 255, 255, 255));
+            edge(layout.bar, layout.BarRadius(), (std::max)(1.f, 4 * u), Color(178, 255, 255, 255));
             for (int i = 0; i < 3; ++i)
             {
                 auto bounds = layout.tabs[i];
@@ -610,6 +738,9 @@ namespace clientmenu
                 SolidBrush circle(Color(BYTE(46 + 209 * active), BYTE(255 * (1-active)), BYTE(255 - 64 * active), 255));
                 graphics.FillEllipse(&circle, bounds);
                 bounds.Inflate(-13 * u, -13 * u);
+                // Alpha centroids of the house and star are 8 and 7 source
+                // pixels below the center of their 128-pixel atlas cells.
+                if (i < 2) bounds.Y -= bounds.Height * (i == 0 ? 8.f : 7.f) / 128;
                 Icon(graphics, i, bounds, Color(255,255,255));
             }
         }
@@ -872,8 +1003,9 @@ namespace clientmenu
                     if (!notice && distance < .5f)
                     {
                         const float falloff = std::clamp(1 + distance / radius, 0.f, 1.f);
-                        const float light = .28f * falloff * falloff + .26f *
-                            std::clamp(1.5f + distance / (radius * .07f), 0.f, 1.f);
+                        const float stroke = (std::max)(1.f, radius * .07f);
+                        const float light = .28f * falloff * falloff + .46f *
+                            std::clamp(.5f + stroke + distance, 0.f, 1.f);
                         const float cover = (std::min)(1.f, .5f - distance);
                         const auto white = ARGB(cover * 255 * light + .5f);
                         return ((white + ARGB((1-cover) * 41 + .5f)) << 24) | (white * 0x010101);

@@ -2299,17 +2299,17 @@ namespace
         auto fade = presentation.Freeze(session);
         fade.serial = ++menuSerial;
         fade.opacity = .375f;
-        Check(blurFor(fade) == 8 && presentation.Submit(fade, S_OK, S_OK, true),
+        Check(blurFor(fade) == 8 * OpeningAlpha(.75f) && presentation.Submit(fade, S_OK, S_OK, true),
             "a frozen closing bitmap retains its visible blur after its input session expires");
         presentation.Complete(presentation.Take(), S_OK, S_OK, true);
-        Check(!presentation.Read().geometry && blurFor(fade) == 4 && blurFor({}, true) == 0,
+        Check(!presentation.Read().geometry && blurFor(fade) == 8 * OpeningAlpha(.375f) && blurFor({}, true) == 0,
             "the next foreground fade uses the committed lower opacity without restoring input");
         fade.serial = ++menuSerial;
         fade.opacity = .125f;
         Check(presentation.Submit(fade, S_OK, S_OK, true) && presentation.Reopen() == .375f &&
             !presentation.Take().bitmap, "a reversal discards an uncommitted fade");
         const auto sharp = makeFrame(.5f, 0);
-        Check(blurFor(sharp) == 4 && presentation.Complete(sharp, S_OK, S_OK, true) &&
+        Check(blurFor(sharp) == 8 * OpeningAlpha(.375f) && presentation.Complete(sharp, S_OK, S_OK, true) &&
             blurFor(sharp) == 0 && blurFor(sharp, false, true) == 0,
             "the zero setting leaves the scene sharp as soon as its artwork commits");
         presentation.Reset();
@@ -2992,7 +2992,7 @@ namespace
                     "reversal preserves visible opacity while rebuilding at the current size");
                 CloseMenu();
             }
-            else AdvanceMenuClose(ZoomTimeMs() + 200);
+            else AdvanceMenuClose(g_menuVisibility.start + g_menuVisibility.duration);
             Check(!g_menuOverlay.HasSurface() && !IsWindowVisible(g_menuOverlay.Window()) && !drawing, "resizing cannot extend the close");
         }
         resize(640, 360);
@@ -3109,7 +3109,7 @@ namespace
                 Check(!presentedMenu.Read().geometry && drawing && g_menuOverlay.Opacity() == .15f,
                     "a closing menu updates opacity and stays noninteractive across idle ticks");
                 if (pending) UpdateMenuOverlay(game, [] { return false; }, GameplayHost);
-                else AdvanceMenuClose(ZoomTimeMs() + 200);
+                else AdvanceMenuClose(g_menuVisibility.start + g_menuVisibility.duration);
                 Check(!drawing && !g_menuOverlay.HasSurface() && !IsWindowVisible(g_menuOverlay.Window()) && !g_menuSuspended,
                     "completion and interrupted close both release the surface");
             }
@@ -4193,6 +4193,278 @@ namespace
         g_menuNavigation = {};
     }
 
+    void TestGridPresentationClock()
+    {
+        using namespace menupresent;
+        for (const auto source : {Page::Home, Page::Favorites})
+        {
+            constexpr int width = 1280, height = 720;
+            PresentedMenu presentation;
+            const auto session = presentation.Reset();
+            const auto destination = source == Page::Home ? Page::Favorites : Page::Home;
+            View view;
+            view.navigation.SetFavorites((1u << MenuDay) | (1u << MenuFps));
+            SwitchMotion motion;
+            const auto prepare = [&](Page page, double now)
+            {
+                view.navigation.Show(page);
+                presentation.AnchorGrid(motion.grid);
+                const bool moving = motion.Sample(view, now);
+                auto layout = GridLayout(Layout(width, height, view.navigation), view);
+                auto bitmap = std::make_shared<MenuPixels>();
+                bitmap->SetBlurMasks(layout, view);
+                bitmap->geometry = std::make_shared<MenuGeometry>(session, width, height, view,
+                    std::move(layout), HomeMotion{}, 0.f, true, nullptr);
+                bitmap->state = std::make_shared<MenuState>(MenuState{{view, 0, 0}, {}, motion, now, moving});
+                return MenuFrame{bitmap, 1, ++menuSerial};
+            };
+            const auto tile = [](const MenuFrame& frame)
+            {
+                return frame.bitmap->geometry->layout.Find(MenuFps)->rect;
+            };
+            const auto commit = [&](const MenuFrame& frame, double now)
+            {
+                Check(presentation.Complete(frame, S_OK, S_OK, true, now), "confirm grid frame");
+                const auto input = presentation.Read();
+                const auto rect = tile(frame);
+                const auto gear = Layout::Gear(rect, MenuFps);
+                const int x = int(gear.X + gear.Width / 2), y = int(gear.Y + gear.Height / 2);
+                const auto& masks = frame.bitmap->incomingBoxes;
+                bool matched = false;
+                for (UINT i = 0; i < masks.count; ++i)
+                    matched |= masks.shapes[i].rect.left == rect.X && masks.shapes[i].rect.top == rect.Y;
+                Check(matched && input.Hit(x, y, width, height) == input.geometry->layout.Find(MenuFps)->index &&
+                    input.GearAt(MenuFps, x, y), "grid blur and hit follow the committed gear");
+            };
+
+            const auto original = prepare(source, 0);
+            commit(original, 0);
+            const auto first = prepare(destination, 10);
+            presentation.Complete(first, S_OK, E_FAIL, true, 20);
+            presentation.Complete(first, S_OK, S_OK, false, 40);
+            presentation.Complete(first, E_FAIL, S_OK, true, 60);
+            const auto delayed = prepare(destination, 220);
+            Check(tile(first).Equals(tile(original)) && tile(delayed).Equals(tile(original)) && motion.grid.pending,
+                "a 200 ms delay and failed or passive presents cannot consume grid travel");
+            commit(delayed, 250);
+            Check(!presentation.Complete(first, S_OK, S_OK, true, 260), "ignore late first bitmap");
+            commit(prepare(destination, 250), 270);
+            const auto middle = prepare(destination, 327.5);
+            commit(middle, 330);
+            const auto endpoint = prepare(destination, 405);
+            const auto from = tile(original), half = tile(middle), to = tile(endpoint);
+            Check(!from.Equals(to) && std::abs(half.X - (from.X + to.X) / 2) < .01f &&
+                std::abs(half.Y - (from.Y + to.Y) / 2) < .01f && !view.movingTiles,
+                "the first confirmed destination anchors the full 155 ms grid movement");
+
+            // The newer endpoint was prepared but never shown. A queued
+            // reversal restores the displayed motion, just as AnimatePageChange does.
+            motion = presentation.Read().state->switches;
+            const auto reverse = prepare(source, 420);
+            const auto held = prepare(source, 620);
+            Check(tile(reverse).Equals(half) && tile(held).Equals(half) && motion.grid.pending,
+                "a delayed reversal starts from the displayed midpoint");
+            commit(held, 650);
+            const auto returning = prepare(source, 727.5);
+            commit(returning, 730);
+            Check(std::abs(tile(returning).X - (from.X + half.X) / 2) < .01f &&
+                std::abs(tile(returning).Y - (from.Y + half.Y) / 2) < .01f,
+                "the reverse movement has its own confirmed start");
+            const auto finish = prepare(source, 805);
+            commit(finish, 805);
+            Check(tile(finish).Equals(from) && !view.movingTiles, "the reversal reaches its original cell");
+        }
+    }
+
+    void TestGridMotion()
+    {
+        for (const int width : {640, 1280, 2566})
+        {
+            View view;
+            const int height = width * 9 / 16;
+            view.navigation.SetFavorites((1u << MenuDay) | (1u << MenuFps));
+            SwitchMotion motion;
+            const auto sample = [&](Page page, double now)
+            {
+                view.navigation.Show(page);
+                motion.Sample(view, now);
+                motion.grid.Confirm(now);
+                return GridLayout(Layout(width, height, view.navigation), view);
+            };
+            const auto home = sample(Page::Home, 0);
+            const auto first = sample(Page::Favorites, 10);
+            const auto middle = sample(Page::Favorites, 87.5);
+            const auto tile = middle.Find(MenuFps)->rect;
+            Check(first.items.size() == 3 && !first.Find(MenuAutoReq) && !first.Find(MenuBright) &&
+                first.Find(MenuFps)->rect.Equals(home.Find(MenuFps)->rect) &&
+                middle.Find(Avatar)->rect.Equals(home.Find(Avatar)->rect) &&
+                middle.Find(MenuDay)->rect.Equals(home.Find(MenuDay)->rect) &&
+                tile.X > first.Find(MenuFps)->rect.X && tile.Y < first.Find(MenuFps)->rect.Y,
+                "only shared modules change position as Favorites compacts");
+            MenuPixels bitmap;
+            bitmap.SetBlurMasks(middle, view);
+            MenuInput input;
+            input.geometry = std::make_shared<MenuGeometry>(1, width, height, view, middle, HomeMotion{}, 0.f, true, nullptr);
+            input.opacity = 1;
+            const auto gear = Layout::Gear(tile, MenuFps);
+            const int x = int(gear.X + gear.Width / 2), y = int(gear.Y + gear.Height / 2);
+            Check(bitmap.incomingBoxes.count == 2 && bitmap.incomingBoxes.shapes[1].rect.left == tile.X && bitmap.incomingBoxes.shapes[1].rect.top == tile.Y &&
+                input.Hit(x, y, width, height) == 2 && input.GearAt(MenuFps, x, y),
+                "moving box, blur and retained pointer geometry agree");
+            const auto reverse = sample(Page::Home, 125);
+            Check(reverse.Find(MenuFps)->rect.Equals(tile) && !reverse.Find(MenuAutoReq) &&
+                input.Hit(x, y, width, height) == 2, "reversal retains the presented position and queued input");
+            const auto end = sample(Page::Home, 280);
+            Check(end.items.size() == home.items.size() && end.Find(MenuFps)->rect.Equals(home.Find(MenuFps)->rect),
+                "Home reveals vacated slots and returns modules to their original locations");
+            view.navigation.SetFavorites((1u << MenuDay) | (1u << MenuFps) | (1u << MenuBright));
+            for (int step = 0; step <= 60; ++step)
+            {
+                const auto grid = sample(Page::Favorites, 290 + step * 155. / 60);
+                const auto& fps = grid.Find(MenuFps)->rect;
+                const auto& bright = grid.Find(MenuBright)->rect;
+                Gdiplus::RectF overlap;
+                Check(!Gdiplus::RectF::Intersect(overlap, fps, bright) ||
+                    overlap.Width * overlap.Height < .4f * fps.Width * fps.Height,
+                    "exchanging columns never obscures a shared module");
+            }
+            view.navigation.SetFavorites(0);
+            const auto empty = sample(Page::Favorites, 460);
+            Check(empty.items.size() == 1 && empty.Find(Avatar)->rect.Equals(home.Find(Avatar)->rect),
+                "empty Favorites retains only the decorative portrait");
+        }
+    }
+
+    void TestMovingGridInput()
+    {
+        using namespace menupresent;
+        TemporaryToolkitConfig config;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        ClearMenuFrame();
+        g_menuSize = {1280, 720};
+        g_menuOpen.store(true);
+        menuOpacity.store(1);
+        g_homeMotion = {};
+        g_menuNavigation = {};
+        const auto present = [](Page page, double now)
+        {
+            if (page != g_menuNavigation.page) g_menuNavigation.Show(page);
+            auto view = MenuView();
+            SampleMenuSwitches(view, 0, now);
+            CommitMenuPage({view, 0, 0});
+            auto bitmap = std::make_shared<MenuPixels>();
+            bitmap->geometry = std::make_shared<MenuGeometry>(g_menuSession, 1280, 720, view,
+                GridLayout(Layout(1280, 720, view.navigation), view), g_homeMotion, 0.f, true, nullptr);
+            bitmap->state = std::make_shared<MenuState>(MenuState{*g_displayedPage, {}, g_switchMotion, now, g_switchesMoving});
+            Check(presentedMenu.Complete({bitmap, 1, ++menuSerial}, S_OK, S_OK, true, now), "present grid input fixture");
+            presentedMenu.AnchorGrid(g_switchMotion.grid);
+            return presentedMenu.Read();
+        };
+        g_menuNavigation.SetFavorites((1u << MenuDay) | (1u << MenuFps) | (1u << MenuBright));
+        present(Page::Home, 0);
+        present(Page::Favorites, 10);
+        const auto middle = present(Page::Favorites, 87.5);
+        const auto& layout = middle.geometry->layout;
+        const auto& front = *layout.Find(MenuBright);
+        const auto& rear = *layout.Find(MenuFps);
+        const float u = front.rect.Height / 86;
+        const auto hit = [&](float x, float y, const HomeMotion* home = nullptr)
+        {
+            return layout.Hit(front.rect.X + x * u, front.rect.Y + y * u, home);
+        };
+        Check(hit(5, 5) == rear.index && hit(40, 10) == front.index,
+            "a clear rounded corner exposes FPS while a solid overlap belongs to Full Bright");
+        HomeMotion home;
+        home.scale[MenuBright] = -.02f;
+        Check(hit(5, 14, &home) == rear.index && hit(3, 43, &home) == front.index,
+            "contraction cannot steal a visible rear hit but keeps the isolated press edge");
+        home.scale[MenuBright] = .032f;
+        Check(hit(-5, 43, &home) == front.index && hit(-5, 1, &home) == -1,
+            "expanded fill accepts its new edge but keeps the rounded corner clear");
+
+        const auto click = [&](float x, float y)
+        {
+            UseMenuMouseEvent({MenuMouseEvent::Left, int(std::lround(x)), int(std::lround(y)), 0, middle});
+        };
+        const auto gear = Layout::Gear(rear.rect, MenuFps);
+        click(gear.X + gear.Width / 2, gear.GetBottom() - 3 * u);
+        Check(g_menuNavigation.page == Page::Favorites && g_homeMotion.pressed == MenuBright,
+            "a covered gear cannot open the obscured module");
+        click(gear.X + gear.Width / 2, gear.Y + gear.Height / 2);
+        Check(g_menuNavigation.page == Page::Fps, "the exposed part of a moving gear opens its own settings");
+
+        const auto returning = [&](unsigned mask)
+        {
+            ClearMenuFrame();
+            g_homeMotion = {};
+            g_menuHasSelection = g_menuKeyboardSelection = false;
+            g_menuNavigation.SetFavorites(mask);
+            present(Page::Favorites, 100);
+            return present(Page::Home, 110);
+        };
+        constexpr unsigned fps = 1u << MenuFps;
+        auto held = returning(fps);
+        Check(!held.geometry->layout.Find(MenuDay) && held.geometry->layout.Find(MenuFps),
+            "the first Home frame withholds Always Day while FPS occupies the slot");
+        g_menuKeysPending = {VK_DOWN, VK_RETURN};
+        present(Page::Home, 265);
+        DrainMenuKeys(false);
+        Check(!g_menuHasSelection && g_homeMotion.pressed < 0,
+            "a delayed Down and Enter cannot activate a tile absent when the keys were captured");
+        g_menuKeysPending = {VK_DOWN, VK_RETURN};
+        DrainMenuKeys(false);
+        Check(g_menuHasSelection && g_homeMotion.pressed == MenuDay,
+            "new keyboard selection and activation work after the slot clears");
+
+        for (const int arrow : {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT})
+        {
+            returning(fps);
+            g_menuHasSelection = true;
+            const int start = arrow == VK_UP ? 3 : arrow == VK_DOWN || arrow == VK_RIGHT ? 9 : 2;
+            g_menuNavigation.index = start;
+            g_menuKeysPending = {arrow};
+            present(Page::Home, 265);
+            DrainMenuKeys(false);
+            Check(g_menuNavigation.index == start, "queued arrows reject a withheld destination");
+        }
+        returning(fps);
+        g_menuHasSelection = true;
+        g_menuKeysPending = {VK_RETURN, 'F'};
+        present(Page::Home, 265);
+        DrainMenuKeys(false);
+        Check(g_homeMotion.pressed < 0 && g_menuNavigation.favorites == fps,
+            "Enter and F independently reject an already selected but hidden tile");
+        g_menuKeysPending = {'F'};
+        DrainMenuKeys(false);
+        Check(g_menuNavigation.Favorite(MenuDay), "fresh F pins the revealed tile");
+
+        held = returning(fps | (1u << MenuBright));
+        Check(!held.geometry->layout.Find(MenuAutoReq), "Full Bright initially covers the Auto RQ slot");
+        g_menuHasSelection = true;
+        g_menuNavigation.index = 2;
+        g_menuKeysPending = {VK_APPS};
+        present(Page::Home, 265);
+        DrainMenuKeys(false);
+        Check(g_menuNavigation.page == Page::Home, "queued Apps cannot open an unseen settings gear");
+        g_menuKeysPending = {VK_APPS};
+        DrainMenuKeys(false);
+        Check(g_menuNavigation.page == Page::AutoReq, "fresh Apps opens settings after the slot clears");
+
+        ClearMenuFrame();
+        g_menuNavigation.SetFavorites(fps);
+        present(Page::Favorites, 400);
+        g_menuHasSelection = true;
+        g_menuKeysPending = {VK_RETURN, 'F', VK_APPS};
+        g_menuNavigation.SetFavorites(1u << MenuZoom);
+        present(Page::Favorites, 410);
+        DrainMenuKeys(false);
+        Check(g_menuNavigation.page == Page::Favorites && g_menuNavigation.Favorite(MenuZoom) &&
+            g_homeMotion.pressed < 0, "a different module at the same Favorites index cannot inherit queued keys");
+        CloseMenu();
+        g_menuNavigation = {};
+        g_toolkitConfigPath = previousPath;
+    }
+
     void TestIconMenu()
     {
         TemporaryToolkitConfig config;
@@ -4213,7 +4485,7 @@ namespace
         ActivateMenuControl(MenuZoom);
         AdvanceToast(177, Motion{0,1,0,340}.At(177,true));
         Check(g_zoomEnabled != zoom && MenuView().toast.empty(),
-            "an early module press applies immediately without clipping feedback during overshoot");
+            "an early module press applies immediately without clipping feedback during opening");
         menuOpacity.store(1);
         AdvanceToast(340, 1);
         Check(!MenuView().toast.empty() && ToastOpacity(340) == 0 && ToastOpacity(450) == 1,
@@ -4329,6 +4601,7 @@ namespace
         const auto binding = g_sneakBinding.exchange({});
         config.Set(L"ClientMenu", L"BackgroundBlurEnabled", L"false");
         config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"7");
+        config.Set(L"ClientMenu", L"AnimationDurationMs", L"500");
         config.Set(L"ClientMenu", L"Favorites", L"FPS");
         config.Set(L"ClientMenu", L"MainColor", L"#112233");
         config.Set(L"Shortcuts", L"ClientMenu", L"P");
@@ -4340,7 +4613,7 @@ namespace
         config.Set(L"Zoom", L"FirstPersonFov", L"41");
         config.Set(L"fps_counter", L"font_size", L"19");
         config.Set(L"Diagnostics", L"Enabled", L"true");
-        ReloadMenuBlur(config.Path());
+        LoadMenuSession(config.Path());
         Check(!EffectiveBlur() && !g_panelBlur.Effective() && !g_boxBlur.Effective(),
             "old disabled blur applies to all inherited layers");
         Check(SaveMenuNumber(BlurEnabled, 1) && SaveMenuNumber(BlurStrength, 2) &&
@@ -4361,7 +4634,14 @@ namespace
             saved.tabList.enabled && saved.tabList.rows == 3 && saved.tabList.key == '6',
             "module defaults persist independently of other module and launcher settings");
         g_menuNavigation.Show(Page::General);
+        g_menuSize = {1280,720};
         g_menuOpen.store(true);
+        BeginMenuOpening(100);
+        Check(g_menuVisibility.duration == 500, "open with the configured session duration");
+        CommitMenuPage({MenuView(), 0, 0});
+        PrepareFixtureBitmap();
+        menuOpacity.store(1);
+        PresentFixtureBitmap();
         ActivateMenuControl(ResetSettings);
         ActivateMenuControl(ResetSettings);
         Check(g_confirmReset && LoadMainColor(config.Path()) == 0x112233,
@@ -4374,7 +4654,11 @@ namespace
         MenuInput confirmed;
         confirmed.state = state;
         ActivateMenuControl(ResetSettings, confirmed);
-        Check(!g_confirmReset && EffectiveBlur() == 4 && g_panelBlur.Effective() == 4 && g_boxBlur.Effective() == 4 &&
+        Check(MenuPreference(config.Path(), L"AnimationDurationMs") == L"300" &&
+            MenuPreference(config.Path(), L"BackgroundBlurStrength") == L"0" &&
+            MenuPreference(config.Path(), L"MenuBlurStrength") == L"3" &&
+            MenuPreference(config.Path(), L"BoxBlurStrength") == L"6", "reset persists paired timing and blur defaults");
+        Check(!g_confirmReset && EffectiveBlur() == 0 && g_panelBlur.Effective() == 3 && g_boxBlur.Effective() == 6 &&
             LoadMainColor(config.Path()) == kDefaultMainColor && g_zoomConfig.menuKey == '6' &&
             g_menuFpsSize == fpscounter::kDefaultFontSize && LoadFavorites(config.Path()) == (1u << MenuFps) &&
             ReadZoomConfig(config.Path(), saved) && saved.nametagKey == VK_F9 && saved.menuKey == '6' &&
@@ -4383,6 +4667,27 @@ namespace
         std::wstring preserved;
         Check(ReadToolkitConfigValue(L"Diagnostics", L"Enabled", preserved, config.Path()) && preserved == L"true",
             "other INI sections survive reset");
+        DismissMenu(true);
+        Check(g_menuVisibility.duration == 500, "reset does not shorten the matching close");
+        const auto half = g_menuVisibility.start + 250;
+        AdvanceMenuClose(half);
+        PresentFixtureBitmap();
+        ReloadMenuBlur(config.Path());
+        ReverseMenuClose(half);
+        Check(g_menuVisibility.duration == 250 && g_menuVisibility.from == .5f,
+            "a frozen reversal retains the remaining half of the 500 ms opening");
+        CloseMenu();
+        LoadMenuSession(config.Path());
+        g_menuOpen.store(true);
+        BeginMenuOpening(half);
+        Check(g_menuVisibility.duration == 300, "a fresh opening uses the persisted reset duration");
+        CommitMenuPage({MenuView(), 0, 0});
+        PrepareFixtureBitmap();
+        menuOpacity.store(1);
+        PresentFixtureBitmap();
+        DismissMenu(true);
+        Check(g_menuVisibility.duration == 300, "the fresh close matches the reset opening");
+        CloseMenu();
         g_toolkitConfigPath.clear();
         const auto revision = g_settingsRevision.load();
         Check(!RestoreMenuDefaults(Page::Fps) && revision == g_settingsRevision.load() &&
@@ -4553,6 +4858,8 @@ namespace
             g_menuNavigation.Show(Page::Home);
             SetMenuScroll(0);
             CommitMenuPage({MenuView(), 0, 0});
+            const int duration = width == 640 ? 500 : kDefaultMenuDurationMs;
+            g_menuDurationMs = duration;
             BeginMenuOpening(100);
             PrepareFixtureBitmap();
             const auto late = presentedMenu.Begin();
@@ -4561,8 +4868,8 @@ namespace
             presentedMenu.Complete(presentedMenu.Begin(), S_OK, S_OK, false);
             presentedMenu.Complete(late, S_OK, S_OK, false);
             const float entry = SampleMenuVisibility(300);
-            Check(!presentedMenu.FirstShown() && entry == 0 && MenuScale(entry) == .5f,
-                "a delayed first menu frame waits at half size and zero opacity");
+            Check(!presentedMenu.FirstShown() && entry == 0 && MenuScale(entry) == .85f,
+                "a delayed first menu frame waits at 85% size and zero opacity");
             PresentFixtureBitmap();
             Check(!presentedMenu.Read().geometry, "transparent composition cannot accept mouse input");
             const auto start = PerformanceTimeMs(presentedMenu.FirstShown().value());
@@ -4570,7 +4877,7 @@ namespace
             const float middle = SampleMenuVisibility(start + 25);
             Check(g_menuVisibility.start == start && middle > entry && middle < 1 &&
                 MenuScale(middle) > MenuScale(entry) && MenuScale(middle) < 1 &&
-                SampleMenuVisibility(start + 340) == 1, "only the first successful frame starts the opening");
+                SampleMenuVisibility(start + duration - 1) < 1 && SampleMenuVisibility(start + duration) == 1, "only the first successful frame starts the opening");
             menuOpacity.store(middle);
             PresentFixtureBitmap();
             const auto beforeSuspend = presentedMenu.Begin();
@@ -4599,8 +4906,9 @@ namespace
             PrepareFixtureBitmap();
             PresentFixtureBitmap();
             const double reopened = PerformanceTimeMs(presentedMenu.FirstShown().value());
-            Check(SampleMenuVisibility(reopened + 340) == 1, "a confirmed reversal can finish opening");
+            Check(SampleMenuVisibility(reopened + duration) == 1, "a confirmed reversal can finish opening");
             CloseMenu();
+            g_menuDurationMs = kDefaultMenuDurationMs;
             g_menuOpen.store(true);
             BeginMenuOpening(100);
             CommitMenuPage({MenuView(), 0, 0});
@@ -4670,9 +4978,9 @@ namespace
             const double half = g_menuVisibility.start + g_menuVisibility.duration / 2;
             AdvanceMenuClose(half);
             const auto fade = presentedMenu.Begin();
-            Check(fade.bitmap && std::abs(fade.bitmap->Scale(fade.opacity) - .95f * MenuScale(opacity)) < .001f &&
-                std::abs(fade.bitmap->Alpha(fade.opacity) - .75f * OpeningAlpha(opacity)) < .001f,
-                "partial close accelerates from the last displayed scale and opacity");
+            Check(fade.bitmap && std::abs(fade.bitmap->Scale(fade.opacity) - MenuScale(opacity / 2)) < .001f &&
+                std::abs(fade.bitmap->Alpha(fade.opacity) - OpeningAlpha(opacity / 2)) < .001f,
+                "partial close retraces the opening from the last displayed scale and opacity");
             if (showFade) presentedMenu.Complete(fade, S_OK, S_OK, true);
             presentedMenu.Complete(stale, S_OK, S_OK, true);
             ReverseMenuClose(half);
@@ -4684,7 +4992,7 @@ namespace
             presentedMenu.Complete(fade, S_OK, S_OK, true);
             DismissMenu(true);
             Check(g_menuVisibility.from == expected && std::atomic_load(&pixels) == bitmap &&
-                std::abs(bitmap->Scale(expected) - (showFade ? .95f : 1.f) * MenuScale(opacity)) < .001f,
+                std::abs(bitmap->Scale(expected) - MenuScale(expected)) < .001f,
                 "reclosing before repaint ignores a late completion from the previous fade");
             CloseMenu();
         }
@@ -4713,7 +5021,7 @@ namespace
             const auto y = [&](float distance) { return cycle & 2 ? glass.GetBottom() - distance : glass.Y + distance; };
             Check(!layout.OnGlass(x(radius * .2f), y(radius * .2f)) &&
                 layout.OnGlass(x(radius * .4f), y(radius * .4f)), "round corners distinguish glow from painted glass");
-            const float scale = shown.geometry->pose.At(shown.opacity);
+            const float scale = MenuScale(shown.opacity);
             const auto screen = [scale](float value, int extent) {
                 return int(std::lround((value - extent / 2.f) * scale + extent / 2.f));
             };
@@ -4787,7 +5095,7 @@ namespace
             menu.rows = maskBits & 4 ? 5.f : 0.f;
             const FrameBlur blur(&menu, 1, false);
             Check(menu.HasBlur() == (maskBits != 0) && blur.scene == menu.blur &&
-                blur.panel == menu.blur + .85f * menu.panel && blur.rows == blur.panel + .85f * menu.rows,
+                blur.Active() == menu.HasBlur() && blur.panel == menu.panel && blur.rows == menu.rows,
                 "every blur layer remains independently selectable");
         }
         Check(FrameBlur(nullptr, 0, true).scene == 0 && FrameBlur(nullptr, 0, true).notice == kNoticeBlur,
@@ -4795,7 +5103,15 @@ namespace
         Check(std::abs(StartupHeight(960, 540) - 72.9f) < .001f, "native banner height is in physical pixels");
         TemporaryToolkitConfig config;
         const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
-        Check(LoadMenuBlur(config.Path()) == 4, "missing blur uses the new default");
+        LoadMenuSession(config.Path());
+        Check(!EffectiveBlur() && g_panelBlur.Effective() == 3 && g_boxBlur.Effective() == 6 &&
+            g_menuDurationMs == 300, "missing menu values use the new defaults");
+        for (const int ms : {0, 500, -1, 501, 300})
+        {
+            config.Set(L"ClientMenu", L"AnimationDurationMs", std::to_wstring(ms).c_str());
+            LoadMenuSession(config.Path());
+            Check(g_menuDurationMs == (ms < 0 || ms > 500 ? 300 : ms), "bounded shared menu duration");
+        }
         config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"3");
         Check(LoadMenuBlur(config.Path()) == 3, "an existing blur strength survives the new default");
         for (const wchar_t* invalid : {L"-1", L"9", L"2.5", L"4px"})
@@ -5321,17 +5637,17 @@ namespace
             DrainMenuKeys(true);
             const auto start = g_menuVisibility.start;
             Check(!g_menuOpen && g_menuKeysPending.empty() && menupresent::drawing &&
-                std::atomic_load(&menupresent::pixels) == bitmap && g_menuVisibility.duration == 140 &&
+                std::atomic_load(&menupresent::pixels) == bitmap && g_menuVisibility.duration == kDefaultMenuDurationMs &&
                 g_menuNavigation.page == Page::Zoom && g_menuScroll == scroll &&
                 g_displayedPage->offset == offset && g_outgoingPage.has_value() == (offset != 0),
                 "closing before Home paints releases input and retains the exact published Zoom layers");
-            AdvanceMenuClose(start + 70);
+            AdvanceMenuClose(start + kDefaultMenuDurationMs / 2);
             PresentFixtureBitmap();
-            Check(menuOpacity.load() == .75f && std::atomic_load(&menupresent::pixels) == bitmap,
+            Check(menuOpacity.load() == .5f && std::atomic_load(&menupresent::pixels) == bitmap,
                 "the last bitmap still fades and scales halfway through close");
-            ReverseMenuClose(start + 70);
+            ReverseMenuClose(start + kDefaultMenuDurationMs / 2);
             Check(g_menuOpen && g_pageSlide.from == offset && g_menuNavigation.page == Page::Zoom &&
-                g_menuScroll == scroll && menuOpacity.load() == .75f &&
+                g_menuScroll == scroll && menuOpacity.load() == .5f &&
                 (!offset || g_outgoingPage->view.navigation.page == Page::Home),
                 "reopen resumes both layers at the published offset and scroll");
             CloseMenu();
@@ -5343,7 +5659,7 @@ namespace
         DrainMenuKeys(true);
         Check(!g_pendingNavigation && !g_menuOpen && menupresent::drawing,
             "closing a queued settings change cancels the destination");
-        AdvanceMenuClose(g_menuVisibility.start + 140);
+        AdvanceMenuClose(g_menuVisibility.start + kDefaultMenuDurationMs);
         Check(!menupresent::drawing && !std::atomic_load(&menupresent::pixels) && !g_displayedPage,
             "ordinary close clears the published frame at the end of the fade");
         showZoom(0);
@@ -5524,8 +5840,8 @@ namespace
         FinishMenuDrag(pressedX + 5);
         const auto releasedAt = g_menuVisibility.start;
         Check(g_menuVisibility.from == .25f && g_pageSlide.from == .1f &&
-            g_menuVisibility.duration == 255 && g_menuVisibility.At(releasedAt + 200, true) < 1 &&
-            g_menuVisibility.At(releasedAt + 255, true) == 1 && g_pageSlide.At(releasedAt + 15) == 0,
+            g_menuVisibility.duration == 225 && g_menuVisibility.Linear(releasedAt + 200) < 1 &&
+            g_menuVisibility.Linear(releasedAt + 225) == 1 && g_pageSlide.At(releasedAt + 15) == 0,
             "release resumes the remaining slide and scale from the displayed position");
         menuOpacity.store(1);
         g_displayedPage.reset();
@@ -6287,7 +6603,8 @@ namespace
             const double target = 25;
             const double sample = InterpolateZoomFov(zoom, timeFraction * 75.0);
             const double eased = zoom::motion::KeyCurve(timeFraction).progress;
-            Check(std::abs((sample - start) / (target - start) - eased) < 0.000001,
+            Check(std::abs((LogFovProjection(float(sample)) - LogFovProjection(float(start))) /
+                (LogFovProjection(float(target)) - LogFovProjection(float(start))) - eased) < 0.000001,
                 "magnification starts changing immediately and eases into the target");
         }
 
@@ -6309,14 +6626,15 @@ namespace
                 zoom.displayedValue = release ? fov : 70.f;
                 const float end = release ? 70.f : fov;
                 StartZoomTransition(zoom, end, 0, release ? ZoomTransition::Restore : ZoomTransition::Preset);
-                double last = zoom.transitionStartValue;
+                const auto distance = [&](float angle) { return zoom.projectedKey ? LogFovProjection(angle) : double(angle); };
+                double last = distance(zoom.transitionStartValue);
                 double speed = 0;
                 for (int step = 1; step <= 20; ++step)
                 {
-                    const double sample = InterpolateZoomFov(zoom, step * zoom.transitionDurationMs / 20);
-                    const double delta = (sample - last) / (zoom.transitionTargetValue - zoom.transitionStartValue);
+                    const double sample = distance(InterpolateZoomFov(zoom, step * zoom.transitionDurationMs / 20));
+                    const double delta = (sample - last) / (distance(zoom.transitionTargetValue) - distance(zoom.transitionStartValue));
                     Check(delta > 0 && (step == 1 || delta < speed),
-                        "press and release slow down from the first angular step");
+                        "press and release slow down from the first step");
                     speed = delta;
                     last = sample;
                 }
@@ -6903,8 +7221,7 @@ namespace
         const float atPreset = .4f - .35f * 5 / 29;
         Check(sample(0) == 1 && sample(1) < 1 &&
             std::abs(sample(100) - (1 + (atPreset - 1) *
-                (LogFovProjection(zoom::motion::AngularFov(70, 25, zoom::motion::KeyCurve(.5).progress)) - LogFovProjection(70)) /
-                (LogFovProjection(25) - LogFovProjection(70)))) < 1e-6 &&
+                zoom::motion::KeyCurve(.5).progress)) < 1e-6 &&
             std::abs(sample(200) - atPreset) < 1e-6,
             "sensitivity follows the same projection progress from native to preset");
 
@@ -7557,10 +7874,13 @@ namespace
                 Check(state.transitionStartedAt == 1000 && state.transitionDurationMs == 150 &&
                     InterpolateZoomFov(state, 149.999) != to && InterpolateZoomFov(state, 150) == to,
                     "the key edge owns exactly 150 ms for every curve and direction");
-                for (int ms = 1; ms < 150 && !ease; ++ms)
-                    Check(InterpolateZoomFov(state, ms) == zoom::motion::ProjectedFov(
-                        LogFovProjection(from), LogFovProjection(to), ms / 150.),
-                        "Ease Out off matches v1.5.17 linear projection at every millisecond");
+                for (int ms = 1; ms < 150; ++ms)
+                {
+                    const double progress = ease ? KeyCurve(ms / 150., strength).progress : ms / 150.;
+                    const float expected = zoom::motion::ProjectedFov(LogFovProjection(from), LogFovProjection(to), progress);
+                    Check(InterpolateZoomFov(state, ms) == (expected == to ? std::nextafter(to, from) : expected),
+                        "both key directions follow the configured magnification graph at every millisecond");
+                }
             }
         }
         for (const bool ease : {false, true})
@@ -7876,6 +8196,33 @@ namespace
                 "completion restores the exact native option and bounds without losing foreign changes");
         };
 
+        // The same angular distance at 25 and 70 degrees moves the
+        // image by different amounts. Verify actual checked writes in
+        // logarithmic magnification on both legs at 1 ms resolution.
+        g_zoomConfig.easeOut = true;
+        for (const int duration : {200, 500})
+        {
+            g_zoomConfig.transitionDurationMs = duration;
+            begin(70, 25);
+            for (const bool release : {false, true})
+            {
+                if (release) BeginZoomRestoreTransition(duration);
+                Check(g_zoom.transitionDurationMs == duration, "no-wheel Zoom has one deadline per direction");
+                for (int ms = 0; ms <= duration; ++ms)
+                {
+                    AdvanceZoomTransition((release ? duration : 0) + ms);
+                    const double displayed = (LogFovProjection(fixture.Value()) - LogFovProjection(70)) /
+                        (LogFovProjection(25) - LogFovProjection(70));
+                    const double expected = zoom::motion::KeyCurve(double(ms) / duration, g_zoomConfig.easeOutStrength).progress;
+                    Check(std::abs((release ? 1 - displayed : displayed) - expected) < 1e-6 &&
+                        (ms == duration || fixture.Value() != (release ? 70.f : 25.f)),
+                        "no-wheel Zoom follows one eased image scale at every sample until its deadline");
+                }
+            }
+            Check(!g_zoom.active && fixture.Value() == 70, "paired key test restores the native option");
+        }
+        g_zoomConfig.transitionDurationMs = 200;
+
         // Exercise the real transition writes, including the final checked
         // restoration. The percentage test is independent of frame cadence.
         g_zoomConfig.easeOut = true;
@@ -7891,22 +8238,24 @@ namespace
                 const double start = g_zoom.transitionStartedAt;
                 const double duration = g_zoom.transitionDurationMs;
                 const float from = fixture.Value();
-                const double range = double(endpoint) - from;
+                const bool projected = g_zoom.projectedKey;
+                const auto position = [projected](float fov) { return projected ? LogFovProjection(fov) : double(fov); };
+                const double range = position(endpoint) - position(from);
                 Check(duration > 0 && g_zoom.transitionTargetValue == endpoint && range,
                     "full transition has the expected target and a positive duration");
                 double priorTime = 0, priorInterval = 0;
                 for (int percent = 1; percent <= 100; ++percent)
                 {
-                    const double goal = from + range * percent / 100;
+                    const double goal = position(from) + range * percent / 100;
                     double lo = 0, hi = duration;
                     for (int j = 0; j < 40; ++j)
                     {
                         const double mid = (lo + hi) / 2;
-                        if ((InterpolateZoomFov(g_zoom, mid) - goal) * range < 0) lo = mid;
+                        if ((position(InterpolateZoomFov(g_zoom, mid)) - goal) * range < 0) lo = mid;
                         else hi = mid;
                     }
                     Check(hi - priorTime + .0001 >= priorInterval,
-                        "the next percent of angular travel never takes less time");
+                        "the next percent of configured travel never takes less time");
                     priorInterval = hi - priorTime;
                     priorTime = hi;
                 }
@@ -7917,9 +8266,9 @@ namespace
                     const float prior = fixture.Value();
                     AdvanceZoomTransition(start + elapsed);
                     const float value = fixture.Value();
-                    const double step = std::abs(double(value) - prior);
+                    const double step = std::abs(position(value) - position(prior));
                     Check(value >= 5 && value <= normal && range * (value - prior) >= 0 &&
-                        step <= priorStep + .00002, "actual FOV writes decelerate within the allowed range");
+                        step <= priorStep + .00002, "actual FOV writes decelerate in the selected space within the allowed range");
                     priorStep = step;
                     if (elapsed == duration) break;
                 }
@@ -8239,7 +8588,7 @@ namespace
             "sub-millisecond samples advance instead of sharing a coarse clock tick");
         AdvanceZoomTransition(1090.0);
         const double half = zoom::motion::KeyCurve(.5).progress;
-        Check(fixture.Value() == zoom::motion::AngularFov(70, 15, half),
+        Check(fixture.Value() == zoom::motion::ProjectedFov(LogFovProjection(70), LogFovProjection(15), half),
             "delayed worker updates preserve elapsed-time easing");
         AdvanceZoomTransition(1180.0);
         Check(fixture.Value() == 15.0f && !g_zoom.transitionActive,
@@ -8335,7 +8684,7 @@ namespace
                     FinishReleasedZoomPress(held);
                 });
             Check(g_zoom.restoring && g_zoom.transitionStartedAt == 1040 && fixture.Value() ==
-                zoom::motion::AngularFov(from, 25,
+                zoom::motion::ProjectedFov(LogFovProjection(from), LogFovProjection(25),
                     zoom::motion::KeyCurve(.2, 7).progress), "a 40 ms tap turns around on its recorded release");
             checkTurn();
             AdvanceZoomTransition(1140);
@@ -8424,6 +8773,9 @@ int wmain(int argc, wchar_t** argv)
         TestDeferredPackChecks();
         TestMenuTabsAndPacks();
         std::fputs("Running menu navigation and overlay tests\n", stderr);
+        TestGridMotion();
+        TestGridPresentationClock();
+        TestMovingGridInput();
         TestIconMenu();
         TestMenuReset();
         TestKeyPromptFade();

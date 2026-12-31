@@ -664,6 +664,42 @@ namespace
         }
     }
 
+    struct TabListInput
+    {
+        ZoomConfig saved = g_zoomConfig;
+        std::array<bool, 256> down = g_menuKeysDown, captured = g_menuKeysCaptured;
+        bool open = g_menuOpen.exchange(false);
+        bool ready = std::exchange(g_tabListReady, true);
+
+        TabListInput()
+        {
+            g_menuKeysDown.fill(false);
+            g_menuKeysCaptured.fill(false);
+            g_zoomConfig = {};
+            g_zoomConfig.tabList.key = 'P';
+            g_zoomConfig.tabList.enabled = true;
+        }
+
+        ~TabListInput()
+        {
+            g_zoomConfig = saved;
+            g_menuKeysDown = down;
+            g_menuKeysCaptured = captured;
+            g_menuOpen.store(open);
+            g_tabListReady = ready;
+        }
+
+        void operator()(DWORD key, WPARAM message, DWORD flags = 0) const
+        {
+            KBDLLHOOKSTRUCT event{};
+            event.vkCode = key;
+            event.flags = flags;
+            const auto result = RouteKeyboard(HC_ACTION, message, reinterpret_cast<LPARAM>(&event),
+                [] { return true; }, [] { return LRESULT(123); });
+            Check(result == 123, "Tab List forwards the chord and releases to the next hook");
+        }
+    };
+
     void TestTabListSource()
     {
         for (int count = 1; count <= 64; ++count)
@@ -767,7 +803,19 @@ namespace
         put(mapGuard, BYTE(1));
         string(data+0x2B0, "");
         Check(source.Open(client) && source.Copy({}, list) && list.title.empty(), "empty world name has no invented title");
+        constexpr char formatting[] = "\xC2\xA7" "b" "\xC2\xA7" "r";
+        string(data+0x2B0, formatting);
+        Check(source.Copy({}, list) && list.title.empty() && list.count == 2 && list.players.size() == 2 &&
+            list.players[0].name == L"Visitor" && list.players[1].local, "formatting-only title keeps the roster visible");
+        string(data+0x2B0, "\xC2");
+        Check(!source.Copy({}, list), "invalid UTF-8 is not an empty title");
         string(data+0x2B0, "Test");
+        for (const char* invalid : {"", formatting, "\xC2"})
+        {
+            string(first+0x38, invalid);
+            Check(!source.Copy({}, list), "empty, formatting-only and invalid UTF-8 player names are rejected");
+        }
+        string(first+0x38, "Visitor");
         put(skin+0xA8, size_t(1));
         Check(source.Copy({}, list) && !list.players[0].face[0], "truncated skin cannot be displayed");
         put(second+16, other);
@@ -842,7 +890,34 @@ namespace
                     panel.last.players[i].local == (i == 0), "publication uses the new rows without stale entries");
         };
         const auto stable = [](int, bool) {};
-        populate(8);
+        {
+            const TabListInput send;
+            const auto& settings = g_zoomConfig.tabList;
+            const auto active = [&] {
+                return TabOverlay::Active('P', TabOverlay::Held('P', true, true), true, false, 0);
+            };
+            populate(7);
+            send('P', WM_KEYDOWN);
+            Check(active() && panel.Due(settings, 100), "first press immediately samples the roster");
+            refresh(stable);
+            verify(7);
+            const auto original = published();
+            send('P', WM_KEYDOWN);
+            Check(active() && published() == original && !panel.Due(settings, 101),
+                "auto-repeat preserves the held frame and refresh interval");
+            send('P', WM_KEYUP);
+            Check(!published() && !active(), "key-up beats stale asynchronous held state before worker polling");
+            populate(8);
+            send('P', WM_KEYDOWN);
+            Check(!published() && active() && panel.Due(settings, 102) && !panel.frame && panel.last.players.empty(),
+                "rapid re-press discards the old frame and samples before the previous deadline");
+            refresh(stable);
+            verify(8);
+            Check(copies == 2 && published() != original, "the fresh press publishes only the new roster");
+            send('P', WM_KEYUP);
+            Check(!published() && TabOverlay::Held('P', true, false), "polling still works when no hook is installed");
+            panel.Hide();
+        }
         refresh(stable);
         verify(8);
         for (const size_t count : {9, 8})
@@ -883,25 +958,8 @@ namespace
 
     void TestTabListAlt()
     {
-        const auto saved = g_zoomConfig;
-        const auto down = g_menuKeysDown, captured = g_menuKeysCaptured;
-        const bool open = g_menuOpen.exchange(false);
-        const bool ready = std::exchange(g_tabListReady, true);
-        g_menuKeysDown.fill(false);
-        g_menuKeysCaptured.fill(false);
-        g_zoomConfig = {};
+        const TabListInput send;
         auto& tab = g_zoomConfig.tabList;
-        tab.key = 'P';
-        tab.enabled = true;
-        const auto send = [&](DWORD key, WPARAM message, DWORD flags = 0)
-        {
-            KBDLLHOOKSTRUCT event{};
-            event.vkCode = key;
-            event.flags = flags;
-            const auto result = RouteKeyboard(HC_ACTION, message, reinterpret_cast<LPARAM>(&event),
-                [] { return true; }, [] { return LRESULT(123); });
-            Check(result == 123, "Tab List forwards the chord and releases to the next hook");
-        };
         const auto held = [&] { return TabOverlay::Active(tab.key, true, true, false, 0); };
         const auto published = [] { return std::atomic_load(&menupresent::tabPixels); };
         TabOverlay panel;
@@ -945,11 +1003,6 @@ namespace
         send(g_zoomConfig.nametagKey, WM_SYSKEYDOWN, LLKHF_ALTDOWN);
         Check(!ShortcutNeedsRelease(g_zoomConfig.nametagKey), "other shortcuts keep their own Alt behavior");
         send(g_zoomConfig.nametagKey, WM_SYSKEYUP);
-        g_zoomConfig = saved;
-        g_menuKeysDown = down;
-        g_menuKeysCaptured = captured;
-        g_menuOpen.store(open);
-        g_tabListReady = ready;
     }
 
     void TestTabListMenu()

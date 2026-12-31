@@ -4953,11 +4953,13 @@ namespace
         // Both orders can start and finish a chord between worker polls.
         // CaptureMenuKey has already recorded the current down/up event.
         const bool alt = vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU;
-        if (tab && down && ((vk == DWORD(tab) && (event.flags & LLKHF_ALTDOWN)) ||
-            (alt && (g_menuKeysDown[tab] || (GetAsyncKeyState(tab) & 0x8000)))))
+        const bool blocked = tab && down && ((vk == DWORD(tab) && (event.flags & LLKHF_ALTDOWN)) ||
+            (alt && (g_menuKeysDown[tab] || (GetAsyncKeyState(tab) & 0x8000))));
+        if (blocked || (tab && up && vk == DWORD(tab)))
+            std::atomic_store(&menupresent::tabPixels, std::shared_ptr<const tablist::Frame>{});
+        if (blocked)
         {
             ObserveShortcut(tab, true, false);
-            std::atomic_store(&menupresent::tabPixels, std::shared_ptr<const tablist::Frame>{});
             WakeZoomWorker();
             return false;
         }
@@ -7557,6 +7559,13 @@ namespace
             next = 0;
         }
 
+        static bool Held(int key, bool asyncDown, bool hooked)
+        {
+            // The async state can still report down after the hook delivered
+            // key-up. Only a new down event can start another hooked hold.
+            return asyncDown && (!hooked || g_menuKeysDown[key]);
+        }
+
         static bool Active(int key, bool held, bool gameplay, bool alt, int sneakKey)
         {
             const bool allowed = gameplay && !alt && key != sneakKey;
@@ -7580,7 +7589,7 @@ namespace
 
         bool Due(const tablist::Settings& settings, ULONGLONG now)
         {
-            // A blocked chord and a fresh press may both precede this update.
+            // A release or blocked chord and a fresh press can precede this update.
             // Never reuse the cached frame withdrawn by the hook.
             if (!tablist::Same(settings, previous) || (frame && !std::atomic_load(&menupresent::tabPixels))) Hide();
             previous = settings;
@@ -7593,10 +7602,12 @@ namespace
         {
             const auto& settings = g_zoomConfig.tabList;
             const int key = settings.key;
-            const bool held = (GetAsyncKeyState(key) & 0x8000) != 0;
+            const auto held = [key] {
+                return Held(key, (GetAsyncKeyState(key) & 0x8000) != 0, g_zoomKeyboardHook.load() != nullptr);
+            };
             const bool allowed = g_tabListReady && settings.enabled && gameplay &&
                 !menupresent::drawing.load() && MenuFocused(game);
-            if (!Active(key, held, allowed, (GetAsyncKeyState(VK_MENU) & 0x8000) != 0,
+            if (!Active(key, held(), allowed, (GetAsyncKeyState(VK_MENU) & 0x8000) != 0,
                 g_sneakBinding.load().key)) return Hide();
             if (!Due(settings, now)) return;
             RECT client{};
@@ -7606,7 +7617,7 @@ namespace
                 [&](const tablist::List& data) {
                     return tablist::Paint(data, settings, g_menuPainter.PixelFont(), client.right, client.bottom);
                 },
-                [&] { return MenuFocused(game) && (GetAsyncKeyState(key) & 0x8000) &&
+                [&] { return MenuFocused(game) && held() &&
                     !(GetAsyncKeyState(VK_MENU) & 0x8000) && !menupresent::drawing.load() &&
                     !ShortcutNeedsRelease(key); });
         }

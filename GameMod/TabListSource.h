@@ -32,12 +32,13 @@ namespace tablist
         if (!s.size) return allowEmpty;
         wchar_t utf16[256]{};
         const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, int(s.size), utf16, 256);
+        if (!length) return false;
         for (int i = 0; i < length; ++i)
         {
             if (utf16[i] == L'\xA7' && i + 1 < length) ++i; // Bedrock formatting code
             else if (utf16[i] >= 32) result.push_back(utf16[i]);
         }
-        return !result.empty();
+        return allowEmpty || !result.empty();
     }
 
     // Mirror the game's paged sparse lookup, checking the generation before

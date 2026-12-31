@@ -22,6 +22,9 @@ if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMe
 }
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bBlurEnabled\b' -Quiet) {
     $options += '/DVISUAL_ICON_MENU'
+    if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bPanelStrength\b' -Quiet) {
+        $options += '/DVISUAL_LAYERED_BLUR'
+    }
     if (!(Test-Path -LiteralPath (Join-Path $Module 'ClientMenuSkin.h'))) {
         $options += '/DVISUAL_ORIGINAL_AVATAR'
     } elseif (Select-String -LiteralPath (Join-Path $Module 'ClientMenuSkin.h') -Pattern '\bInstalledPack\b' -Quiet) {

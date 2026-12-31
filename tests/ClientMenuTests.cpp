@@ -16,23 +16,38 @@ void Check(bool ok, const char* message)
 
 void TestMotion()
 {
-    Motion opening;
-    opening.Animate(1, 100, 150, true);
-    Check(MenuScale(opening.At(100, true)) == .35f && opening.At(175, true) == .875f &&
-        MenuScale(opening.At(178, true)) > 1.199f && std::abs(MenuScale(opening.At(220,true)) - .95f) < .001f &&
-        MenuScale(opening.At(250,true)) == 1, "opening reaches the overshoot, undershoot and settled poses");
-    opening.Animate(0, 175, 140, true);
-    Check(opening.At(175, true) == .875f && opening.At(320, true) == 0,
-        "interrupted opening closes from its current opacity");
+    Check(MenuScale(0) == .5f && OpeningAlpha(0) == 0 && MenuScale(.65f) == 1.15f &&
+        OpeningAlpha(.65f) == 1 && MenuScale(.8f) > 1 && OpeningAlpha(.8f) == 1 && MenuScale(1) == 1,
+        "opening fades to the peak and settles smoothly without an undershoot");
+    const Motion closing{1, 0, 0, 140};
+    MenuPixels frozen;
+    frozen.frozen.value.store(1);
+    Check(CloseProgress(closing, 0) == 1 && CloseProgress(closing, 70) == .75f && CloseProgress(closing, 140) == 0 &&
+        std::abs(frozen.Scale(.75f) - .95f) < .0001f && frozen.Scale(0) == .8f && frozen.Alpha(.75f) == .75f,
+        "closing accelerates with synchronized scale and opacity");
+    View favorite;
+    favorite.navigation.Show(Page::Zoom);
+    SwitchMotion stars;
+    stars.Sample(favorite, 0);
+    favorite.navigation.SetFavorites(1u << MenuZoom);
+    stars.Sample(favorite, 100);
+    Check(stars.Sample(favorite, 160) && favorite.star == .5f, "star eases to cyan");
+    stars.Sample(favorite, 220);
+    favorite.navigation.SetFavorites(0);
+    stars.Sample(favorite, 220);
+    Check(stars.Sample(favorite, 280) && favorite.star == .5f && !stars.Sample(favorite, 340) && favorite.star == 0,
+        "star eases back to white in 120 ms");
     Motion slide{1, 0, 100, 150};
     Check(PageOffset(slide, 100) == 1 && PageOffset(slide, 175) == .125f && PageOffset(slide, 250) == 0 &&
         PageOffset({-1, 0, 100, 150}, 175) == -.125f,
         "Settings ease out over 150 ms and return in reverse");
-    for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov})
+    for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov,
+        TabAvatars, TabTitle, TabCount})
     {
         View view;
         SwitchMotion switches;
-        view.navigation.Show(control == MenuNametagHud ? Page::Nametag : Page::Zoom);
+        view.navigation.Show(control >= TabAvatars && control <= TabCount ? Page::TabList :
+            control == MenuNametagHud ? Page::Nametag : Page::Zoom);
         Check(!switches.Sample(view, 100), "switches start at the stored state");
         view.enabled[control] = true;
         Check(switches.Sample(view, 150) && switches.Sample(view, 210) && view.switchPosition[control] == .5f,
@@ -124,7 +139,7 @@ void TestLayout()
     for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {640, 360}, {2566, 1440}})
     {
         Layout home(dimensions.first, dimensions.second, nav);
-        const float peak = MenuScale(Motion{0,1,0,1}.At(.52, true));
+        const float peak = MenuScale(.65f);
         const float safeTop = dimensions.second * (1 - 1 / peak) / 2;
         const float safeLeft = dimensions.first * (1 - 1 / peak) / 2;
         Check(home.bar.Y - home.bar.Height * .03f >= safeTop &&
@@ -207,6 +222,7 @@ void TestLayout()
             {
                 if (item.control == Avatar) continue;
                 const RowParts parts(item.rect, item.control);
+                if (item.control == ResetSettings) continue;
                 Check(parts.label.Width > 0 && (parts.track.IsEmptyArea() || parts.Travel() > 0),
                     "narrow Settings rows retain labels and usable slider travel");
             }
@@ -220,7 +236,7 @@ void TestLayout()
         {
             const Layout start(dimensions.first, dimensions.second, nav);
             const Layout end(dimensions.first, dimensions.second, nav, static_cast<float>(start.maxScroll));
-            const auto& lastBox = end.items.back().rect;
+            const auto& lastBox = end.items[1].rect;
             const float left = end.items[1].rect.X - end.panel.X;
             const float right = page == Page::Home ? end.Find(MenuBright)->rect.GetRight() : lastBox.GetRight();
             Check(end.items.back().control == Controls(page).back() &&
@@ -230,6 +246,11 @@ void TestLayout()
                 "equal horizontal margins and short lists start below the header");
             if (page != Page::Home)
             {
+                const auto& reset = end.items.back().rect;
+                Check(end.items.back().control == ResetSettings &&
+                    std::abs(reset.X + reset.Width / 2 - dimensions.first / 2.f) < .01f &&
+                    end.Hit(reset.X + reset.Width / 2, reset.Y + reset.Height / 2) == int(Controls(page).size()-1),
+                    "each settings page ends with a centered clickable reset");
                 const auto& avatar = start.items.front().rect;
                 Check(std::abs(avatar.Y - start.panel.Y - left) < .01f &&
                     std::abs(avatar.X - start.panel.X - left) < .01f &&
@@ -290,6 +311,11 @@ void TestLayout()
     const auto& tile = layout.Find(MenuZoom)->rect;
     Check(layout.Hit(tile.X - 1, tile.Y + tile.Height / 2, &motion) == layout.Find(MenuZoom)->index &&
         layout.Hit(tile.X - 1, tile.Y + tile.Height / 2) == -1, "expanded Home edges remain clickable");
+    HomeMotion gears;
+    Check(gears.Advance(MenuZoom, 25, true) && gears.gear[MenuZoom] > 0 && gears.gear[MenuZoom] < 1 &&
+        !gears.gear[MenuFps], "gear hover animates only the targeted square");
+    for (int i = 0; i < 16; ++i) gears.Advance(MenuZoom, 50 + 25 * i, false);
+    Check(gears.gear[MenuZoom] == 0, "leaving the gear clears its highlight even over the same tile");
     motion.Press(MenuZoom, 100);
     Check(motion.Advance(MenuZoom, 125) && motion.scale[MenuZoom] < 0 && motion.scale[MenuZoom] >= -.03f &&
         motion.releaseAt > 155 && motion.releaseAt < 158, "shallow press releases about 1.5 times faster");
@@ -300,7 +326,7 @@ void TestLayout()
     nav.Show(Page::Zoom);
     Layout first(320, 200, nav);
     Layout last(320, 200, nav, static_cast<float>(first.maxScroll));
-    Check(first.items.size() < Controls(Page::Zoom).size() && last.scroll > 0 && last.items.back().control == MenuShowCurrentFov,
+    Check(first.items.size() < Controls(Page::Zoom).size() && last.scroll > 0 && last.items.back().control == ResetSettings,
         "scroll reveals the last setting when rows overflow");
     const Layout entry(320, 200, nav, 0, 1);
     Check(entry.opacity == 0 && first.opacity == 1 &&
@@ -421,6 +447,9 @@ void TestHudFit(HDC dc)
         return result;
     };
     const auto full = capture(1280, 720, {});
+    Check(std::find(full.fpsPixels.begin(), full.fpsPixels.end(), 0xff00bfffu) != full.fpsPixels.end() &&
+        std::find(full.fovPixels.begin(), full.fovPixels.end(), 0xff00bfffu) == full.fovPixels.end(),
+        "only FPS numbers use the module cyan");
     const LONG pairWidth = full.fps.right + margin + 1280 - full.fov.left;
     for (const LONG width : {pairWidth, 540L})
     {
@@ -685,7 +714,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
         Gdiplus::Color base, content;
         background.GetPixel(int(row.X + row.Width / 3), int(row.Y + row.Height / 2), &base);
         foreground.GetPixel(int(row.X + row.Width / 3), int(row.Y + row.Height / 2), &content);
-        Check(base.GetA() == 40 && content.GetA() >= 184, "only the incoming content moves over the panel");
+        Check(base.GetA() == 0 && content.GetA() >= 184, "only the incoming content moves over the panel");
         for (int frame = 0; frame <= 9; ++frame)
         {
             const double ms = frame * 1000. / 60;
@@ -790,7 +819,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                                     parts.ProgressAt(parts.track.X) == 0 && parts.ProgressAt(parts.track.GetRight()) == 1 &&
                                     std::abs(parts.ProgressAt(parts.ThumbCenter(.37f)) - .37f) < .001f,
                                     "all slider thumbs stay within the track and invert pointer travel");
-                            Check(item.rect.Width == zoom.items[1].rect.Width && item.rect.Height == zoom.rowHeight &&
+                            Check((item.control == ResetSettings || item.rect.Width == zoom.items[1].rect.Width) && item.rect.Height == zoom.rowHeight &&
                                 item.rect.Y >= layout.viewport.Y - .001f &&
                                 item.rect.GetBottom() <= layout.viewport.GetBottom() + .001f,
                                 "whole-row offsets display complete, equally sized rows");
@@ -844,7 +873,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 }
                 const auto& value = parts.value;
                 const auto box = pixel(value.X + value.Width * .12f, value.Y + value.Height / 2);
-                Check((box >> 24) >= 203 && (box >> 24) <= 207, "20 percent value fill over the row");
+                Check((box >> 24) >= 197 && (box >> 24) <= 199, "20 percent value fill over the row");
             }
             if (page == Page::Nametag)
             {
@@ -916,14 +945,14 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 {
                     Check(scrolled.Hit(area.X + 2, area.Y - 1) == -1, "hidden part of a row rejects clicks");
                     const Layout end(width, height, view.navigation, static_cast<float>(layout.maxScroll));
-                    Check(end.items.back().control == MenuShowCurrentFov &&
+                    Check(end.items.back().control == ResetSettings &&
                         std::abs(end.items.back().rect.GetBottom() - area.GetBottom()) < .01f,
                         "last setting is fully visible at the scroll limit");
                 }
             }
             view.navigation.Move(1, 0);
             if (page == Page::General)
-                Check(view.navigation.Selected() == OpenKey && layout.items.back().control == MainColor,
+                Check(view.navigation.Selected() == OpenKey && layout.items.back().control == ResetSettings,
                     "the selection comparison exercises the visible menu shortcut");
             Check(painter.Draw(bitmap, layout, view) && pixels == baseline,
                 "changing selection adds no outlines or other marks");
@@ -935,10 +964,10 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 "menu bitmap is transparent outside the panel and glow");
             Check(bitmap.GetPixel(static_cast<int>(panel.X + panel.Width * .85f),
                 static_cast<int>(panel.Y + panel.Height / 5), &fill) == Gdiplus::Ok &&
-                fill.GetA() == 40 && fill.GetR() < fill.GetG() && fill.GetG() < fill.GetB(),
-                "the translucent panel has a blue tint");
+                fill.GetA() == 0,
+                "the center of the panel has no fill");
             Check(bitmap.GetPixel(static_cast<int>(row.X + row.Height * .24f), static_cast<int>(row.Y + row.Height / 2),
-                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 195) <= 1 &&
+                &control) == Gdiplus::Ok && std::abs(int(control.GetA()) - 184) <= 1 &&
                 control.GetR() <= 13 && control.GetG() <= 13 && control.GetB() <= 16,
                 "the black control at 72 percent opacity is composited over the panel");
             const auto portrait = layout.items.front().rect;
@@ -953,7 +982,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
             if (page == Page::Home)
                 Check(blended > portrait.Width, "the circular portrait has antialiased edge coverage");
             for (int y = int(std::ceil(layout.viewport.GetBottom())) + 1; y < panel.GetBottom() - panel.Width * .035f; ++y)
-                Check(pixels[(y * width + width / 2) * 4 + 3] == 40, "the bottom margin contains no status text");
+                Check(pixels[(y * width + width / 2) * 4 + 3] == 0, "the bottom margin contains no status text");
         }
     }
     painter.Stop();

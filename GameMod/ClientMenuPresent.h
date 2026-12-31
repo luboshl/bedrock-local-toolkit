@@ -115,8 +115,8 @@ namespace clientmenu
         bool interactive;
         ScalePose pose;
         unsigned favorites;
-        std::array<bool, BlurStrength + 1> disabled{};
-        std::array<float, BlurStrength + 1> progress;
+        std::array<bool, ResetSettings + 1> disabled{};
+        std::array<float, ResetSettings + 1> progress;
         std::unique_ptr<const View> outgoingHome;
 
         MenuGeometry(uint64_t generation, int clientWidth, int clientHeight, const View& view, Layout bounds,
@@ -125,7 +125,7 @@ namespace clientmenu
               layout(std::move(bounds)), home(tiles), offset(pageOffset), interactive(enabled)
         {
             favorites = view.navigation.favorites;
-            for (int i = 0; i <= BlurStrength; ++i)
+            for (int i = 0; i <= ResetSettings; ++i)
             {
                 const auto parent = Dependency(Control(i));
                 disabled[i] = parent != i && !view.enabled[parent];
@@ -391,7 +391,7 @@ namespace clientmenu
                 // the last committed artwork, never a pending opening or
                 // closing sample that the worker might discard on focus loss.
                 const auto scene = active.bitmap || allowHeld ? BackgroundFrame(active.bitmap != nullptr) : MenuFrame{};
-                return notice || (scene.bitmap && scene.bitmap->blur > 0) ? draw(scene) : S_OK;
+                return notice || (scene.bitmap && scene.bitmap->HasBlur()) ? draw(scene) : S_OK;
             }
 
             void SetPassive(const std::shared_ptr<const MenuPixels>& image, float opacity = 0)
@@ -424,7 +424,7 @@ namespace clientmenu
                 std::lock_guard lock(mutex_);
                 MenuFrame sample{drawing.load() ? std::atomic_load(&pixels) : nullptr, menuOpacity.load(), ++menuSerial};
                 if (sample.bitmap && firstShown_ && opening_.duration > 0)
-                    sample.opacity = opening_.At(now, true);
+                    sample.opacity = opening_.Linear(now);
                 if (sample.bitmap && !sample.bitmap->background.empty())
                 {
                     const auto& slide = sample.bitmap->slide;
@@ -447,17 +447,22 @@ namespace clientmenu
                 pending_ = {};
                 last_ = menuSerial.load();
                 session = ++session_;
-                if (shown_.bitmap) shown_.bitmap->frozen.value.store(shown_.bitmap->Scale(shown_.opacity));
+                // Reclosing before the first new commit reuses the already
+                // frozen bitmap. Keep its original progress as the reference.
+                if (shown_.bitmap && !shown_.bitmap->frozen.value.load())
+                    shown_.bitmap->frozen.value.store(shown_.opacity);
                 std::atomic_store(&pixels, shown_.bitmap);
                 menuOpacity.store(shown_.opacity);
                 return shown_;
             }
 
-            float Reopen()
+            float Reopen(ScalePose* pose = nullptr)
             {
                 std::lock_guard lock(mutex_);
                 pending_ = {};
                 last_ = menuSerial.load();
+                if (pose && shown_.bitmap)
+                    *pose = {shown_.bitmap->Scale(shown_.opacity), shown_.opacity, shown_.bitmap->Alpha(shown_.opacity)};
                 menuOpacity.store(shown_.opacity);
                 return shown_.opacity;
             }
@@ -465,7 +470,8 @@ namespace clientmenu
             float Opacity()
             {
                 std::lock_guard lock(mutex_);
-                return shown_.bitmap ? shown_.opacity : handoff_.opacity;
+                const auto& visible = shown_.bitmap ? shown_ : handoff_;
+                return visible.bitmap ? visible.bitmap->Alpha(visible.opacity) : 0.f;
             }
 
             MenuInput Read()
@@ -522,6 +528,9 @@ namespace clientmenu
                 MenuInput input;
                 if (draw == S_OK)
                 {
+                    // The initial transparent composition starts the clock
+                    // without granting input until visible pixels are committed.
+                    if (current && !firstShown_) QueryPerformanceCounter(&firstShown_.emplace());
                     shown_ = rendered.opacity > 0 ? rendered : MenuFrame{};
                     // The frozen closing bitmap can update the displayed
                     // opacity but cannot restore its expired input session.
@@ -529,7 +538,6 @@ namespace clientmenu
                     {
                         handoff_ = {};
                         passive_.store(false);
-                        if (!firstShown_) QueryPerformanceCounter(&firstShown_.emplace());
                         if (rendered.offset && slideId_ != rendered.bitmap->slide.start)
                         {
                             slideId_ = rendered.bitmap->slide.start;

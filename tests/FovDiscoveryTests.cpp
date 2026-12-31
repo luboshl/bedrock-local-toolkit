@@ -172,6 +172,10 @@ namespace
         expected += "[Shortcuts]\r\nZoom=Z\r\n";
         std::ifstream file(config.Path(), std::ios::binary);
         Check(std::string(std::istreambuf_iterator<char>(file), {}) == expected, "menu edit preserves unrelated UTF-8 bytes");
+        file.close();
+        Check(toolkitini::SaveValue(config.Path(), L"ClientMenu", L"Favorites", L"Zoom") &&
+            toolkitini::SaveValue(config.Path(), L"ClientMenu", L"Favorites", L"") && !LoadFavorites(config.Path()),
+            "removing the last favorite survives UTF-8 BOM persistence");
     }
 
     void TestMenuHookRecovery()
@@ -414,7 +418,7 @@ namespace
         auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         g_menuNavigation.Show(Page::Sneak);
         config.Set(L"ToggleSneak", L"Custom", L"obsolete");
-        Check(Controls(Page::Sneak) == std::vector<Control>{Avatar, UseCustomKey, SneakKey} &&
+        Check(Controls(Page::Sneak) == std::vector<Control>{Avatar, UseCustomKey, SneakKey, ResetSettings} &&
             MenuView().enabled[UseCustomKey], "Use Custom Key precedes its selector and is independent of the session switch");
         ActivateMenuControl(SneakKey);
         for (int conflict : {VK_SHIFT, int('T'), int('6'), VK_F6, VK_F7, VK_F8, VK_F10})
@@ -1149,6 +1153,30 @@ namespace
             !restored.tabList.avatars && restored.tabList.rows == 5 && restored.tabList.text == 28 &&
             restored.tabList.avatar == 35 && restored.tabList.x == 10 && restored.tabList.y == 20 &&
             restored.tabList.scale == 110 && restored.tabList.opacity == 60, "Tab List settings round trip");
+        g_menuNavigation.SetFavorites(LoadFavorites(temp.Path()));
+        ToggleFavorite(MenuTabList);
+        const auto pinned = LoadFavorites(temp.Path());
+        Check((pinned & (1u << MenuTabList)) && g_menuNavigation.Favorite(MenuTabList),
+            "Tab List can be pinned alongside the default Favorites");
+        const auto binding = g_sneakBinding.exchange({VK_TAB, sneak::Problem::None});
+        const auto revision = g_settingsRevision.load();
+        Check(!RestoreMenuDefaults(Page::TabList) && !RestoreMenuDefaults(Page::General) &&
+            g_settingsRevision.load() == revision && tablist::Same(restored.tabList, g_zoomConfig.tabList),
+            "neither reset can assign Tab over the active Sneak key");
+        g_sneakBinding.store({});
+        temp.Set(L"Shortcuts", L"Nametag", L"TAB");
+        Check(!RestoreMenuDefaults(Page::TabList) && !RestoreMenuDefaults(Page::General) &&
+            g_settingsRevision.load() == revision && ReadZoomConfig(temp.Path(), restored) &&
+            restored.nametagKey == VK_TAB && tablist::Same(restored.tabList, g_zoomConfig.tabList) &&
+            g_toast == L"Check settings and shortcut conflicts", "a reserved Tab cancels both resets before saving");
+        temp.Set(L"Shortcuts", L"Nametag", L"F9");
+        ActivateMenuControl(ResetSettings);
+        Check(ReadZoomConfig(temp.Path(), restored) && tablist::Same(restored.tabList, {}) &&
+            tablist::Same(g_zoomConfig.tabList, {}) && !MenuView().enabled[MenuTabList] &&
+            MenuView().values[TabKey] == L"TAB" && Available(TabAvatar) && restored.nametagKey == VK_F9 &&
+            LoadFavorites(temp.Path()) == pinned && g_toast == L"Settings reset",
+            "page reset restores every Tab List preference and the saved switch, retaining Favorites and other bindings");
+        g_sneakBinding.store(binding);
         TemporaryToolkitConfig legacy;
         legacy.Set(L"Shortcuts", L"ClientMenu", L"TAB");
         Check(ReadZoomConfig(legacy.Path(), restored) && restored.menuKey == VK_TAB &&
@@ -2199,7 +2227,7 @@ namespace
             suspended.Reset(&last);
             Check(!suspended.ForegroundNotice(startup).pixels && !suspended.Take().bitmap &&
                 !suspended.Submit(first, S_OK, S_OK, true) &&
-                !suspended.Read().geometry && suspended.Opacity() == first.opacity,
+                !suspended.Read().geometry && suspended.Opacity() == OpeningAlpha(first.opacity),
                 "suspension retires the queued game frame while retaining the last committed opacity");
 
             const auto frozen = presentation.Freeze(session);
@@ -2249,8 +2277,8 @@ namespace
             "an unconfirmed opening cannot blur the game");
         const auto later = makeFrame(.875f);
         const auto lastGameBlur = blurFor(later);
-        Check(lastGameBlur == 2 && presentation.Submit(later, S_OK, S_OK, true) &&
-            blurFor(later, false, true) == 2 && presentation.Read().opacity == first.opacity,
+        Check(lastGameBlur == 8 * OpeningAlpha(.25f) && presentation.Submit(later, S_OK, S_OK, true) &&
+            blurFor(later, false, true) == 8 * OpeningAlpha(.25f) && presentation.Read().opacity == first.opacity,
             "the second successful game frame keeps the visible pose while its worker commit is delayed");
         // No subsequent presentation can repair the game buffer after focus loss.
         MenuFrame held;
@@ -2259,29 +2287,29 @@ namespace
             lastGameBlur == FrameBlur(held.bitmap.get(), held.opacity, false).scene &&
             !presentation.Complete(later, S_OK, S_OK, true),
             "discarding the queued sample leaves the stopped game and sharp artwork at the same opening pose");
-        Check(blurFor({}, true) == 2 && blurFor({}, false, true) == 0,
+        Check(blurFor({}, true) == 8 * OpeningAlpha(.25f) && blurFor({}, false, true) == 0,
             "a suspended page blurs verified gameplay only");
         session = presentation.Reset(nullptr, true);
         const auto resumed = makeFrame(.75f);
-        Check(blurFor(resumed) == 2 && !presentation.Submit(resumed, S_OK, DXGI_STATUS_OCCLUDED, true) &&
-            blurFor(resumed) == 2 && presentation.Complete(resumed, S_OK, S_OK, true),
+        Check(blurFor(resumed) == 8 * OpeningAlpha(.25f) && !presentation.Submit(resumed, S_OK, DXGI_STATUS_OCCLUDED, true) &&
+            blurFor(resumed) == 8 * OpeningAlpha(.25f) && presentation.Complete(resumed, S_OK, S_OK, true),
             "resuming or failing a presentation cannot advance the held blur");
         const auto previous = std::atomic_load(&pixels);
         const auto opacity = menuOpacity.load();
         auto fade = presentation.Freeze(session);
         fade.serial = ++menuSerial;
         fade.opacity = .375f;
-        Check(blurFor(fade) == 6 && presentation.Submit(fade, S_OK, S_OK, true),
+        Check(blurFor(fade) == 8 && presentation.Submit(fade, S_OK, S_OK, true),
             "a frozen closing bitmap retains its visible blur after its input session expires");
         presentation.Complete(presentation.Take(), S_OK, S_OK, true);
-        Check(!presentation.Read().geometry && blurFor(fade) == 3 && blurFor({}, true) == 0,
+        Check(!presentation.Read().geometry && blurFor(fade) == 4 && blurFor({}, true) == 0,
             "the next foreground fade uses the committed lower opacity without restoring input");
         fade.serial = ++menuSerial;
         fade.opacity = .125f;
         Check(presentation.Submit(fade, S_OK, S_OK, true) && presentation.Reopen() == .375f &&
             !presentation.Take().bitmap, "a reversal discards an uncommitted fade");
         const auto sharp = makeFrame(.5f, 0);
-        Check(blurFor(sharp) == 3 && presentation.Complete(sharp, S_OK, S_OK, true) &&
+        Check(blurFor(sharp) == 4 && presentation.Complete(sharp, S_OK, S_OK, true) &&
             blurFor(sharp) == 0 && blurFor(sharp, false, true) == 0,
             "the zero setting leaves the scene sharp as soon as its artwork commits");
         presentation.Reset();
@@ -2541,7 +2569,7 @@ namespace
             const int height = width * 9 / 16;
             g_menuSize = {width, height};
             g_homeMotion = {};
-            const auto input = FixtureInput(0, .35f);
+            const auto input = FixtureInput(0, .2f);
             const auto& rect = input.geometry->layout.Find(MenuZoom)->rect;
             const POINT pointer{LONG(std::ceil(rect.X + 1)), LONG(rect.Y + rect.Height / 2)};
             const POINT hovered{LONG(width / 2 + (rect.X + rect.Width / 2 - width / 2) * MenuScale(input.opacity)),
@@ -2636,6 +2664,8 @@ namespace
         image->width = 640;
         image->height = 360;
         image->blur = float(g_menuBlur);
+        image->panel = float(g_panelBlur.Effective());
+        image->rows = float(g_boxBlur.Effective());
         image->bgra.resize(640 * 360 * 4);
         if (paint)
             Check(MenuOverlay::Paint(image->bgra.data(), 640, 360, g_menuPainter, MenuView(), g_menuScroll, false),
@@ -4167,6 +4197,10 @@ namespace
     {
         TemporaryToolkitConfig config;
         const auto previous = std::exchange(g_toolkitConfigPath, config.Path());
+        Check(LoadFavorites(config.Path()) == ((1u << MenuDay) | (1u << MenuBright) | (1u << MenuNametag) | (1u << MenuZoom)),
+            "only the four default modules are pinned when the list is missing");
+        config.Set(L"ClientMenu", L"Favorites", L"");
+        Check(!LoadFavorites(config.Path()), "an explicitly empty list survives an upgrade");
         const auto enabled = std::exchange(g_blurEnabled, true);
         const auto blur = std::exchange(g_menuBlur, 6);
         const bool zoom = g_zoomEnabled;
@@ -4225,7 +4259,7 @@ namespace
         const int y = int(last.scrollThumb.Y + 5);
         UseFixtureMouse({MenuMouseEvent::Left,x,y});
         Check(g_menuDrag && g_menuScroll == settings.maxScroll, "thumb grab preserves pointer offset");
-        MoveMenuDrag(y - int(last.ScrollTravel()/2));
+        MoveMenuDrag(y - int(std::lround(last.ScrollTravel()/2)));
         Check(std::abs(g_menuScroll - settings.maxScroll/2.f) < 4, "thumb drag reaches middle");
         UseFixtureMouse({MenuMouseEvent::LeftUp,x,int(track.Y - 1)});
         Check(!g_menuDrag && !g_menuScroll && !g_menuScrollTarget, "drag release clamps to top");
@@ -4233,7 +4267,7 @@ namespace
         Check(!g_menuNavigation.Favorite(MenuZoom), "star removes keyboard favorite");
         click(settings.favorite);
         Check(g_menuNavigation.Favorite(MenuZoom) && LoadFavorites(config.Path()) == (1u << MenuZoom) &&
-            zoom == g_zoomEnabled && MenuView().toast == L"Added to Favorites", "star saves independently");
+            zoom == g_zoomEnabled && MenuView().toast == L"Added to FAVORITES", "star saves independently");
         click(settings.Find(Avatar)->rect);
         settle();
         click(home.tabs[1]);
@@ -4262,7 +4296,7 @@ namespace
         click(home.tabs[2]);
         settle();
         const Layout general(1280,720,g_menuNavigation);
-        const auto toggle = RowParts(general.Find(BlurEnabled)->rect, BlurEnabled).toggle;
+        const auto toggle = RowParts(general.Find(BlurStrength)->rect, BlurStrength).toggle;
         const auto slider = RowParts(general.Find(BlurStrength)->rect, BlurStrength);
         click(toggle);
         click(slider.track);
@@ -4280,6 +4314,92 @@ namespace
         g_menuBlur = blur;
         g_blurEnabled = enabled;
         g_toolkitConfigPath = previous;
+    }
+
+    void TestMenuReset()
+    {
+        TemporaryToolkitConfig config;
+        const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
+        const auto original = g_zoomConfig;
+        const auto originalBlur = g_menuBlur;
+        const auto originalEnabled = g_blurEnabled;
+        const auto panel = g_panelBlur, boxes = g_boxBlur;
+        const auto color = g_mainColor;
+        const fpscounter::Settings fps{g_menuFpsEnabled, g_menuFpsSize, g_menuFpsPosition};
+        const auto binding = g_sneakBinding.exchange({});
+        config.Set(L"ClientMenu", L"BackgroundBlurEnabled", L"false");
+        config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"7");
+        config.Set(L"ClientMenu", L"Favorites", L"FPS");
+        config.Set(L"ClientMenu", L"MainColor", L"#112233");
+        config.Set(L"Shortcuts", L"ClientMenu", L"P");
+        config.Set(L"Shortcuts", L"TabList", L"6");
+        config.Set(L"TabList", L"Enabled", L"true");
+        config.Set(L"TabList", L"RowsPerColumn", L"3");
+        config.Set(L"Shortcuts", L"Zoom", L"Z");
+        config.Set(L"Shortcuts", L"Nametag", L"T");
+        config.Set(L"Zoom", L"FirstPersonFov", L"41");
+        config.Set(L"fps_counter", L"font_size", L"19");
+        config.Set(L"Diagnostics", L"Enabled", L"true");
+        ReloadMenuBlur(config.Path());
+        Check(!EffectiveBlur() && !g_panelBlur.Effective() && !g_boxBlur.Effective(),
+            "old disabled blur applies to all inherited layers");
+        Check(SaveMenuNumber(BlurEnabled, 1) && SaveMenuNumber(BlurStrength, 2) &&
+            SaveMenuNumber(PanelEnabled, 1) && SaveMenuNumber(BoxStrength, 5), "write independent blur levels");
+        ReloadMenuBlur(config.Path());
+        Check(EffectiveBlur() == 2 && g_panelBlur.Effective() == 7 && !g_boxBlur.Effective() &&
+            g_boxBlur.strength == 5 && SaveMenuNumber(BoxEnabled, 1) && SaveMenuNumber(BlurEnabled, 0) &&
+            !EffectiveBlur() && g_boxBlur.Effective() == 5 && g_panelBlur.Effective() == 7,
+            "neither a legacy migration nor disabling one layer changes the other two");
+        ZoomConfig saved;
+        Check(!RestoreMenuDefaults(Page::Zoom) && ReadZoomConfig(config.Path(), saved) &&
+            saved.zoomKey == 'Z' && saved.firstPersonFov == 41 && saved.nametagKey == 'T',
+            "a shortcut conflict cannot partially reset the module");
+        config.Set(L"Shortcuts", L"Nametag", L"F9");
+        Check(RestoreMenuDefaults(Page::Zoom) && ReadZoomConfig(config.Path(), saved) &&
+            saved.firstPersonFov == 25 && saved.cameraSmoothingEnabled && saved.zoomKey == 'T' &&
+            saved.menuKey == 'P' && saved.nametagKey == VK_F9 && fpscounter::LoadSettings(config.Path()).fontSize == 19 &&
+            saved.tabList.enabled && saved.tabList.rows == 3 && saved.tabList.key == '6',
+            "module defaults persist independently of other module and launcher settings");
+        g_menuNavigation.Show(Page::General);
+        g_menuOpen.store(true);
+        ActivateMenuControl(ResetSettings);
+        ActivateMenuControl(ResetSettings);
+        Check(g_confirmReset && LoadMainColor(config.Path()) == 0x112233,
+            "a queued second activation cannot confirm an unseen reset");
+        ApplyMenuKey(VK_ESCAPE, true);
+        Check(!g_confirmReset && g_menuOpen && g_zoomConfig.menuKey == 'P', "Escape cancels reset");
+        ActivateMenuControl(ResetSettings);
+        auto state = std::make_shared<MenuState>();
+        state->primary.view = MenuView();
+        MenuInput confirmed;
+        confirmed.state = state;
+        ActivateMenuControl(ResetSettings, confirmed);
+        Check(!g_confirmReset && EffectiveBlur() == 4 && g_panelBlur.Effective() == 4 && g_boxBlur.Effective() == 4 &&
+            LoadMainColor(config.Path()) == kDefaultMainColor && g_zoomConfig.menuKey == '6' &&
+            g_menuFpsSize == fpscounter::kDefaultFontSize && LoadFavorites(config.Path()) == (1u << MenuFps) &&
+            ReadZoomConfig(config.Path(), saved) && saved.nametagKey == VK_F9 && saved.menuKey == '6' &&
+            tablist::Same(saved.tabList, {}) && tablist::Same(g_zoomConfig.tabList, {}) &&
+            g_toast == L"All settings reset", "a confirmed reset restores all menu settings and reassigns keys together");
+        std::wstring preserved;
+        Check(ReadToolkitConfigValue(L"Diagnostics", L"Enabled", preserved, config.Path()) && preserved == L"true",
+            "other INI sections survive reset");
+        g_toolkitConfigPath.clear();
+        const auto revision = g_settingsRevision.load();
+        Check(!RestoreMenuDefaults(Page::Fps) && revision == g_settingsRevision.load() &&
+            g_toast == L"Could not save settings", "a failed reset is not applied or reported as successful");
+        CloseMenu();
+        g_menuNavigation = {};
+        g_toolkitConfigPath = previousPath;
+        ApplyLiveZoomConfig(original);
+        g_sneakBinding.store(binding);
+        g_menuBlur = originalBlur;
+        g_blurEnabled = originalEnabled;
+        g_panelBlur = panel;
+        g_boxBlur = boxes;
+        g_mainColor = color;
+        g_menuFpsEnabled = fps.enabled;
+        g_menuFpsSize = fps.fontSize;
+        g_menuFpsPosition = fps.position;
     }
 
     void TestKeyPromptFade()
@@ -4439,14 +4559,12 @@ namespace
             presentedMenu.Complete(presentedMenu.Begin(), E_FAIL, S_OK, true);
             presentedMenu.Complete(presentedMenu.Begin(), S_OK, E_FAIL, true);
             presentedMenu.Complete(presentedMenu.Begin(), S_OK, S_OK, false);
-            auto empty = presentedMenu.Begin();
-            empty.opacity = 0;
-            presentedMenu.Complete(empty, S_OK, S_OK, true);
-            presentedMenu.Complete(late, S_OK, S_OK, true);
+            presentedMenu.Complete(late, S_OK, S_OK, false);
             const float entry = SampleMenuVisibility(300);
-            Check(!presentedMenu.FirstShown() && entry == menuOpacity.load() && entry > 0 && entry < .1f &&
-                MenuScale(entry) < .91f, "a delayed first menu frame waits at the start of the fade and scale");
+            Check(!presentedMenu.FirstShown() && entry == 0 && MenuScale(entry) == .5f,
+                "a delayed first menu frame waits at half size and zero opacity");
             PresentFixtureBitmap();
+            Check(!presentedMenu.Read().geometry, "transparent composition cannot accept mouse input");
             const auto start = PerformanceTimeMs(presentedMenu.FirstShown().value());
             PresentFixtureBitmap();
             const float middle = SampleMenuVisibility(start + 25);
@@ -4458,7 +4576,7 @@ namespace
             const auto beforeSuspend = presentedMenu.Begin();
             g_pageSlide = {-1, 0, start, 150};
             SuspendMenu();
-            Check(!g_pageSlide.from && !g_outgoingPage && presentedMenu.Opacity() == middle &&
+            Check(!g_pageSlide.from && !g_outgoingPage && presentedMenu.Opacity() == OpeningAlpha(middle) &&
                 !presentedMenu.Read().geometry, "suspension settles an empty entrance without finishing the opening");
             g_menuSuspended = false;
             g_menuSession = presentedMenu.Reset(nullptr, true);
@@ -4552,8 +4670,9 @@ namespace
             const double half = g_menuVisibility.start + g_menuVisibility.duration / 2;
             AdvanceMenuClose(half);
             const auto fade = presentedMenu.Begin();
-            Check(fade.bitmap && fade.bitmap->Scale(fade.opacity) == MenuScale(opacity),
-                "the last displayed scale stays frozen through a partial close");
+            Check(fade.bitmap && std::abs(fade.bitmap->Scale(fade.opacity) - .95f * MenuScale(opacity)) < .001f &&
+                std::abs(fade.bitmap->Alpha(fade.opacity) - .75f * OpeningAlpha(opacity)) < .001f,
+                "partial close accelerates from the last displayed scale and opacity");
             if (showFade) presentedMenu.Complete(fade, S_OK, S_OK, true);
             presentedMenu.Complete(stale, S_OK, S_OK, true);
             ReverseMenuClose(half);
@@ -4564,7 +4683,8 @@ namespace
                 "only a confirmed closing frame can change the opacity used when reopening");
             presentedMenu.Complete(fade, S_OK, S_OK, true);
             DismissMenu(true);
-            Check(g_menuVisibility.from == expected && std::atomic_load(&pixels) == bitmap,
+            Check(g_menuVisibility.from == expected && std::atomic_load(&pixels) == bitmap &&
+                std::abs(bitmap->Scale(expected) - (showFade ? .95f : 1.f) * MenuScale(opacity)) < .001f,
                 "reclosing before repaint ignores a late completion from the previous fade");
             CloseMenu();
         }
@@ -4601,13 +4721,13 @@ namespace
                 screen(x(2), shown.geometry->width), screen(y(2), shown.geometry->height), 0, shown};
             const auto key = g_zoomConfig.menuKey;
             g_menuNavigation.index = 1;
-            ActivateMenuControl(OpenKey);
-            UseMenuMouseEvent(outside);
-            Check(g_menuOpen && !g_menuEditing && g_zoomConfig.menuKey == key,
-                "outside click cancels pending capture without closing the menu");
+            if (cycle & 1) ActivateMenuControl(OpenKey);
             g_menuKeysPending = {VK_RETURN, key};
-            UseMenuMouseEvent(outside);
-            Check(!g_menuOpen && drawing && !presentedMenu.Read().geometry && g_menuVisibility.to == 0 &&
+            auto click = outside;
+            if (cycle & 1) click.input = FixtureInput(0, shown.opacity);
+            UseMenuMouseEvent(click);
+            Check(!g_menuOpen && !g_menuEditing && g_zoomConfig.menuKey == key && drawing &&
+                !presentedMenu.Read().geometry && g_menuVisibility.to == 0 &&
                 g_menuKeysPending.size() == 1 && g_menuKeysPending.front().key == key,
                 "outside click fades, retires stale actions and retains the next menu edge");
             g_menuKeysPending.clear();
@@ -4655,10 +4775,20 @@ namespace
             for (const float opacity : {0.f, .5f, 1.f})
             {
                 const FrameBlur blur(&menu, opacity, true);
-                Check(blur.scene == strength * opacity && blur.notice == kNoticeBlur &&
+                Check(blur.scene == strength * OpeningAlpha(opacity) && blur.notice == kNoticeBlur &&
                     FrameBlur(&menu, opacity, false).notice == 0,
                     "the notice keeps its local blur independently of menu strength and opacity");
             }
+        }
+        for (int maskBits = 0; maskBits < 8; ++maskBits)
+        {
+            menu.blur = maskBits & 1 ? 2.f : 0.f;
+            menu.panel = maskBits & 2 ? 3.f : 0.f;
+            menu.rows = maskBits & 4 ? 5.f : 0.f;
+            const FrameBlur blur(&menu, 1, false);
+            Check(menu.HasBlur() == (maskBits != 0) && blur.scene == menu.blur &&
+                blur.panel == menu.blur + .85f * menu.panel && blur.rows == blur.panel + .85f * menu.rows,
+                "every blur layer remains independently selectable");
         }
         Check(FrameBlur(nullptr, 0, true).scene == 0 && FrameBlur(nullptr, 0, true).notice == kNoticeBlur,
             "a standalone notice leaves the rest of the scene sharp");
@@ -5197,11 +5327,11 @@ namespace
                 "closing before Home paints releases input and retains the exact published Zoom layers");
             AdvanceMenuClose(start + 70);
             PresentFixtureBitmap();
-            Check(menuOpacity.load() == .125f && std::atomic_load(&menupresent::pixels) == bitmap,
+            Check(menuOpacity.load() == .75f && std::atomic_load(&menupresent::pixels) == bitmap,
                 "the last bitmap still fades and scales halfway through close");
             ReverseMenuClose(start + 70);
             Check(g_menuOpen && g_pageSlide.from == offset && g_menuNavigation.page == Page::Zoom &&
-                g_menuScroll == scroll && menuOpacity.load() == .125f &&
+                g_menuScroll == scroll && menuOpacity.load() == .75f &&
                 (!offset || g_outgoingPage->view.navigation.page == Page::Home),
                 "reopen resumes both layers at the published offset and scroll");
             CloseMenu();
@@ -5499,7 +5629,7 @@ namespace
             "a visible Settings click goes directly to General as Zoom leaves");
         CommitMenuPage({MenuView(), 0, .35f});
         g_menuVisibility = {1, 0, 100, 140};
-        const float before = g_menuVisibility.At(160, true);
+        const float before = CloseProgress(g_menuVisibility, 160);
         menuOpacity.store(before);
         PrepareFixtureBitmap();
         PresentFixtureBitmap();
@@ -8295,6 +8425,7 @@ int wmain(int argc, wchar_t** argv)
         TestMenuTabsAndPacks();
         std::fputs("Running menu navigation and overlay tests\n", stderr);
         TestIconMenu();
+        TestMenuReset();
         TestKeyPromptFade();
         TestHomeScroll();
         TestSuspendedMenuScroll();

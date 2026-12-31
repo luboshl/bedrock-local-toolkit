@@ -39,31 +39,53 @@ namespace clientmenu
         std::vector<BYTE> background, outgoing;
         static constexpr float kOutgoingEnd = .55f;
         D2D1_ROUNDED_RECT clip{}, bar{};
-        // At most one extra row straddles the scroll viewport.
-        static constexpr size_t kMaxBoxes = (Layout::kVisibleSettingsRows + 1) * Navigation::kHomeColumns;
-        std::array<D2D1_ROUNDED_RECT, kMaxBoxes> boxes{};
-        UINT boxCount = 0;
-        D2D1_RECT_F viewport{};
+        struct PageBoxes
+        {
+            // At most one extra row straddles the scroll viewport.
+            static constexpr size_t capacity = (Layout::kVisibleSettingsRows + 1) * Navigation::kHomeColumns;
+            std::array<D2D1_ROUNDED_RECT, capacity> shapes{};
+            UINT count = 0;
+            D2D1_RECT_F viewport{};
+
+            void Set(const Layout& layout, const View& view)
+            {
+                const bool grid = Grid(view.navigation.page);
+                viewport = Bounds(grid && !layout.maxScroll ? layout.panel : layout.viewport);
+                count = 0;
+                for (const auto& item : layout.items)
+                {
+                    if (item.control == Avatar || count == shapes.size()) continue;
+                    const auto r = grid ? item.Scaled(view.scale[item.control]) : item.rect;
+                    shapes[count++] = D2D1::RoundedRect(Bounds(r), r.Height * .33f, r.Height * .33f);
+                }
+            }
+        };
+        PageBoxes incomingBoxes, outgoingBoxes;
+
+        static D2D1_RECT_F Bounds(const Gdiplus::RectF& r)
+        {
+            return D2D1::RectF(r.X, r.Y, r.GetRight(), r.GetBottom());
+        }
 
         void SetBlurMasks(const Layout& layout, const View& view)
         {
-            const auto bounds = [](const Gdiplus::RectF& r)
-            {
-                return D2D1::RectF(r.X, r.Y, r.GetRight(), r.GetBottom());
-            };
             const float radius = layout.panel.Height * .06f;
-            clip = D2D1::RoundedRect(bounds(layout.panel), radius, radius);
-            bar = D2D1::RoundedRect(bounds(layout.bar), layout.BarRadius(), layout.BarRadius());
-            const auto page = view.navigation.page;
-            viewport = bounds(Grid(page) && !layout.maxScroll ? layout.panel : layout.viewport);
-            boxCount = 0;
-            auto add = [&](const Gdiplus::RectF& r)
-            {
-                if (boxCount < boxes.size())
-                    boxes[boxCount++] = D2D1::RoundedRect(bounds(r), r.Height * .33f, r.Height * .33f);
-            };
-            for (const auto& item : layout.items)
-                if (item.control != Avatar) add(Grid(page) ? item.Scaled(view.scale[item.control]) : item.rect);
+            clip = D2D1::RoundedRect(Bounds(layout.panel), radius, radius);
+            bar = D2D1::RoundedRect(Bounds(layout.bar), layout.BarRadius(), layout.BarRadius());
+            incomingBoxes.Set(layout, view);
+        }
+
+        // Use the identical displacement and coverage for sharp artwork
+        // and for the scene under each page, even on a frozen slide.
+        struct PagePose
+        {
+            float shift, alpha;
+        };
+        PagePose PageAt(float offset, bool departing) const
+        {
+            const float travel = departing ? offset - std::copysign(1.f, offset) : offset;
+            const float alpha = departing ? Fade(1 - std::abs(offset), 1 - kOutgoingEnd) : 1 - std::abs(offset);
+            return {(clip.rect.right - clip.rect.left) * PageTravel(travel), alpha};
         }
 
         Motion slide{};
@@ -329,21 +351,16 @@ namespace clientmenu
                     D2D1::Matrix3x2F::Translation(panel.left, panel.top);
                 const auto layer = D2D1::LayerParameters1(panel, pageMask_.Get(),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, 1.f);
-                const auto& rect = menu->clip.rect;
-                const float shift = (rect.right - rect.left) * sx * PageTravel(offset);
-                const auto page = D2D1::RectF(panel.left + shift, panel.top, panel.right + shift, panel.bottom);
                 canvas->PushLayer(layer, nullptr);
-                // Keep the first presentation complete. Retire the old text
-                // early in the entrance so it cannot compete with the new page.
-                if (outgoing_ && std::abs(offset) > MenuPixels::kOutgoingEnd)
+                const auto drawPage = [&](ID2D1Bitmap1* image, MenuPixels::PagePose pose)
                 {
-                    const float travel = (rect.right - rect.left) * sx * PageTravel(offset - std::copysign(1.f, offset));
-                    const auto previous = D2D1::RectF(panel.left + travel, panel.top, panel.right + travel, panel.bottom);
-                    canvas->DrawBitmap(outgoing_.Get(), &previous, opacity * Fade(1 - std::abs(offset), 1 - MenuPixels::kOutgoingEnd),
-                        D2D1_INTERPOLATION_MODE_LINEAR);
-                }
-                canvas->DrawBitmap(interface_.Get(), &page, opacity * (1.f - std::abs(offset)),
-                    D2D1_INTERPOLATION_MODE_LINEAR);
+                    if (!image || pose.alpha <= 0) return;
+                    const float shift = pose.shift * sx;
+                    const auto page = D2D1::RectF(panel.left + shift, panel.top, panel.right + shift, panel.bottom);
+                    canvas->DrawBitmap(image, &page, opacity * pose.alpha, D2D1_INTERPOLATION_MODE_LINEAR);
+                };
+                drawPage(outgoing_.Get(), menu->PageAt(offset, true));
+                drawPage(interface_.Get(), menu->PageAt(offset, false));
                 canvas->PopLayer();
             }
         }
@@ -453,7 +470,11 @@ namespace clientmenu
                                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, 1.f);
                             canvas_->PushLayer(layer, nullptr);
                             if (menu->panel) canvas_->DrawImage(panelBlur_.Get(), nullptr, &destination);
-                            if (menu->rows) BlurBoxes(factory.Get(), *menu, offset, transform, destination);
+                            if (menu->rows)
+                            {
+                                BlurBoxes(factory.Get(), menu->outgoingBoxes, menu->PageAt(offset, true), transform, destination);
+                                BlurBoxes(factory.Get(), menu->incomingBoxes, menu->PageAt(offset, false), transform, destination);
+                            }
                             canvas_->PopLayer();
                         }
                     }
@@ -513,26 +534,26 @@ namespace clientmenu
     private:
         // Clip the stronger pass to one union of the visible boxes. The group
         // moves with the sharp page, inside the stationary rounded panel mask.
-        void BlurBoxes(ID2D1Factory* factory, const MenuPixels& menu, float offset,
+        void BlurBoxes(ID2D1Factory* factory, const MenuPixels::PageBoxes& boxes, MenuPixels::PagePose pose,
             D2D1::Matrix3x2F transform, D2D1_RECT_F screen)
         {
-            if (!menu.boxCount || std::abs(offset) >= 1.f) return;
-            std::array<Ptr<ID2D1RoundedRectangleGeometry>, MenuPixels::kMaxBoxes> shapes;
-            std::array<ID2D1Geometry*, MenuPixels::kMaxBoxes> members{};
-            for (UINT i = 0; i < menu.boxCount; ++i)
+            if (!boxes.count || pose.alpha <= 0) return;
+            std::array<Ptr<ID2D1RoundedRectangleGeometry>, MenuPixels::PageBoxes::capacity> shapes;
+            std::array<ID2D1Geometry*, MenuPixels::PageBoxes::capacity> members{};
+            for (UINT i = 0; i < boxes.count; ++i)
             {
-                if (FAILED(factory->CreateRoundedRectangleGeometry(menu.boxes[i], shapes[i].GetAddressOf()))) return;
+                if (FAILED(factory->CreateRoundedRectangleGeometry(boxes.shapes[i], shapes[i].GetAddressOf()))) return;
                 members[i] = shapes[i].Get();
             }
             Ptr<ID2D1GeometryGroup> group;
-            if (FAILED(factory->CreateGeometryGroup(D2D1_FILL_MODE_WINDING, members.data(), menu.boxCount,
+            if (FAILED(factory->CreateGeometryGroup(D2D1_FILL_MODE_WINDING, members.data(), boxes.count,
                 group.GetAddressOf()))) return;
-            transform._31 += (menu.clip.rect.right - menu.clip.rect.left) * transform._11 * PageTravel(offset);
-            const auto& v = menu.viewport;
+            transform._31 += pose.shift * transform._11;
+            const auto& v = boxes.viewport;
             const auto a = transform.TransformPoint({v.left,v.top});
             const auto b = transform.TransformPoint({v.right,v.bottom});
             const auto layer = D2D1::LayerParameters1(screen, group.Get(),
-                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, 1.f - std::abs(offset));
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, pose.alpha);
             canvas_->PushAxisAlignedClip(D2D1::RectF(a.x,a.y,b.x,b.y), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             canvas_->PushLayer(layer, nullptr);
             canvas_->DrawImage(rowBlur_.Get(), nullptr, &screen);

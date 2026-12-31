@@ -338,8 +338,78 @@ namespace
     }
 #endif
 
+#ifdef VISUAL_PAGE_BOXES
+    void CheckSlideBlur(Canvas size, WarpSurface& surface, const std::shared_ptr<MenuPixels>& menu,
+        const View& source, const Layout& previous, bool back)
+    {
+        // Isolate Box Blur from the two other masks. The very first frame
+        // must be pixel-identical to the departing page, including its gaps.
+        const float direction = back ? -1.f : 1.f;
+        auto layers = std::make_shared<MenuPixels>();
+        layers->width = size.width;
+        layers->height = size.height;
+        layers->clip = menu->clip;
+        layers->bar = menu->bar;
+        layers->incomingBoxes = menu->incomingBoxes;
+        layers->outgoingBoxes = menu->outgoingBoxes;
+        layers->rows = 6;
+        auto old = std::make_shared<MenuPixels>();
+        old->width = size.width;
+        old->height = size.height;
+        old->rows = layers->rows;
+        old->SetBlurMasks(previous, source);
+        const auto first = surface.Render(layers, {}, direction, false);
+        Require(!Differences(first, surface.Render(old, {}, 0, false), 0),
+            "First slide sample lost departing Box Blur");
+
+        // A partial slide, including a frozen close, must track the old
+        // viewport, rounded edges and translation independently of the new one.
+        constexpr float distance = .2f;
+        const float offset = direction * (1 - distance);
+        const float weight = Fade(distance, 1 - MenuPixels::kOutgoingEnd);
+        const float shift = previous.panel.Width * PageTravel(-direction * distance);
+        auto reference = std::make_shared<MenuPixels>(*old);
+        auto& mask = reference->incomingBoxes;
+        mask.viewport.left += shift;
+        mask.viewport.right += shift;
+        for (UINT i = 0; i < mask.count; ++i)
+        {
+            mask.shapes[i].rect.left += shift;
+            mask.shapes[i].rect.right += shift;
+        }
+        auto incoming = std::make_shared<MenuPixels>(*layers);
+        incoming->outgoingBoxes = {};
+        for (const float progress : {1.f, .65f})
+        {
+            menuOpacity.store(progress);
+            const auto combined = surface.Render(layers, {}, offset, false);
+            const auto onlyIncoming = surface.Render(incoming, {}, offset, false);
+            const auto onlyOutgoing = surface.Render(reference, {}, 0, false);
+            const auto sharp = surface.Render({}, {}, 0, false);
+            unsigned changed = 0;
+            for (size_t i = 0; i < sharp.size(); i += 4)
+            {
+                // In the gaps between arriving boxes, only the fading
+                // outgoing mask contributes to the visible scene.
+                if (onlyIncoming[i] != sharp[i] || onlyIncoming[i+1] != sharp[i+1] || onlyIncoming[i+2] != sharp[i+2])
+                    continue;
+                for (int c = 0; c < 3; ++c)
+                {
+                    const float expected = sharp[i+c] + weight * (onlyOutgoing[i+c] - sharp[i+c]);
+                    Require(std::abs(combined[i+c] - expected) <= 2.f, "Departing Box Blur edge or fade mismatch");
+                    changed += std::abs(onlyOutgoing[i+c] - sharp[i+c]) > 4;
+                }
+            }
+            Require(changed > 0, "No exposed departing box pixels");
+        }
+        menuOpacity.store(1);
+        Require(!Differences(surface.Render(layers, {}, 0, false), surface.Render(incoming, {}, 0, false), 0),
+            "Departing Box Blur remains at the destination");
+    }
+#endif
+
     Pixels DrawFrame(Canvas size, Painter& painter, WarpSurface& surface,
-        const std::wstring& scene, float t, int blur)
+        const std::wstring& scene, float t, int blur, [[maybe_unused]] bool checkSlide)
     {
         const auto [width, height] = size;
 #ifdef VISUAL_GRID_MOTION
@@ -947,7 +1017,11 @@ namespace
                 motion.Sample(incoming, t * 155);
                 menu->outgoing = size.Empty();
                 Gdiplus::Bitmap old(width, height, width * 4, PixelFormat32bppPARGB, menu->outgoing.data());
-                Require(painter.DrawContent(old, Layout(width,height,source.navigation), source), "Outgoing page failed");
+                const Layout oldLayout(width, height, source.navigation);
+                Require(painter.DrawContent(old, oldLayout, source), "Outgoing page failed");
+#ifdef VISUAL_PAGE_BOXES
+                menu->outgoingBoxes.Set(oldLayout, source);
+#endif
                 menu->SetBlurMasks(layout, incoming);
 #else
                 const auto& p = layout.panel;
@@ -955,6 +1029,9 @@ namespace
                     p.Height * .052f, p.Height * .052f);
 #endif
                 Require(painter.Draw(bitmap, layout, incoming, &background), "Page layers failed");
+#ifdef VISUAL_PAGE_BOXES
+                if (checkSlide) CheckSlideBlur(size, surface, menu, source, oldLayout, back);
+#endif
                 return surface.Render(menu, {}, PageOffset({back ? -1.f : 1.f, 0, 0, 150}, t * 150));
 #else
                 const Motion slide{1, 0, 0, 150};
@@ -1019,7 +1096,11 @@ namespace
             const auto& p = menu->clip.rect;
             check(3, D2D1::RectF(p.left + menu->clip.radiusX, p.top + 2,
                 p.right - menu->clip.radiusX, p.top + 6));
+#ifdef VISUAL_PAGE_BOXES
+            const auto& b = menu->incomingBoxes.shapes[0];
+#else
             const auto& b = menu->boxes[0];
+#endif
             check(6, D2D1::RectF(b.rect.left + b.radiusX, b.rect.top + 2,
                 b.rect.right - b.radiusX, b.rect.bottom - 2));
             const auto& bar = menu->bar;
@@ -1176,7 +1257,7 @@ int wmain(int argc, wchar_t** argv)
 #ifdef VISUAL_FOV
                     zoomMotion ? ZoomFrame(size, scenePixels, scene, t) :
 #endif
-                    DrawFrame(size, session.painter, surface, scene, t, blur);
+                    DrawFrame(size, session.painter, surface, scene, t, blur, i == 0 && background.empty());
                 const auto name = scene + (count > 1 ? L"-" + std::to_wstring(1000 + i).substr(1) : L"");
                 const auto file = name + L".png";
                 size.Save(output / file, pixels);

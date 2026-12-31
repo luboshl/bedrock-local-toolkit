@@ -5537,11 +5537,18 @@ namespace
 
     void ReloadMenuBlur(const std::wstring& path)
     {
-        g_menuDurationMs = MenuInteger(path, L"AnimationDurationMs", kDefaultMenuDurationMs, 500);
         g_menuBlur = LoadMenuBlur(path);
         g_blurEnabled = LoadBlurEnabled(path);
         g_panelBlur = LoadMask(path, true, g_blurEnabled, g_menuBlur);
         g_boxBlur = LoadMask(path, false, g_blurEnabled, g_menuBlur);
+    }
+
+    void LoadMenuSession(const std::wstring& path)
+    {
+        // Keep this duration through a reset, suspension or reversal. Only a
+        // fresh opening starts a new pair of timed transitions.
+        g_menuDurationMs = MenuInteger(path, L"AnimationDurationMs", kDefaultMenuDurationMs, 500);
+        ReloadMenuBlur(path);
     }
 
     unsigned LoadMainColor(const std::wstring& path)
@@ -6220,7 +6227,6 @@ namespace
             g_menuBlur = kDefaultBlur;
             g_panelBlur = {true, kDefaultPanelBlur};
             g_boxBlur = {true, kDefaultBoxBlur};
-            g_menuDurationMs = kDefaultMenuDurationMs;
         }
         g_fpsCounter.RequestSettingsPoll();
         g_menuOverlay.Invalidate();
@@ -6816,7 +6822,7 @@ namespace
             g_menuHasSelection = false;
             g_menuKeyboardSelection = false;
             g_homeMotion = {};
-            ReloadMenuBlur(g_toolkitConfigPath);
+            LoadMenuSession(g_toolkitConfigPath);
             g_menuNavigation.SetFavorites(LoadFavorites(g_toolkitConfigPath));
             g_fpsCounter.RequestSettingsPoll();
             g_toast.clear();
@@ -7513,6 +7519,7 @@ namespace
             {
                 const auto& source = previous->view;
                 auto old = GridLayout(Layout(rasterWidth, rasterHeight, source.navigation, previous->scroll, 0, rasterScale), source);
+                menu->outgoingBoxes.Set(old, source);
                 Gdiplus::Bitmap layer(rasterWidth, rasterHeight, rasterWidth * 4, PixelFormat32bppPARGB, menu->outgoing.data());
                 if (!g_menuPainter.DrawContent(layer, old, source, nullptr, false)) return false;
             }

@@ -4224,7 +4224,7 @@ namespace
             input.opacity = 1;
             const auto gear = Layout::Gear(tile, MenuFps);
             const int x = int(gear.X + gear.Width / 2), y = int(gear.Y + gear.Height / 2);
-            Check(bitmap.boxCount == 2 && bitmap.boxes[1].rect.left == tile.X && bitmap.boxes[1].rect.top == tile.Y &&
+            Check(bitmap.incomingBoxes.count == 2 && bitmap.incomingBoxes.shapes[1].rect.left == tile.X && bitmap.incomingBoxes.shapes[1].rect.top == tile.Y &&
                 input.Hit(x, y, width, height) == 2 && input.GearAt(MenuFps, x, y),
                 "moving box, blur and retained pointer geometry agree");
             const auto reverse = sample(Page::Home, 125);
@@ -4399,7 +4399,7 @@ namespace
         config.Set(L"Zoom", L"FirstPersonFov", L"41");
         config.Set(L"fps_counter", L"font_size", L"19");
         config.Set(L"Diagnostics", L"Enabled", L"true");
-        ReloadMenuBlur(config.Path());
+        LoadMenuSession(config.Path());
         Check(!EffectiveBlur() && !g_panelBlur.Effective() && !g_boxBlur.Effective(),
             "old disabled blur applies to all inherited layers");
         Check(SaveMenuNumber(BlurEnabled, 1) && SaveMenuNumber(BlurStrength, 2) &&
@@ -4420,7 +4420,14 @@ namespace
             saved.tabList.enabled && saved.tabList.rows == 3 && saved.tabList.key == '6',
             "module defaults persist independently of other module and launcher settings");
         g_menuNavigation.Show(Page::General);
+        g_menuSize = {1280,720};
         g_menuOpen.store(true);
+        BeginMenuOpening(100);
+        Check(g_menuVisibility.duration == 500, "open with the configured session duration");
+        CommitMenuPage({MenuView(), 0, 0});
+        PrepareFixtureBitmap();
+        menuOpacity.store(1);
+        PresentFixtureBitmap();
         ActivateMenuControl(ResetSettings);
         ActivateMenuControl(ResetSettings);
         Check(g_confirmReset && LoadMainColor(config.Path()) == 0x112233,
@@ -4446,6 +4453,27 @@ namespace
         std::wstring preserved;
         Check(ReadToolkitConfigValue(L"Diagnostics", L"Enabled", preserved, config.Path()) && preserved == L"true",
             "other INI sections survive reset");
+        DismissMenu(true);
+        Check(g_menuVisibility.duration == 500, "reset does not shorten the matching close");
+        const auto half = g_menuVisibility.start + 250;
+        AdvanceMenuClose(half);
+        PresentFixtureBitmap();
+        ReloadMenuBlur(config.Path());
+        ReverseMenuClose(half);
+        Check(g_menuVisibility.duration == 250 && g_menuVisibility.from == .5f,
+            "a frozen reversal retains the remaining half of the 500 ms opening");
+        CloseMenu();
+        LoadMenuSession(config.Path());
+        g_menuOpen.store(true);
+        BeginMenuOpening(half);
+        Check(g_menuVisibility.duration == 300, "a fresh opening uses the persisted reset duration");
+        CommitMenuPage({MenuView(), 0, 0});
+        PrepareFixtureBitmap();
+        menuOpacity.store(1);
+        PresentFixtureBitmap();
+        DismissMenu(true);
+        Check(g_menuVisibility.duration == 300, "the fresh close matches the reset opening");
+        CloseMenu();
         g_toolkitConfigPath.clear();
         const auto revision = g_settingsRevision.load();
         Check(!RestoreMenuDefaults(Page::Fps) && revision == g_settingsRevision.load() &&
@@ -4861,13 +4889,13 @@ namespace
         Check(std::abs(StartupHeight(960, 540) - 72.9f) < .001f, "native banner height is in physical pixels");
         TemporaryToolkitConfig config;
         const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
-        ReloadMenuBlur(config.Path());
+        LoadMenuSession(config.Path());
         Check(!EffectiveBlur() && g_panelBlur.Effective() == 3 && g_boxBlur.Effective() == 6 &&
             g_menuDurationMs == 300, "missing menu values use the new defaults");
         for (const int ms : {0, 500, -1, 501, 300})
         {
             config.Set(L"ClientMenu", L"AnimationDurationMs", std::to_wstring(ms).c_str());
-            ReloadMenuBlur(config.Path());
+            LoadMenuSession(config.Path());
             Check(g_menuDurationMs == (ms < 0 || ms > 500 ? 300 : ms), "bounded shared menu duration");
         }
         config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"3");

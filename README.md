@@ -42,7 +42,7 @@ Always day and Full Bright are enabled automatically after their profiles are ve
 | Safe detach | F10 | Restores modified values and hooks, and detaches the module. Minecraft keeps running. |
 
 Press the menu key (default **6**) during windowed or borderless gameplay to open the menu over the world. The menu grows from 85% to full size as it fades in. Closing retraces the same motion. Set `AnimationDurationMs` under `[ClientMenu]` to change both durations (0 to 500 ms, default 300).
-The transparent panel grows briefly past full size and settles into place. It shrinks and fades when closed. The three icons above it open **Home**, **Favorites** and **Settings**. The Windows hand pointer marks clickable controls.
+Reset All Settings restores the default duration for the next fresh opening. The three icons above it open **Home**, **Favorites** and **Settings**. The Windows hand pointer marks clickable controls.
 
 - **Home** lists modules alphabetically across each row beneath the bundled portrait. A cyan square means on and a dark grey square means off. Click a row or its square to toggle a module. Click its gear or right-click the row to open its settings. Pack Switcher has a session switch and no settings page. Use the wheel over the list, drag the scrollbar thumb, or click the track to scroll without changing your hotbar slot.
 - **Favorites** starts with Always Day, Full Bright, Nametag and Zoom. An existing list, including an empty one, stays as you saved it. Click the star on a module page to add or remove it. For modules without settings, right-click their row. A cyan star means pinned. The list is saved in the toolkit INI. Use the back arrow to return to the originating grid.

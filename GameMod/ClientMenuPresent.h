@@ -294,6 +294,13 @@ namespace clientmenu
 
         inline std::shared_ptr<const MenuPixels> pixels;
         inline std::shared_ptr<const NoticePixels> noticePixels;
+        inline tablist::Display tabDisplay;
+
+        inline bool CheckTabPresentation(uint64_t hold, bool foreground, bool menu, bool gameplay)
+        {
+            return tabDisplay.Check(hold, foreground && !menu && gameplay);
+        }
+
         inline GraphicsStorage<DxgiPainter> compositor;
         inline auto& painter = compositor.value;
         inline std::atomic<uint64_t> menuSerial{0};
@@ -641,8 +648,11 @@ namespace clientmenu
             HRESULT drawn = S_OK;
             float progress = 0;
             NoticeSample sampledNotice;
+            std::shared_ptr<const tablist::Frame> tab;
+            uint64_t tabHold = 0;
             if (observing.load() && caller == gameBase + profile::kPresent && !(flags & DXGI_PRESENT_TEST))
             {
+                const auto observedHold = tabDisplay.Current();
                 const auto candidate = TakeSubmission();
                 ComPtr<IDXGISwapChain3> chain3;
                 HWND output = nullptr;
@@ -655,6 +665,7 @@ namespace clientmenu
                     if (SUCCEEDED(candidate->GetDevice(IID_PPV_ARGS(&fromQueue))) &&
                         SUCCEEDED(chain3->GetDevice(IID_PPV_ARGS(&fromChain))) && fromQueue.Get() == fromChain.Get())
                     {
+                        tabHold = observedHold;
                         foregroundFrame = GetForegroundWindow() == gameWindow;
                         if (foregroundFrame)
                         {
@@ -664,17 +675,25 @@ namespace clientmenu
                         // A held menu and startup banner can share one game
                         // presentation. Neither path draws the sharp menu into
                         // the game buffer, even during activation or suspension.
-                        if (menuFrame.bitmap || notice || !foregroundFrame || presentedMenu.HasPassive())
+                        if (menuFrame.bitmap || tabHold || notice || !foregroundFrame || presentedMenu.HasPassive())
                         {
                             const bool allowHeld = !menuFrame.bitmap && gameWindow == window.load() &&
                                 IsWindowVisible(gameWindow) && !IsIconic(gameWindow) && screens::AllowsShortcuts();
-                            drawn = presentedMenu.DrawScene(menuFrame, allowHeld, notice != nullptr,
+                            if (tabHold && CheckTabPresentation(tabHold, foregroundFrame, drawing.load(),
+                                allowHeld && !(GetAsyncKeyState(VK_MENU) & 0x8000)))
+                            {
+                                tab = tabDisplay.Read(tabHold);
+                                if (tab && !(GetAsyncKeyState(tab->key) & 0x8000)) tab.reset();
+                            }
+                            drawn = presentedMenu.DrawScene(menuFrame, allowHeld, tab || notice,
                                 [&](const MenuFrame& scene)
                                 {
                                     const bool retain = presentedMenu.RetainNotice(notice);
                                     std::lock_guard lock(graphicsMutex);
+                                    if (tab) tab = tabDisplay.Read(tabHold);
                                     return painter.Draw(chain3.Get(), candidate.Get(), scene.bitmap, notice,
-                                        &progress, scene.opacity, scene.offset.value_or(0), false, &sampledNotice, retain);
+                                        &progress, scene.opacity, scene.offset.value_or(0), false, &sampledNotice, retain,
+                                        double(GetTickCount64()), tab);
                                 });
                             if (menuFrame.bitmap) drawResult.store(drawn);
                         }
@@ -684,6 +703,9 @@ namespace clientmenu
             const bool gameplay = resume && foregroundFrame && screens::AllowsShortcuts();
             const HRESULT result = originalPresent(chain, interval, flags);
             const bool foreground = foregroundFrame && gameWindow == window.load() && GetForegroundWindow() == gameWindow;
+            if (tabHold && tabDisplay.Current() == tabHold)
+                CheckTabPresentation(tabHold, foreground, drawing.load(),
+                    (!resume || gameplay) && foreground && screens::AllowsShortcuts());
             const auto now = GetTickCount64();
             if (notice)
             {

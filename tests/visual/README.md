@@ -18,6 +18,8 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | Scene | What to inspect |
 | --- | --- |
 | `Home`, `General`, `Main-Color`, `Zoom`, `Zoom-Bottom`, `Fps`, `Nametag` | Check equal left and vertical capital insets, rounded squares, title buttons and scrolling limits. Zoom shows disabled In animation time beside enabled Out animation time. Main-Color shows an orange accent, HEX preview and the disabled blur slider over a sharp scene. Fps shows the settings page. |
+| `Tab-List` | Use `-Frames 3 -Width 2566 -Height 1440` for 8, 13 and 64 synthetic players. Check column-major order, centered heading and count, local cyan name, face spacing and fit. Repeat at 640×360. |
+| `Tab-Favorites`, `Tab-Settings`, `Tab-Custom` | Check Tab List pinned alongside the four default Favorites. Three settings frames cover the top, middle and bottom of the module page, including Reset Settings. The custom list shows five rows per column, repositioned and enlarged text, 45% background opacity and all three optional elements hidden. These fixtures use the production painter with invented names and faces. They never read a game session. |
 | `Player` | Check the bundled circular portrait on Home. Older source trees with skin projection use the installed vanilla skin pack here. |
 | `Home-Scroll` | With three or more frames inspect the top, both clipped edges and the bottom. The fixture extends Home beyond five rows to exercise clipping. The avatar stays fixed. |
 | `Auto-Req` | Three frames show the switch and requeue delay at 0, 15 and 30 seconds. This uses the real registry and edits offline settings only. |
@@ -25,7 +27,7 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | `Packs-Invalid` | Check the Save unconfirmed status under Pack Switcher on Home. |
 | `Sneak` | Use three frames to see the switch off, halfway and on with an orange Main Color and a long key name. |
 | `Gear`, `Favorite`, `Confirm` | Inspect the gear hover ring, the star transition with its two-color notification and the reset confirmation. |
-| `Menu-Only`, `Boxes-Only`, `Background-Only` | Inspect each independent blur mask over the synthetic grid. |
+| `Menu-Only`, `Boxes-Only`, `Background-Only` | Inspect each independent blur mask over the synthetic grid. The two local masks also compare the game-buffer path with a transparent artwork reference while background blur is off. |
 | `Hover`, `Press` | Zoom tile scale on the Home page |
 | `Open-Press` | Hover over Zoom during opening, then press at 48 ms and release while the panel is still scaling. Opening lasts 340 ms and moves from 50% through 115% to full size. Closing accelerates toward 80% scale. Use 21 frames at 640×360 to inspect all three tabs at peak scale in frame 013. |
 | `Scroll` | Zoom viewport clipping at evenly spaced positions. The fixture skips production scroll easing. |

@@ -31,6 +31,9 @@ if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bBl
         $options += '/DVISUAL_LOCAL_SKIN'
     }
 }
+if (Test-Path -LiteralPath (Join-Path $Module 'TabListPainter.h')) {
+    $options += '/DVISUAL_TAB_LIST'
+}
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuPacks\b' -Quiet) {
     $options += '/DVISUAL_TABS'
 }

@@ -339,6 +339,45 @@ namespace
         constexpr int openingMs = 150;
 #endif
         auto home = SampleView(Page::Home, blur);
+#ifdef VISUAL_TAB_LIST
+        home.enabled[MenuTabList] = true;
+        if (scene == L"tab-list" || scene == L"tab-custom")
+        {
+            tablist::Settings settings;
+            tablist::List list;
+            list.title = L"The Hive";
+            list.count = t < .25f ? 8 : t > .75f ? 64 : 13;
+            if (scene == L"tab-custom")
+            {
+                settings.avatars = settings.title = settings.count = false;
+                settings.x = 95;
+                settings.y = 90;
+                settings.rows = 5;
+                settings.opacity = 45;
+                settings.scale = 125;
+                settings.text = 29;
+            }
+            constexpr const wchar_t* names[] = {L"Skyline", L"Pine_Kite", L"Orchid", L"Cloud", L"Rook",
+                L"Frostbyte", L"Oak", L"Starling", L"Maple", L"RedFox", L"Moss", L"Skyward", L"Bee"};
+            constexpr uint32_t hair[] = {0xFF633B20,0xFF30252E,0xFF241D20,0xFFCF8461,0xFFE0BC88};
+            for (size_t i = 0; i < list.count; ++i)
+            {
+                auto& user = list.players.emplace_back();
+                user.name = names[i % std::size(names)];
+                if (i >= std::size(names)) user.name += std::to_wstring(i);
+                user.local = i == 0;
+                user.face.fill(0xFFFFCFAB - uint32_t(i % 4) * 0x00151512);
+                std::fill_n(user.face.begin(), 16, hair[i % 5]);
+                for (int n : {16,17,23,24,31}) user.face[n] = hair[i % 5];
+                for (int n : {33,38}) user.face[n] = 0xFFFFFFFF;
+                for (int n : {34,37}) user.face[n] = hair[(i+2) % 5];
+                user.face[51] = user.face[52] = 0xFFAE6556;
+            }
+            auto panel = tablist::Paint(list, settings, painter.PixelFont(), width, height);
+            Require(panel && panel->width <= UINT(width) && panel->height <= UINT(height), "Tab List bounds");
+            return surface.Render({}, {}, 0, false, nullptr, 0, false, panel);
+        }
+#endif
 #ifdef VISUAL_ANGULAR_FOV
         home.values[MenuAutoReq] = L"Exact queue unavailable";
 #endif
@@ -403,7 +442,7 @@ namespace
                 motion.Advance(tile, ms + (scene == L"press" ? 160 : 0));
             std::copy_n(motion.scale, MenuBright + 1, home.scale);
         }
-        else if (!hud && scene != L"packs" && scene != L"packs-invalid" && scene != L"home" && scene != L"player" && scene != L"home-scroll" && scene != L"open" && scene != L"close")
+        else if (!hud && scene != L"packs" && scene != L"packs-invalid" && scene != L"home" && scene != L"tab-favorites" && scene != L"player" && scene != L"home-scroll" && scene != L"open" && scene != L"close")
         {
 #ifdef VISUAL_FOV
             const auto general = Avatar;
@@ -411,6 +450,9 @@ namespace
             const auto general = Settings;
 #endif
             const auto tile =
+#ifdef VISUAL_TAB_LIST
+                scene == L"tab-settings" ? MenuTabList :
+#endif
 #ifdef VISUAL_SNEAK
                 scene == L"sneak" ? MenuSneak :
 #endif
@@ -515,6 +557,41 @@ namespace
         }
 #endif
         float scroll = 0;
+#ifdef VISUAL_TAB_LIST
+        if (scene == L"tab-favorites")
+        {
+            view.navigation.SetFavorites(view.navigation.favorites | (1u << MenuTabList));
+            view.navigation.Show(Page::Favorites);
+            view.enabled[MenuTabList] = true;
+            hit(Layout(width, height, view.navigation), MenuTabList);
+        }
+        if (scene == L"tab-settings")
+        {
+            const Layout layout(width, height, view.navigation);
+            scroll = t * layout.maxScroll;
+            hit(layout, TabKey);
+            const Layout bottom(width, height, view.navigation, float(layout.maxScroll));
+            hit(bottom, TabCount);
+#ifdef VISUAL_LAYERED_BLUR
+            hit(bottom, ResetSettings);
+#endif
+            view.values[TabKey] = L"TAB";
+            view.values[TabScale] = L"100";
+            view.values[TabX] = L"50";
+            view.values[TabY] = L"4";
+            view.values[TabOpacity] = L"70";
+            view.values[TabText] = L"24";
+            view.values[TabAvatar] = L"27";
+            view.values[TabRows] = L"8";
+            view.progress[TabScale] = view.progress[TabText] = 1.f / 3;
+            view.progress[TabX] = .5f;
+            view.progress[TabY] = .04f;
+            view.progress[TabOpacity] = .7f;
+            view.progress[TabAvatar] = 15.f / 52;
+            view.progress[TabRows] = 1.f;
+            view.enabled[TabAvatars] = view.enabled[TabTitle] = view.enabled[TabCount] = true;
+        }
+#endif
 #ifdef VISUAL_AUTO_REQ
         if (scene == L"auto-req")
         {
@@ -858,6 +935,17 @@ namespace
 #endif
                 Require(painter.Draw(bitmap, Layout(width, height, view.navigation, scroll), view), "Menu paint failed");
         }
+#ifdef VISUAL_LAYERED_BLUR
+        if (scene == L"boxes-only" || scene == L"menu-only")
+        {
+            // Present draws only masked scene blur into the game buffer.
+            const auto sceneOnly = surface.Render(menu, {}, 0, false);
+            auto plain = std::make_shared<MenuPixels>(*menu);
+            std::fill(plain->bgra.begin(), plain->bgra.end(), BYTE{});
+            Require(Differences(sceneOnly, surface.Render(plain), 0) == 0,
+                "Masked blur without background blur must survive separate artwork presentation");
+        }
+#endif
         auto image = surface.Render(menu);
 #ifdef VISUAL_FOV
 #ifdef VISUAL_PAGE_LAYERS
@@ -946,6 +1034,9 @@ int wmain(int argc, wchar_t** argv)
         scenes.emplace_back(L"sneak");
 #ifdef VISUAL_AUTO_REQ
         scenes.emplace_back(L"auto-req");
+#ifdef VISUAL_TAB_LIST
+        for (auto scene : {L"tab-list", L"tab-settings", L"tab-custom", L"tab-favorites"}) scenes.emplace_back(scene);
+#endif
 #ifdef VISUAL_TABS
 #ifdef VISUAL_LAYERED_BLUR
         for (auto scene : {L"gear", L"favorite", L"confirm", L"menu-only", L"boxes-only", L"background-only"})
@@ -991,7 +1082,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"favorite" || scene == L"packs" || scene == L"navigation" || scene == L"module-toggle" || scene == L"binding" || scene == L"auto-req" || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"gear" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"tab-list" || scene == L"tab-settings" || scene == L"favorite" || scene == L"packs" || scene == L"navigation" || scene == L"module-toggle" || scene == L"binding" || scene == L"auto-req" || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"gear" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"open-press" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)

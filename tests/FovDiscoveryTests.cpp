@@ -668,6 +668,525 @@ namespace
         }
     }
 
+    struct TabListInput
+    {
+        ZoomConfig saved = g_zoomConfig;
+        std::array<bool, 256> down = g_menuKeysDown, captured = g_menuKeysCaptured;
+        bool open = g_menuOpen.exchange(false);
+        bool ready = std::exchange(g_tabListReady, true);
+
+        TabListInput()
+        {
+            g_menuKeysDown.fill(false);
+            g_menuKeysCaptured.fill(false);
+            g_zoomConfig = {};
+            g_zoomConfig.tabList.key = 'P';
+            g_zoomConfig.tabList.enabled = true;
+        }
+
+        ~TabListInput()
+        {
+            menupresent::tabDisplay.Release();
+            g_zoomConfig = saved;
+            g_menuKeysDown = down;
+            g_menuKeysCaptured = captured;
+            g_menuOpen.store(open);
+            g_tabListReady = ready;
+        }
+
+        void operator()(DWORD key, WPARAM message, DWORD flags = 0) const
+        {
+            KBDLLHOOKSTRUCT event{};
+            event.vkCode = key;
+            event.flags = flags;
+            const auto result = RouteKeyboard(HC_ACTION, message, reinterpret_cast<LPARAM>(&event),
+                [] { return true; }, [] { return LRESULT(123); });
+            Check(result == 123, "Tab List forwards the chord and releases to the next hook");
+        }
+    };
+
+    void TestTabListSource()
+    {
+        for (int count = 1; count <= 64; ++count)
+            for (int preferred = 1; preferred <= 8; ++preferred)
+            {
+                tablist::Grid grid(count, preferred);
+                Check(grid.rows >= 1 && grid.rows <= 8 && grid.columns >= 1 && grid.columns <= 8 &&
+                    (count - 1) / grid.rows == grid.columns - 1 &&
+                    (preferred != 8 || grid.columns == (count + 7) / 8), "bounded column-major grid");
+            }
+
+        // Two intrusive list nodes, synthetic local ECS pages and one classic skin.
+        std::vector<BYTE> arena(0xB000);
+        const auto start = reinterpret_cast<uintptr_t>(arena.data());
+        const auto put = [](uintptr_t where, const auto& value)
+        {
+            std::memcpy(reinterpret_cast<void*>(where), &value, sizeof(value));
+        };
+        const auto string = [&](uintptr_t address, const char* name)
+        {
+            const size_t size = std::strlen(name);
+            std::memcpy(reinterpret_cast<void*>(address), name, size + 1);
+            put(address + 16, size);
+            put(address + 24, size_t(15));
+        };
+        const uintptr_t client = start, instance = start+0x300, owner = start+0x500, level = start+0x600;
+        const uintptr_t data = start+0xC00, map = start+0x1000, head = start+0x1100;
+        const uintptr_t first = start+0x1200, second = start+0x1400, guard = start+0x1600;
+        const uintptr_t registry = start+0x1700, entityPages = start+0x1900, entity = start+0x1950;
+        const uintptr_t bucket = start+0x1A00, entry = start+0x1B00, storage = start+0x1C00;
+        const uintptr_t packed = start+0x1D00, component = start+0x1E00, skin = start+0x2400, pixels = start+0x2700;
+        const auto savedBase = std::exchange(screens::moduleBase, 0x140000000ull);
+        const bool savedProfile = std::exchange(screens::profileValid, true);
+        put(client, screens::moduleBase + screens::kClientVtableRva);
+        put(client+0x1E0, instance);
+        put(instance+0xE0, owner);
+        put(guard, BYTE(1));
+        put(guard+8, 1);
+        put(owner+0x30, guard);
+        put(owner+0x40, level);
+        put(level, screens::moduleBase + tablist::profile::kLevelTable);
+        put(level+8, guard);
+        put(level+0x80, guard);
+        put(level+0x90, data);
+        string(data+0x2B0, "Test");
+        const uintptr_t holder = start+0x1610, mapGuard = start+0x1630;
+        put(level+0x4D8, holder);
+        put(holder+8, mapGuard);
+        put(mapGuard, BYTE(1));
+        put(level+0x4E0, map);
+        put(map+8, head);
+        put(map+16, size_t(2));
+        put(client+0x278, registry);
+        put(client+0x280, guard);
+        put(registry+0x110, entityPages);
+        put(registry+0x118, entityPages+8);
+        put(registry+0x150, size_t(1));
+        put(entityPages, entity);
+        put(registry+0x78, bucket);
+        put(registry+0x80, bucket+8);
+        put(registry+0x98, entry);
+        put(registry+0xA0, entry+32);
+        put(entry+8, 0xB845379);
+        put(entry+16, storage);
+        put(storage+8, entityPages);
+        put(storage+16, entityPages+8);
+        put(storage+0x50, packed);
+        put(packed, component);
+        const tablist::Id self{11,22}, other{33,44};
+        put(component+0xB8, self);
+        put(head, first);
+        put(head+8, second);
+        put(first, second);
+        put(first+8, head);
+        put(first+16, other);
+        put(first+40, other);
+        string(first+0x38, "Visitor");
+        put(second, head);
+        put(second+8, first);
+        put(second+16, self);
+        put(second+40, self);
+        string(second+0x38, "You");
+        put(first+0xC0, skin);
+        put(first+0xC8, guard);
+        put(skin+0x80, 4);
+        put(skin+0x84, 64);
+        put(skin+0x88, 64);
+        put(skin+0xA0, pixels);
+        put(skin+0xA8, size_t(64*64*4));
+        put(pixels+(8*64+8)*4, 0xFF112233u);
+        put(pixels+(8*64+41)*4, 0xFFABCDEFu);
+        tablist::Source source;
+        tablist::List list;
+        Check(source.Open(client) && source.Copy({}, list) && list.count == 2 && list.title == L"Test" &&
+            list.players.size() == 2 && !list.players[0].local && list.players[1].local &&
+            list.players[1].name == L"You" && list.players[0].face[0] == 0xFF332211 &&
+            list.players[0].face[1] == 0xFFEFCDAB && !list.players[1].face[0],
+            "the list uses UUID identity and actual head and hat colors, with no synthetic fallback");
+        put(mapGuard, BYTE(0));
+        Check(!source.Open(client), "expired social list cannot be displayed");
+        put(mapGuard, BYTE(1));
+        string(data+0x2B0, "");
+        Check(source.Open(client) && source.Copy({}, list) && list.title.empty(), "empty world name has no invented title");
+        constexpr char formatting[] = "\xC2\xA7" "b" "\xC2\xA7" "r";
+        string(data+0x2B0, formatting);
+        Check(source.Copy({}, list) && list.title.empty() && list.count == 2 && list.players.size() == 2 &&
+            list.players[0].name == L"Visitor" && list.players[1].local, "formatting-only title keeps the roster visible");
+        string(data+0x2B0, "\xC2");
+        Check(!source.Copy({}, list), "invalid UTF-8 is not an empty title");
+        string(data+0x2B0, "Test");
+        for (const char* invalid : {"", formatting, "\xC2"})
+        {
+            string(first+0x38, invalid);
+            Check(!source.Copy({}, list), "empty, formatting-only and invalid UTF-8 player names are rejected");
+        }
+        string(first+0x38, "Visitor");
+        put(skin+0xA8, size_t(1));
+        Check(source.Copy({}, list) && !list.players[0].face[0], "truncated skin cannot be displayed");
+        put(second+16, other);
+        put(second+40, other);
+        Check(!source.Copy({}, list), "duplicate UUID rejected");
+        put(second+16, self);
+        put(second+40, self);
+        put(head, second);
+        put(second+8, head);
+        Check(!source.Copy({}, list), "membership change while reading rejects the stale sample");
+        put(map+16, size_t(1));
+        Check(source.Open(client) && source.Copy({}, list) && list.count == 1 && list.players.size() == 1 &&
+            list.players.front().local, "next sample removes the disconnected player");
+        put(head, first);
+        put(second+8, first);
+        put(map+16, size_t(2));
+        string(first+0x38, "New player");
+        Check(source.Open(client) && source.Copy({}, list) && list.count == 2 &&
+            list.players[0].name == L"New player" && list.players[1].local, "rejoining rebuilds the list");
+
+        // Keep a visible frame while changing the real reader's synthetic map.
+        // Changes beyond row 64 leave the entire visible prefix and its links intact.
+        TabOverlay panel;
+        const auto published = [&] { return menupresent::tabDisplay.Read(panel.hold); };
+        const auto populate = [&](size_t count)
+        {
+            const uintptr_t base = start + 0x6800;
+            put(map+16, count);
+            put(head, base);
+            put(head+8, base + (count-1)*0x100);
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto node = base + i*0x100;
+                const tablist::Id id = i ? tablist::Id{i, 5} : self;
+                put(node, i+1 == count ? head : node+0x100);
+                put(node+8, i ? node-0x100 : head);
+                put(node+16, id);
+                put(node+40, id);
+                string(node+0x38, ("Player"+std::to_string(i)).c_str());
+            }
+        };
+        bool eligible = true;
+        int copies = 0, renders = 0;
+        const auto refresh = [&](auto inject)
+        {
+            const auto prior = published();
+            copies = renders = 0;
+            panel.Refresh(1280, 720, [&](tablist::List& data, auto valid) {
+                return tablist::StableSnapshot(client, data, [&](const tablist::Source& view, tablist::List& rows) {
+                    Check(published() == prior, "sampling never clears or replaces the held panel");
+                    ++copies;
+                    inject(copies, false);
+                    const bool copied = view.Copy({}, rows);
+                    inject(copies, true);
+                    return copied;
+                }, valid);
+            }, [&](const tablist::List&) {
+                Check(published() == prior, "the previous frame stays published until the new one is ready");
+                ++renders;
+                auto image = std::make_shared<tablist::Frame>();
+                image->screenWidth = 1280;
+                image->screenHeight = 720;
+                return image;
+            }, [&] { return eligible; });
+        };
+        const auto verify = [&](size_t count)
+        {
+            Check(published() && published() == panel.frame && renders == 1 && panel.last.count == count &&
+                panel.last.players.size() == (std::min)(count, size_t(64)), "publish one coherent roster and full count");
+            for (size_t i = 0; i < panel.last.players.size(); ++i)
+                Check(panel.last.players[i].name == L"Player"+std::to_wstring(i) &&
+                    panel.last.players[i].local == (i == 0), "publication uses the new rows without stale entries");
+        };
+        const auto stable = [](int, bool) {};
+        {
+            const TabListInput send;
+            const auto& settings = g_zoomConfig.tabList;
+            const auto active = [&] {
+                return TabOverlay::Active('P', TabOverlay::Held('P', true, true), true, false, 0);
+            };
+            populate(7);
+            send('P', WM_KEYDOWN);
+            Check(active() && panel.Due(settings, 100), "first press immediately samples the roster");
+            refresh(stable);
+            verify(7);
+            const auto original = published();
+            send('P', WM_KEYDOWN);
+            Check(active() && published() == original && !panel.Due(settings, 101),
+                "auto-repeat preserves the held frame and refresh interval");
+            send('P', WM_KEYUP);
+            Check(!published() && !active(), "key-up beats stale asynchronous held state before worker polling");
+            populate(8);
+            send('P', WM_KEYDOWN);
+            Check(!published() && active() && panel.Due(settings, 102) && !panel.frame && panel.last.players.empty(),
+                "rapid re-press discards the old frame and samples before the previous deadline");
+            refresh(stable);
+            verify(8);
+            Check(copies == 2 && published() != original, "the fresh press publishes only the new roster");
+            send('P', WM_KEYUP);
+            Check(!published() && TabOverlay::Held('P', true, false), "polling still works when no hook is installed");
+            panel.Hide();
+        }
+        Check(menupresent::tabDisplay.Begin() && panel.Due({}, 200), "start a new roster hold");
+        refresh(stable);
+        verify(8);
+        for (const size_t count : {9, 8})
+        {
+            refresh([&](int read, bool after) { if (read == 1 && after) populate(count); });
+            Check(copies == 3, "one immediate retry after joining or leaving between traversals");
+            verify(count);
+        }
+        populate(65);
+        refresh(stable);
+        verify(65);
+        for (const size_t count : {66, 65})
+        {
+            refresh([&](int read, bool after) { if (read == 2 && !after) populate(count); });
+            Check(copies == 4, "tail membership changed after the second count read");
+            verify(count);
+        }
+        refresh([&](int read, bool after) { if (read == 2 && after) put(holder+8, guard); });
+        Check(copies == 2 && !published() && !renders, "changed owner after final traversal fails closed");
+        put(holder+8, mapGuard);
+        refresh(stable);
+        verify(65);
+        refresh([&](int read, bool after) { if (after) populate(read == 1 ? 66 : 65); });
+        Check(copies == 2 && !published() && !renders, "persistent instability hides the panel after one retry");
+        refresh(stable);
+        verify(65);
+        refresh([&](int, bool after) { if (after) eligible = false; });
+        Check(copies == 1 && !published() && !renders && !menupresent::tabDisplay.Begin(),
+            "lost eligibility never retries or retains an old frame");
+        menupresent::tabDisplay.Release();
+
+        put(entity, 0x40000);
+        Check(!source.Open(client), "stale entity generation rejected");
+        put(entity, 0);
+        put(guard, BYTE(0));
+        Check(!source.Open(client), "retired level rejected");
+        screens::moduleBase = savedBase;
+        screens::profileValid = savedProfile;
+    }
+
+    void TestTabListAlt()
+    {
+        const TabListInput send;
+        auto& tab = g_zoomConfig.tabList;
+        const auto held = [&] { return TabOverlay::Active(tab.key, true, true, false, 0); };
+        TabOverlay panel;
+        const auto published = [&] { return menupresent::tabDisplay.Read(panel.hold); };
+        const auto show = [&] {
+            panel.frame = std::make_shared<tablist::Frame>();
+            Check(menupresent::tabDisplay.Publish(panel.hold, panel.frame), "publish a held Tab List");
+        };
+
+        // Alt was already down on entry. Its release reaches the hook before
+        // the first worker observation, which can still see the old key state.
+        send('P', WM_SYSKEYDOWN, LLKHF_ALTDOWN);
+        send(VK_LMENU, WM_SYSKEYUP);
+        Check(!TabOverlay::Active('P', false, true, false, 0) && !held(),
+            "a fast Alt release cannot turn Alt+P into a plain press");
+        send('P', WM_KEYDOWN);
+        Check(!held(), "a repeat after releasing Alt cannot rearm Tab List");
+        send('P', WM_KEYUP);
+        send('P', WM_KEYDOWN);
+        Check(held() && panel.Due(tab, 100), "fresh P after release can open the panel");
+        show();
+        send(VK_RMENU, WM_SYSKEYDOWN);
+        send(VK_RMENU, WM_SYSKEYUP);
+        Check(!published() && !held(), "tapping Alt during a hold withdraws the panel before another poll");
+        send('P', WM_KEYUP);
+        send('P', WM_KEYDOWN);
+        Check(held() && panel.Due(tab, 101) && !panel.frame,
+            "a new press refreshes a withdrawn frame before the usual timer");
+        show();
+        send('P', WM_SYSKEYDOWN, LLKHF_ALTDOWN);
+        Check(!published() && !held(), "an Alt-modified repeat invalidates a published frame");
+        send('P', WM_SYSKEYUP, LLKHF_ALTDOWN);
+        panel.Hide();
+
+        tab.enabled = false;
+        send('P', WM_SYSKEYDOWN, LLKHF_ALTDOWN);
+        send(VK_LMENU, WM_SYSKEYDOWN);
+        Check(!ShortcutNeedsRelease('P'), "disabled Tab List ignores both chord orders");
+        send(VK_LMENU, WM_SYSKEYUP);
+        send('P', WM_KEYUP);
+        tab.enabled = true;
+        send(g_zoomConfig.nametagKey, WM_SYSKEYDOWN, LLKHF_ALTDOWN);
+        Check(!ShortcutNeedsRelease(g_zoomConfig.nametagKey), "other shortcuts keep their own Alt behavior");
+        send(g_zoomConfig.nametagKey, WM_SYSKEYUP);
+    }
+
+    void TestTabListDenials()
+    {
+        const TabListInput send;
+        TabOverlay panel;
+        auto& display = menupresent::tabDisplay;
+        const auto active = [] { return TabOverlay::Active('P', true, true, false, 0); };
+        const auto published = [&] { return display.Read(panel.hold); };
+        size_t count = 0;
+        enum class Denial { None, Sampling, Painting };
+        const auto refresh = [&](Denial denial = Denial::None)
+        {
+            bool eligible = true;
+            panel.Refresh(1280, 720, [&](tablist::List& data, auto valid) {
+                data.count = ++count;
+                if (denial != Denial::Sampling) return true;
+                eligible = false;
+                Check(!valid(), "native screen denied during a roster traversal");
+                eligible = true; // Already back in gameplay when the sample returns.
+                return false;
+            }, [&](const tablist::List&) {
+                if (denial == Denial::Painting) eligible = false;
+                return std::make_shared<tablist::Frame>();
+            }, [&] { return eligible; });
+        };
+        const auto press = [&] {
+            send('P', WM_KEYDOWN);
+            Check(active() && panel.Due(g_zoomConfig.tabList, 100), "fresh key-down starts a distinct hold");
+            refresh();
+            Check(published() && published() == panel.frame, "publish the new hold's frame");
+            return panel.hold;
+        };
+        const auto rejected = [&] {
+            send('P', WM_KEYDOWN); // Auto-repeat after the game is already eligible again.
+            Check(!published() && !active() && !panel.Due(g_zoomConfig.tabList, 200),
+                "returning to gameplay cannot revive a blocked hold");
+            send('P', WM_KEYUP);
+        };
+
+        press();
+        refresh(Denial::Sampling);
+        rejected();
+        press();
+        refresh(Denial::Painting);
+        rejected();
+
+        const auto old = press();
+        const auto first = published();
+        refresh();
+        Check(published() && first != published() && display.Current() == old && active(),
+            "ordinary roster updates replace the bitmap without ending the hold");
+        Check(!menupresent::CheckTabPresentation(old, true, false, false) &&
+            !display.Publish(old, first), "screen denial invalidates every frame of the observed hold");
+        rejected();
+
+        const auto current = press();
+        const auto next = published();
+        Check(current != old && !menupresent::CheckTabPresentation(old, false, false, true) &&
+            !display.Publish(old, first) && published() == next && active(),
+            "a stale presentation cannot cancel or overwrite a later press");
+        Check(!menupresent::CheckTabPresentation(current, false, false, true), "lost presentation focus");
+        rejected();
+        const auto menu = press();
+        Check(!menupresent::CheckTabPresentation(menu, true, true, true), "menu blocked presentation");
+        rejected();
+        press();
+        send('P', WM_KEYUP);
+    }
+
+    void TestTabListMenu()
+    {
+        TemporaryToolkitConfig temp;
+        const auto path = std::exchange(g_toolkitConfigPath, temp.Path());
+        const auto saved = g_zoomConfig;
+        const auto navigation = g_menuNavigation;
+        const bool ready = std::exchange(g_tabListReady, false);
+        const auto active = TabOverlay::Active;
+        Check(!active(VK_TAB, false, true, false, 0) && active(VK_TAB, true, true, false, 0) &&
+            !active(VK_TAB, false, true, false, 0), "hold to show and release to hide");
+        Check(!active(VK_TAB, true, true, true, 0) && !active(VK_TAB, true, true, false, 0) &&
+            !active(VK_TAB, false, true, false, 0) && active(VK_TAB, true, true, false, 0),
+            "Alt+Tab cannot activate the panel until the next press");
+        Check(!active(VK_TAB, true, false, false, 0) && !active(VK_TAB, true, true, false, 0) &&
+            !active(VK_TAB, false, true, false, 0), "menu and focus changes require a fresh press");
+        Check(!active('P', true, true, false, 'P') && !active('P', false, true, false, 0) &&
+            active('P', true, true, false, 0) && !active('P', false, true, false, 0),
+            "remapped key stays clear of the active Sneak binding");
+        g_menuNavigation.Show(Page::Home);
+        const auto& home = g_menuNavigation.Items();
+        g_menuNavigation.index = int(std::find(home.begin(), home.end(), MenuTabList) - home.begin());
+        Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.tabList.enabled &&
+            g_zoomConfig.tabList.key == VK_TAB, "Tab List is opt-in");
+        int checks = 0;
+        const auto sendPress = [&](int key)
+        {
+            for (const bool down : {true, true, false})
+                ObserveModuleShortcut(KBDLLHOOKSTRUCT{DWORD(key)}, down, !down, [&] { ++checks; return true; });
+        };
+        g_tabListReady = true;
+        sendPress(VK_TAB);
+        Check(!checks, "disabled Tab List skips eligibility checks for down, repeat and release");
+        g_tabListReady = false;
+        g_zoomConfig.tabList.enabled = true;
+        sendPress(VK_TAB);
+        Check(!checks, "unavailable Tab List skips eligibility checks even with saved enablement");
+        g_zoomConfig.tabList.enabled = false;
+        ActivateMenuControl(MenuTabList);
+        Check(!g_zoomConfig.tabList.enabled, "unsupported builds cannot enable Tab List");
+        g_tabListReady = true;
+        ActivateMenuControl(MenuTabList);
+        Check(g_zoomConfig.tabList.enabled && g_menuNavigation.OpenSettings() &&
+            g_menuNavigation.Selected() == TabKey, "Home switch and settings gear");
+        ActivateMenuControl(TabKey);
+        EditMenuValue(TabKey, g_zoomConfig.menuKey);
+        Check(g_menuEditing, "Tab List rejects an existing shortcut");
+        EditMenuValue(TabKey, 'P');
+        Check(!g_menuEditing && MenuView().values[TabKey] == L"P", "Tab List accepts an unused binding");
+        sendPress(VK_TAB);
+        Check(!checks, "the previous Tab List key no longer queries gameplay");
+        sendPress('P');
+        Check(checks == 3, "the enabled remapped key checks gameplay");
+        const int zoomKey = std::exchange(g_zoomConfig.zoomKey, VK_TAB);
+        g_tabListReady = false;
+        sendPress(VK_TAB);
+        Check(checks == 6, "another shortcut rebound to Tab still checks gameplay");
+        g_tabListReady = true;
+        g_zoomConfig.zoomKey = zoomKey;
+        Check(!SaveMenuNumber(TabRows, 9) && !SaveMenuNumber(TabText, 18.5) &&
+            SaveMenuNumber(TabRows, 5) && SaveMenuNumber(TabText, 28) && SaveMenuNumber(TabAvatar, 35) &&
+            SaveMenuNumber(TabX, 10) && SaveMenuNumber(TabY, 20) && SaveMenuNumber(TabScale, 110) &&
+            SaveMenuNumber(TabOpacity, 60), "Tab List sliders save bounded values");
+        ActivateMenuControl(TabAvatars);
+        ActivateMenuControl(TabTitle);
+        ActivateMenuControl(TabCount);
+        ZoomConfig restored;
+        Check(!Available(TabAvatar) && ReadZoomConfig(temp.Path(), restored) &&
+            tablist::Same(restored.tabList, g_zoomConfig.tabList) && restored.tabList.enabled &&
+            restored.tabList.key == 'P' && !restored.tabList.title && !restored.tabList.count &&
+            !restored.tabList.avatars && restored.tabList.rows == 5 && restored.tabList.text == 28 &&
+            restored.tabList.avatar == 35 && restored.tabList.x == 10 && restored.tabList.y == 20 &&
+            restored.tabList.scale == 110 && restored.tabList.opacity == 60, "Tab List settings round trip");
+        g_menuNavigation.SetFavorites(LoadFavorites(temp.Path()));
+        ToggleFavorite(MenuTabList);
+        const auto pinned = LoadFavorites(temp.Path());
+        Check((pinned & (1u << MenuTabList)) && g_menuNavigation.Favorite(MenuTabList),
+            "Tab List can be pinned alongside the default Favorites");
+        const auto binding = g_sneakBinding.exchange({VK_TAB, sneak::Problem::None});
+        const auto revision = g_settingsRevision.load();
+        Check(!RestoreMenuDefaults(Page::TabList) && !RestoreMenuDefaults(Page::General) &&
+            g_settingsRevision.load() == revision && tablist::Same(restored.tabList, g_zoomConfig.tabList),
+            "neither reset can assign Tab over the active Sneak key");
+        g_sneakBinding.store({});
+        temp.Set(L"Shortcuts", L"Nametag", L"TAB");
+        Check(!RestoreMenuDefaults(Page::TabList) && !RestoreMenuDefaults(Page::General) &&
+            g_settingsRevision.load() == revision && ReadZoomConfig(temp.Path(), restored) &&
+            restored.nametagKey == VK_TAB && tablist::Same(restored.tabList, g_zoomConfig.tabList) &&
+            g_toast == L"Check settings and shortcut conflicts", "a reserved Tab cancels both resets before saving");
+        temp.Set(L"Shortcuts", L"Nametag", L"F9");
+        ActivateMenuControl(ResetSettings);
+        Check(ReadZoomConfig(temp.Path(), restored) && tablist::Same(restored.tabList, {}) &&
+            tablist::Same(g_zoomConfig.tabList, {}) && !MenuView().enabled[MenuTabList] &&
+            MenuView().values[TabKey] == L"TAB" && Available(TabAvatar) && restored.nametagKey == VK_F9 &&
+            LoadFavorites(temp.Path()) == pinned && g_toast == L"Settings reset",
+            "page reset restores every Tab List preference and the saved switch, retaining Favorites and other bindings");
+        g_sneakBinding.store(binding);
+        TemporaryToolkitConfig legacy;
+        legacy.Set(L"Shortcuts", L"ClientMenu", L"TAB");
+        Check(ReadZoomConfig(legacy.Path(), restored) && restored.menuKey == VK_TAB &&
+            restored.tabList.key == VK_F4, "legacy Tab binding is preserved");
+        g_tabListReady = ready;
+        g_toolkitConfigPath = path;
+        g_menuNavigation = navigation;
+        ApplyLiveZoomConfig(saved);
+    }
+
     void TestAutoReqMenu()
     {
         TemporaryToolkitConfig temp;
@@ -3813,6 +4332,9 @@ namespace
         config.Set(L"ClientMenu", L"Favorites", L"FPS");
         config.Set(L"ClientMenu", L"MainColor", L"#112233");
         config.Set(L"Shortcuts", L"ClientMenu", L"P");
+        config.Set(L"Shortcuts", L"TabList", L"6");
+        config.Set(L"TabList", L"Enabled", L"true");
+        config.Set(L"TabList", L"RowsPerColumn", L"3");
         config.Set(L"Shortcuts", L"Zoom", L"Z");
         config.Set(L"Shortcuts", L"Nametag", L"T");
         config.Set(L"Zoom", L"FirstPersonFov", L"41");
@@ -3835,7 +4357,8 @@ namespace
         config.Set(L"Shortcuts", L"Nametag", L"F9");
         Check(RestoreMenuDefaults(Page::Zoom) && ReadZoomConfig(config.Path(), saved) &&
             saved.firstPersonFov == 25 && saved.cameraSmoothingEnabled && saved.zoomKey == 'T' &&
-            saved.menuKey == 'P' && saved.nametagKey == VK_F9 && fpscounter::LoadSettings(config.Path()).fontSize == 19,
+            saved.menuKey == 'P' && saved.nametagKey == VK_F9 && fpscounter::LoadSettings(config.Path()).fontSize == 19 &&
+            saved.tabList.enabled && saved.tabList.rows == 3 && saved.tabList.key == '6',
             "module defaults persist independently of other module and launcher settings");
         g_menuNavigation.Show(Page::General);
         g_menuOpen.store(true);
@@ -3855,7 +4378,8 @@ namespace
             LoadMainColor(config.Path()) == kDefaultMainColor && g_zoomConfig.menuKey == '6' &&
             g_menuFpsSize == fpscounter::kDefaultFontSize && LoadFavorites(config.Path()) == (1u << MenuFps) &&
             ReadZoomConfig(config.Path(), saved) && saved.nametagKey == VK_F9 && saved.menuKey == '6' &&
-            g_toast == L"All settings reset", "a confirmed reset applies, saves and reports only menu defaults");
+            tablist::Same(saved.tabList, {}) && tablist::Same(g_zoomConfig.tabList, {}) &&
+            g_toast == L"All settings reset", "a confirmed reset restores all menu settings and reassigns keys together");
         std::wstring preserved;
         Check(ReadToolkitConfigValue(L"Diagnostics", L"Enabled", preserved, config.Path()) && preserved == L"true",
             "other INI sections survive reset");
@@ -7850,6 +8374,10 @@ int wmain(int argc, wchar_t** argv)
         TestMenuIniEdit();
         TestMenuHookRecovery();
         TestSneak();
+        TestTabListSource();
+        TestTabListAlt();
+        TestTabListDenials();
+        TestTabListMenu();
         TestAutoReqIni();
         TestAutoReqMenu();
         TestAutoReqUpdate();

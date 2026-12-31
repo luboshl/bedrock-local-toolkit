@@ -14,6 +14,7 @@ internal sealed class ToolkitSettings
     private const string Zoom = "Zoom";
     private const string Shortcuts = "Shortcuts";
     private const string Fps = "fps_counter";
+    private const string TabList = "TabList";
     private const string Compatibility = "Compatibility";
     private const string AllowUnsupported = "AllowUnsupportedGameVersion";
     private readonly List<SettingField> fields = [];
@@ -36,6 +37,9 @@ internal sealed class ToolkitSettings
         var sneakDefault = "VBNMJHG".Select(key => key.ToString())
             .First(candidate => !ShortcutsFields.Any(field => field.Normalized == candidate));
         AddShortcut("Toggle Sneak (Custom Key)", "ToggleSneak", sneakDefault);
+        var tabDefault = new[] { "TAB", "F4", "F5", "F9", "F11", "F12", "F13", "F14" }
+            .First(candidate => !ShortcutsFields.Any(field => field.Normalized == candidate));
+        AddShortcut("Tab List (hold)", "TabList", tabDefault);
 
         var fov = NumberInRange(5, 107.4f);
         // Older presets may exceed the useful projection range. Clamp them
@@ -72,6 +76,17 @@ internal sealed class ToolkitSettings
         Add(Fps, "font_size", "FPS font size (12–48 DIP)", "32", IntegerInRange(12, 48), invalidFallback: "32");
         Add(Fps, "x_position", "FPS X position (0–100%)", "0", IntegerInRange(0, 100), invalidFallback: "0");
         Add(Fps, "y_position", "FPS Y position (0–100%)", "0", IntegerInRange(0, 100), invalidFallback: "0");
+        Add(TabList, "Enabled", "Tab List", "false", NormalizeBoolean, toggle: true);
+        Add(TabList, "Scale", "Tab List scale (50–200%)", "100", IntegerInRange(50, 200));
+        Add(TabList, "X", "Tab List X position (0–100%)", "50", IntegerInRange(0, 100));
+        Add(TabList, "Y", "Tab List Y position (0–100%)", "4", IntegerInRange(0, 100));
+        Add(TabList, "Opacity", "Tab List opacity (0–100%)", "70", IntegerInRange(0, 100));
+        Add(TabList, "TextSize", "Tab List text size (12–48)", "24", IntegerInRange(12, 48));
+        Add(TabList, "AvatarSize", "Tab List avatar size (12–64)", "27", IntegerInRange(12, 64));
+        Add(TabList, "RowsPerColumn", "Tab List rows per column (1–8)", "8", IntegerInRange(1, 8));
+        Add(TabList, "ShowAvatars", "Show avatars", "true", NormalizeBoolean, toggle: true);
+        Add(TabList, "ShowTitle", "Show server title", "true", NormalizeBoolean, toggle: true);
+        Add(TabList, "ShowCount", "Show player count", "true", NormalizeBoolean, toggle: true);
         Add(Compatibility, AllowUnsupported, "Allow unsupported game versions (experimental)", "false",
             NormalizeBoolean, toggle: true, invalidFallback: "false");
 

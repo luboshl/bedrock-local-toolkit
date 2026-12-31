@@ -46,10 +46,11 @@ namespace clientmenu
             float limit = right;
             if (control == ResetSettings) return;
             const bool switchOnly = control == MenuNametagHud || control == MenuShowCurrentFov ||
+                control == TabAvatars || control == TabTitle || control == TabCount ||
                 control == UseCustomKey || control == AutoReqEnabled;
             if (!switchOnly)
             {
-                const bool key = control == SneakKey || control == ActivationKey || control == OpenKey || control == MainColor;
+                const bool key = control == TabKey || control == SneakKey || control == ActivationKey || control == OpenKey || control == MainColor;
                 const float width = h * (control == MainColor ? 4.5f : key && characters > 4 ? (std::min)(5.f, characters * .32f) : 1.4f);
                 value = {right - width, center - h * .35f, width, h * .70f};
                 limit = value.X - gap;
@@ -366,9 +367,11 @@ namespace clientmenu
                 layer->star = star->At(now);
                 moving |= layer->star != target;
             }
-            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, UseCustomKey, AutoReqEnabled, BlurEnabled, PanelEnabled, BoxEnabled})
+            for (auto control : {MenuInEnabled, MenuOutEnabled, MenuSmoothing, MenuNametagHud, MenuEaseOut, MenuShowCurrentFov, UseCustomKey, AutoReqEnabled, BlurEnabled,
+                PanelEnabled, BoxEnabled, TabAvatars, TabTitle, TabCount})
             {
-                const auto page = (control == BlurEnabled || control == PanelEnabled || control == BoxEnabled) ? Page::General : control == MenuNametagHud ? Page::Nametag :
+                const auto page = control >= TabKey && control <= TabCount ? Page::TabList :
+                    (control == BlurEnabled || control == PanelEnabled || control == BoxEnabled) ? Page::General : control == MenuNametagHud ? Page::Nametag :
                     control == UseCustomKey ? Page::Sneak : control == AutoReqEnabled ? Page::AutoReq : Page::Zoom;
                 auto* layer = view.navigation.page == page ? &view : outgoing;
                 auto& position = positions[control];
@@ -455,6 +458,7 @@ namespace clientmenu
         }
 
         bool Ready() const { return ready_; }
+        const Gdiplus::FontFamily* PixelFont() const { return ready_ ? family_.get() : nullptr; }
 
         // Upload the capsule, portrait and lettering once as a single atlas.
         // Animation samples three independent regions without stretching the ink.

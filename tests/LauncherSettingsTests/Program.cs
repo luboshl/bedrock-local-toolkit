@@ -124,6 +124,7 @@ try
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
     Check(Find(defaults.ShortcutsFields, "ClientMenu").Value == "6" &&
+          Find(defaults.ShortcutsFields, "TabList").Value == "TAB" &&
           Find(defaults.ZoomFields, "EaseOutStrength").Value == "7" &&
           Find(defaults.FpsFields, "x_position").Value == "0" && Find(defaults.FpsFields, "y_position").Value == "0",
           "fresh menu shortcut, easing and HUD positions");
@@ -155,6 +156,16 @@ try
           Find(savedDefaults.ZoomFields, "MinimumFov").Value == "7.5" &&
           Find(savedDefaults.FpsFields, "x_position").Value == "100" &&
           Find(savedDefaults.FpsFields, "y_position").Value == "37", "new values survive a round trip");
+    File.WriteAllText(path, "[Shortcuts]\nClientMenu=Tab\n");
+    var legacyTab = ToolkitSettings.Load(path);
+    Check(legacyTab.Validate() && Find(legacyTab.ShortcutsFields, "TabList").Value == "F4",
+        "legacy shortcuts keep their Tab binding");
+    Find(legacyTab.ShortcutsFields, "TabList").Value = "tab";
+    Check(!legacyTab.Validate(), "Tab List rejects a duplicate shortcut");
+    File.WriteAllText(path, "[TabList]\nRowsPerColumn=9\n");
+    Check(!ToolkitSettings.Load(path).Validate(), "Tab List cannot exceed eight rows");
+    File.WriteAllText(path, "[TabList]\nRowsPerColumn=1\nScale=200\nAvatarSize=64\nShowAvatars=false\n");
+    Check(ToolkitSettings.Load(path).Validate(), "Tab List accepts customization limits");
     File.WriteAllText(path, "[ToggleSneak]\nCustom=obsolete\n[Shortcuts]\nZoom=V\n");
     var legacyShortcuts = ToolkitSettings.Load(path);
     Check(legacyShortcuts.Validate() && Find(legacyShortcuts.ShortcutsFields, "ToggleSneak").Value == "B",

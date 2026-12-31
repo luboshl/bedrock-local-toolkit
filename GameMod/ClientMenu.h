@@ -8,7 +8,10 @@
 
 namespace clientmenu
 {
-    constexpr int kDefaultBlur = 4;
+    constexpr int kDefaultBlur = 0;
+    constexpr int kDefaultPanelBlur = 3;
+    constexpr int kDefaultBoxBlur = 6;
+    constexpr int kDefaultMenuDurationMs = 300;
     constexpr int kNoticeBlur = 3;
     constexpr int kMaxBlur = 8;
 
@@ -67,43 +70,27 @@ namespace clientmenu
         }
     };
 
-    // Keep progress with every presented texture and input sample. Opacity
-    // reaches one at the peak and cannot identify the settling pose alone.
+    // A single linear clock drives the same pose in either direction.
+    // Reversing at any displayed sample simply retraces the curve.
     inline float OpeningAlpha(float progress)
     {
-        return Motion{0, 1, 0, .65}.At(progress);
+        return Motion{0, 1, 0, 1}.At(progress);
     }
 
     inline float MenuScale(float progress)
     {
-        if (progress <= .65f) return .5f + .65f * OpeningAlpha(progress);
-        return Motion{1.15f, 1, .65, .35}.At(progress);
+        return .85f + .15f * OpeningAlpha(progress);
     }
 
     inline float CloseProgress(const Motion& motion, double now)
     {
-        if (motion.duration <= 0) return 0;
-        const float t = std::clamp(float((now - motion.start) / motion.duration), 0.f, 1.f);
-        return motion.from * (1 - t * t);
+        return motion.Linear(now);
     }
 
-    struct ScalePose
-    {
-        float from = 0, start = 0, alpha = 0;
-        float At(float progress) const
-        {
-            return from > 0 ? Motion{from, 1, start, 1. - start}.At(progress) : MenuScale(progress);
-        }
-        float Alpha(float progress) const
-        {
-            return from > 0 ? Motion{alpha, 1, start, 1. - start}.At(progress) : OpeningAlpha(progress);
-        }
-    };
-
-    inline float ToMenuCoordinate(int point, int extent, float opacity, ScalePose pose = {})
+    inline float ToMenuCoordinate(int point, int extent, float opacity)
     {
         const float center = extent * .5f;
-        return center + (point - center) / pose.At(opacity);
+        return center + (point - center) / MenuScale(opacity);
     }
 
     constexpr float kPageTravel = .05f;
@@ -338,7 +325,7 @@ namespace clientmenu
                     gear[i] = std::abs(highlight - gear[i]) < .002f ? highlight : gear[i] + (highlight - gear[i]) * blend;
                     changed = true;
                 }
-                const float target = i == pressed ? -.03f : i == hovered ? .032f : 0;
+                const float target = i == pressed ? -.02f : i == hovered ? (i == MenuZoom ? .022f : .032f) : 0;
                 const float delta = target - scale[i];
                 if (!delta) continue;
                 scale[i] = std::abs(delta) < .002f ? target : scale[i] + delta * blend;

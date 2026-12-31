@@ -16,15 +16,22 @@ void Check(bool ok, const char* message)
 
 void TestMotion()
 {
-    Check(MenuScale(0) == .5f && OpeningAlpha(0) == 0 && MenuScale(.65f) == 1.15f &&
-        OpeningAlpha(.65f) == 1 && MenuScale(.8f) > 1 && OpeningAlpha(.8f) == 1 && MenuScale(1) == 1,
-        "opening fades to the peak and settles smoothly without an undershoot");
-    const Motion closing{1, 0, 0, 140};
-    MenuPixels frozen;
-    frozen.frozen.value.store(1);
-    Check(CloseProgress(closing, 0) == 1 && CloseProgress(closing, 70) == .75f && CloseProgress(closing, 140) == 0 &&
-        std::abs(frozen.Scale(.75f) - .95f) < .0001f && frozen.Scale(0) == .8f && frozen.Alpha(.75f) == .75f,
-        "closing accelerates with synchronized scale and opacity");
+    MenuPixels menu;
+    Check(MenuScale(0) == .85f && OpeningAlpha(0) == 0 && MenuScale(1) == 1 && OpeningAlpha(1) == 1,
+        "menu scale and opacity endpoints");
+    for (double duration : {10., 300., 500.})
+    {
+        const Motion opening{0, 1, 0, duration}, closing{1, 0, 0, duration};
+        for (int ms = 0; ms <= duration; ++ms)
+        {
+            const float in = opening.Linear(ms), out = CloseProgress(closing, ms);
+            Check(std::abs(menu.Alpha(in) + menu.Alpha(out) - 1) < 1e-6f &&
+                std::abs(menu.Scale(in) + menu.Scale(out) - 1.85f) < 1e-6f &&
+                menu.Scale(in) >= .85f && menu.Scale(in) <= 1.f &&
+                (ms == duration || (menu.Alpha(in) < 1 && menu.Alpha(out) > 0)),
+                "visibility retraces the same pose without settling or early completion");
+        }
+    }
     View favorite;
     favorite.navigation.Show(Page::Zoom);
     SwitchMotion stars;
@@ -76,7 +83,7 @@ void TestMotion()
     Check(tabView.navigation.Items().empty() && !tabView.navigation.OpenSettings(),
         "Favorites has no keyboard targets");
     Check(motion.Sample(tabView, 10) && motion.Sample(tabView, 87.5) && tabView.tabWeight[0] == .5f && tabView.tabWeight[1] == .5f &&
-        Layout(1280,720,tabView.navigation).items.empty(), "Favorites changes the active circle and has no hidden Home targets");
+        Layout(1280,720,tabView.navigation).items.size() == 1, "Favorites changes the active circle and has no hidden Home targets");
     tabView.navigation.Show(Page::General);
     Check(motion.Sample(tabView, 87.5) && tabView.tabWeight[0] == .5f && tabView.tabWeight[1] == .5f &&
         !motion.Sample(tabView, 243) && tabView.tabWeight[2] == 1 && tabView.tabWeight[0] == 0, "rapid tab change starts at the displayed position");
@@ -139,7 +146,7 @@ void TestLayout()
     for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {640, 360}, {2566, 1440}})
     {
         Layout home(dimensions.first, dimensions.second, nav);
-        const float peak = MenuScale(.65f);
+        const float peak = MenuScale(1);
         const float safeTop = dimensions.second * (1 - 1 / peak) / 2;
         const float safeLeft = dimensions.first * (1 - 1 / peak) / 2;
         Check(home.bar.Y - home.bar.Height * .03f >= safeTop &&

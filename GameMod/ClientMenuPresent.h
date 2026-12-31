@@ -113,7 +113,6 @@ namespace clientmenu
         HomeMotion home;
         float offset;
         bool interactive;
-        ScalePose pose;
         unsigned favorites;
         std::array<bool, ResetSettings + 1> disabled{};
         std::array<float, ResetSettings + 1> progress;
@@ -163,14 +162,14 @@ namespace clientmenu
         int TabAt(int x, int y, int width, int height) const
         {
             if (!Fits(width, height)) return -1;
-            return geometry->layout.TabAt(ToMenuCoordinate(x, width, opacity, geometry->pose), ToMenuCoordinate(y, height, opacity, geometry->pose));
+            return geometry->layout.TabAt(ToMenuCoordinate(x, width, opacity), ToMenuCoordinate(y, height, opacity));
         }
 
         int Hit(int x, int y, int width, int height) const
         {
             if (!Fits(width, height) || std::abs(Offset()) >= 1.f) return -1;
-            const float px = ToMenuCoordinate(x, width, opacity, geometry->pose);
-            const float py = ToMenuCoordinate(y, height, opacity, geometry->pose);
+            const float px = ToMenuCoordinate(x, width, opacity);
+            const float py = ToMenuCoordinate(y, height, opacity);
             if (!geometry->layout.panel.Contains(px, py)) return -1;
             const auto& layout = geometry->layout;
             const int hit = layout.Hit(PageX(px), py, &geometry->home);
@@ -182,8 +181,8 @@ namespace clientmenu
         bool ScrollAt(int x, int y, int width, int height) const
         {
             if (!Fits(width,height) || std::abs(Offset()) >= 1.f) return false;
-            const float px = ToMenuCoordinate(x, width, opacity, geometry->pose);
-            const float py = ToMenuCoordinate(y, height, opacity, geometry->pose);
+            const float px = ToMenuCoordinate(x, width, opacity);
+            const float py = ToMenuCoordinate(y, height, opacity);
             const auto& layout = geometry->layout;
             return layout.panel.Contains(px,py) && layout.scrollTrack.Contains(PageX(px),py);
         }
@@ -191,8 +190,8 @@ namespace clientmenu
         bool FavoriteAt(int x, int y, int width, int height) const
         {
             if (!Fits(width,height) || std::abs(Offset()) >= 1.f) return false;
-            const float px = ToMenuCoordinate(x, width, opacity, geometry->pose);
-            const float py = ToMenuCoordinate(y, height, opacity, geometry->pose);
+            const float px = ToMenuCoordinate(x, width, opacity);
+            const float py = ToMenuCoordinate(y, height, opacity);
             return geometry->layout.panel.Contains(px,py) && geometry->layout.favorite.Contains(PageX(px),py);
         }
 
@@ -201,8 +200,8 @@ namespace clientmenu
             if (!geometry || !Grid(geometry->page) || !Configurable(key)) return false;
             const auto* item = geometry->layout.Find(key);
             if (!item) return false;
-            const float px = ToMenuCoordinate(x, geometry->width, opacity, geometry->pose);
-            const float py = ToMenuCoordinate(y, geometry->height, opacity, geometry->pose);
+            const float px = ToMenuCoordinate(x, geometry->width, opacity);
+            const float py = ToMenuCoordinate(y, geometry->height, opacity);
             return Layout::Gear(item->Scaled(geometry->home.scale[key]), key).Contains(PageX(px), py);
         }
     };
@@ -447,22 +446,16 @@ namespace clientmenu
                 pending_ = {};
                 last_ = menuSerial.load();
                 session = ++session_;
-                // Reclosing before the first new commit reuses the already
-                // frozen bitmap. Keep its original progress as the reference.
-                if (shown_.bitmap && !shown_.bitmap->frozen.value.load())
-                    shown_.bitmap->frozen.value.store(shown_.opacity);
                 std::atomic_store(&pixels, shown_.bitmap);
                 menuOpacity.store(shown_.opacity);
                 return shown_;
             }
 
-            float Reopen(ScalePose* pose = nullptr)
+            float Reopen()
             {
                 std::lock_guard lock(mutex_);
                 pending_ = {};
                 last_ = menuSerial.load();
-                if (pose && shown_.bitmap)
-                    *pose = {shown_.bitmap->Scale(shown_.opacity), shown_.opacity, shown_.bitmap->Alpha(shown_.opacity)};
                 menuOpacity.store(shown_.opacity);
                 return shown_.opacity;
             }

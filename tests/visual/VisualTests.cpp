@@ -189,7 +189,12 @@ namespace
             preview ? .35f :
 #endif
 #ifdef VISUAL_LAYERED_BLUR
+#ifdef VISUAL_GRID_MOTION
+            OpeningAlpha(menuOpacity.load()));
+        (void)closing;
+#else
             closing ? menuOpacity.load() : OpeningAlpha(menuOpacity.load()));
+#endif
 #else
             menuOpacity.load());
 #endif
@@ -251,7 +256,11 @@ namespace
                 fraction = KeyCurve(progress, scene == L"zoom-gentle" ? 1 : 10).progress;
 #endif
 #ifdef VISUAL_ANGULAR_FOV
+#ifdef VISUAL_GRID_MOTION
+            if (scene == L"zoom-wheel" || scene == L"zoom-deep") return AngularFov(from, to, fraction);
+#else
             if (scene != L"zoom-linear") return AngularFov(from, to, fraction);
+#endif
 #endif
             return ProjectedFov(LogFovProjection(from), LogFovProjection(to), fraction);
         };
@@ -333,11 +342,15 @@ namespace
         const std::wstring& scene, float t, int blur)
     {
         const auto [width, height] = size;
-#ifdef VISUAL_ICON_MENU
+#ifdef VISUAL_GRID_MOTION
+        constexpr int openingMs = kDefaultMenuDurationMs;
+        const bool defaults = blur < 0 && scene != L"boxes-only" && scene != L"menu-only" && scene != L"background-only";
+#elif defined(VISUAL_ICON_MENU)
         constexpr int openingMs = 340;
 #else
         constexpr int openingMs = 150;
 #endif
+        if (blur < 0) blur = 4;
         auto home = SampleView(Page::Home, blur);
 #ifdef VISUAL_TAB_LIST
         home.enabled[MenuTabList] = true;
@@ -477,9 +490,12 @@ namespace
 
         auto view = page == Page::Home ? home : SampleView(page, blur);
 #ifdef VISUAL_TABS
-        if (scene == L"navigation" || scene == L"module-toggle" || scene == L"binding")
+        if (scene == L"navigation" || scene == L"navigation-back" || scene == L"module-toggle" || scene == L"binding")
         {
             if (scene != L"binding") view = home;
+#ifdef VISUAL_GRID_MOTION
+            if (scene == L"navigation-back") view.navigation.Show(Page::Favorites);
+#endif
             SwitchMotion motion;
             motion.Sample(view, 0);
 #ifdef VISUAL_ICON_MENU
@@ -493,6 +509,7 @@ namespace
             }
 #endif
             if (scene == L"navigation") view.navigation.Show(Page::Favorites);
+            else if (scene == L"navigation-back") view.navigation.Show(Page::Home);
             else if (scene == L"binding") view.values[ActivationKey] = L"J";
             else view.enabled[MenuZoom] = false;
             motion.Sample(view, 0);
@@ -707,6 +724,22 @@ namespace
         menu->rows = view.enabled[BoxEnabled] ? float(blur) : 0;
 #endif
         if (scene == L"main-color") menu->blur = 0;
+#ifdef VISUAL_GRID_MOTION
+        if (defaults)
+        {
+            const auto strength = [&](Control key, int level)
+            {
+                view.values[key] = std::to_wstring(level);
+                view.progress[key] = float(level) / kMaxBlur;
+                return view.enabled[Dependency(key)] ? float(level) : 0.f;
+            };
+            menu->blur = strength(BlurStrength, kDefaultBlur);
+            menu->panel = strength(PanelStrength, kDefaultPanelBlur);
+            menu->rows = strength(BoxStrength, kDefaultBoxBlur);
+        }
+        const auto sampled = GridLayout(Layout(width, height, view.navigation, scroll), view);
+        menu->SetBlurMasks(sampled, view);
+#else
         if (scene == L"close" || scene == L"hud-close") menu->frozen.value.store(1);
 #ifdef VISUAL_ORIGINAL_AVATAR
         menu->SetBlurMasks(Layout(width, height, view.navigation, scroll), view);
@@ -714,6 +747,7 @@ namespace
         const auto bounds = start.panel;
         menu->clip = D2D1::RoundedRect(D2D1::RectF(bounds.X, bounds.Y, bounds.GetRight(), bounds.GetBottom()),
             bounds.Height * .052f, bounds.Height * .052f);
+#endif
 #endif
 #endif
         menu->bgra = size.Empty();
@@ -873,7 +907,11 @@ namespace
         if (hud || scene == L"open" || scene == L"open-press" || scene == L"close")
         {
             const bool opening = scene == L"open" || scene == L"open-press" || scene == L"hud-open";
+#ifdef VISUAL_GRID_MOTION
+            Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, openingMs};
+#else
             Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? openingMs : 140.};
+#endif
             menuOpacity.store(scene == L"fov-only" || scene == L"fps-only" || scene == L"hud-large" || scene == L"hud-dpi" ? 0.f :
 #ifdef VISUAL_LAYERED_BLUR
                 opening ? t : CloseProgress(visibility, visibility.duration * t));
@@ -933,7 +971,11 @@ namespace
             }
             else
 #endif
+#ifdef VISUAL_GRID_MOTION
+                Require(painter.Draw(bitmap, sampled, view), "Menu paint failed");
+#else
                 Require(painter.Draw(bitmap, Layout(width, height, view.navigation, scroll), view), "Menu paint failed");
+#endif
         }
 #ifdef VISUAL_LAYERED_BLUR
         if (scene == L"boxes-only" || scene == L"menu-only")
@@ -944,6 +986,45 @@ namespace
             std::fill(plain->bgra.begin(), plain->bgra.end(), BYTE{});
             Require(Differences(sceneOnly, surface.Render(plain), 0) == 0,
                 "Masked blur without background blur must survive separate artwork presentation");
+        }
+#endif
+#ifdef VISUAL_GRID_MOTION
+        if (scene == L"general")
+        {
+            // A mask must cut out exactly the same Gaussian as a full
+            // screen pass at that level, including over a different blur.
+            auto test = std::make_shared<MenuPixels>(*menu);
+            test->blur = 2;
+            test->panel = 3;
+            test->rows = 6;
+            const auto masked = surface.Render(test, {}, 0, false);
+            test->panel = test->rows = 0;
+            const auto check = [&](float level, D2D1_RECT_F area)
+            {
+                test->blur = level;
+                const auto full = surface.Render(test, {}, 0, false);
+                unsigned checked = 0;
+                for (int y = int(std::ceil(area.top)); y < int(area.bottom); ++y)
+                    for (int x = int(std::ceil(area.left)); x < int(area.right); ++x)
+                    {
+                        const auto i = (size_t(y) * width + x) * 4;
+                        for (int c = 0; c < 3; ++c)
+                            Require(std::abs(int(masked[i+c]) - full[i+c]) <= 1,
+                                "Masked Gaussian differs from full-screen reference");
+                        ++checked;
+                    }
+                Require(checked > 0, "Empty blur comparison");
+            };
+            check(2, D2D1::RectF(0, 0, 10, 10));
+            const auto& p = menu->clip.rect;
+            check(3, D2D1::RectF(p.left + menu->clip.radiusX, p.top + 2,
+                p.right - menu->clip.radiusX, p.top + 6));
+            const auto& b = menu->boxes[0];
+            check(6, D2D1::RectF(b.rect.left + b.radiusX, b.rect.top + 2,
+                b.rect.right - b.radiusX, b.rect.bottom - 2));
+            const auto& bar = menu->bar;
+            check(6, D2D1::RectF(bar.rect.left + bar.radiusX, bar.rect.top + 2,
+                bar.rect.right - bar.radiusX, bar.rect.bottom - 2));
         }
 #endif
         auto image = surface.Render(menu);
@@ -997,7 +1078,7 @@ int wmain(int argc, wchar_t** argv)
         const fs::path output = argv[6], reference = argv[7], background = argv[8];
         const std::wstring request = argv[9];
         Require(size.width >= 320 && size.width <= 7680 && size.height >= 200 && size.height <= 4320 &&
-            blur >= 0 && blur <= kMaxBlur && frames >= 1 && frames <= 300 && tolerance >= 0 && tolerance <= 255,
+            blur >= -1 && blur <= kMaxBlur && frames >= 1 && frames <= 300 && tolerance >= 0 && tolerance <= 255,
             "Invalid visual test parameters");
         Session session;
         Require(session.painter.Start(argv[10], argv[11], argv[12]),
@@ -1042,6 +1123,9 @@ int wmain(int argc, wchar_t** argv)
         for (auto scene : {L"gear", L"favorite", L"confirm", L"menu-only", L"boxes-only", L"background-only"})
             scenes.emplace_back(scene);
 #endif
+#ifdef VISUAL_GRID_MOTION
+        scenes.emplace_back(L"navigation-back");
+#endif
         for (auto scene : {L"navigation", L"packs", L"packs-invalid", L"module-toggle", L"binding"}) scenes.emplace_back(scene);
 #endif
 #endif
@@ -1082,7 +1166,7 @@ int wmain(int argc, wchar_t** argv)
             const bool zoomMotion = false;
 #endif
             const bool hud = scene == L"hud-open" || scene == L"hud-close" || zoomMotion;
-            const bool motion = hud || scene == L"tab-list" || scene == L"tab-settings" || scene == L"favorite" || scene == L"packs" || scene == L"navigation" || scene == L"module-toggle" || scene == L"binding" || scene == L"auto-req" || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"gear" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
+            const bool motion = hud || scene == L"tab-list" || scene == L"tab-settings" || scene == L"favorite" || scene == L"packs" || scene == L"navigation-back" || scene == L"navigation" || scene == L"module-toggle" || scene == L"binding" || scene == L"auto-req" || scene == L"home-scroll" || scene == L"sneak" || scene == L"started" || scene == L"closing" || scene == L"fps-position" || scene == L"suspend" || scene == L"background" || scene == L"zoom-switches" || scene == L"gear" || scene == L"hover" || scene == L"press" || scene == L"scroll" || scene == L"drag" ||
                 scene == L"slide" || scene == L"return" || scene == L"open" || scene == L"open-press" || scene == L"close" || scene == L"switch";
             const int count = motion ? frames : 1;
             for (int i = 0; i < count; ++i)

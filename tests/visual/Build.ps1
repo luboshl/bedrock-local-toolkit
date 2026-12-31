@@ -22,6 +22,9 @@ if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMe
 }
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bBlurEnabled\b' -Quiet) {
     $options += '/DVISUAL_ICON_MENU'
+    if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern 'kDefaultMenuDurationMs' -Quiet) {
+        $options += '/DVISUAL_GRID_MOTION'
+    }
     if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bPanelStrength\b' -Quiet) {
         $options += '/DVISUAL_LAYERED_BLUR'
     }

@@ -22,8 +22,7 @@
 
 namespace clientmenu
 {
-    // Normalized pose progress. Alpha also depends on the opening peak
-    // and the frozen progress at the start of a close.
+    // Normalized linear progress. Use Alpha and Scale for the displayed pose.
     inline std::atomic<float> menuOpacity{1.f};
 
     struct MenuGeometry;
@@ -68,26 +67,8 @@ namespace clientmenu
         }
 
         Motion slide{};
-        ScalePose pose;
-        // The worker freezes the last displayed transform while the presentation
-        // thread can still be sampling the same immutable texture.
-        struct FrozenProgress
-        {
-            std::atomic<float> value{0};
-            FrozenProgress() = default;
-            FrozenProgress(const FrozenProgress& other) : value(other.value.load()) {}
-        };
-        mutable FrozenProgress frozen;
-        float Scale(float progress) const
-        {
-            const float start = frozen.value.load();
-            return start > 0 ? pose.At(start) * (.8f + .2f * progress / start) : pose.At(progress);
-        }
-        float Alpha(float progress) const
-        {
-            const float start = frozen.value.load();
-            return start > 0 ? pose.Alpha(start) * progress / start : pose.Alpha(progress);
-        }
+        float Scale(float progress) const { return MenuScale(progress); }
+        float Alpha(float progress) const { return OpeningAlpha(progress); }
         std::shared_ptr<const MenuGeometry> geometry;
         std::shared_ptr<const MenuState> state;
     };
@@ -231,7 +212,8 @@ namespace clientmenu
 
     struct FrameBlur
     {
-        float scene = 0, panel = 0, rows = 0, bar = 0;
+        float scene = 0, panel = 0, rows = 0;
+        bool Active() const { return scene > 0 || panel > 0 || rows > 0; }
         float notice;
 
         FrameBlur(const MenuPixels* menu, float progress, bool showNotice)
@@ -240,11 +222,10 @@ namespace clientmenu
             if (!menu) return;
             const float alpha = menu->Alpha(progress);
             scene = menu->blur * alpha;
-            // Each mask draws from the original scene. Include the active
-            // underlying layers so disabling one never removes the others.
-            panel = scene + .85f * menu->panel * alpha;
-            rows = panel + .85f * menu->rows * alpha;
-            bar = scene + .85f * menu->rows * alpha;
+            // All effects read the same opaque snapshot. At full coverage the
+            // innermost active mask replaces the underlying result exactly.
+            panel = menu->panel * alpha;
+            rows = menu->rows * alpha;
         }
     };
 
@@ -429,7 +410,7 @@ namespace clientmenu
                 if (FAILED(result)) return result;
                 uploadedTab_ = tab;
             }
-            const bool copyScene = blur.rows > 0 || notice;
+            const bool copyScene = blur.Active() || notice;
             if (copyScene || includeArtwork)
                 result = PrepareBitmaps(size, pixelFormat, includeArtwork ? menu : nullptr, blur, bitmap);
             if (FAILED(result)) return result;
@@ -443,7 +424,7 @@ namespace clientmenu
                 canvas_->SetTarget(target.Get());
                 canvas_->BeginDraw();
                 // DrawImage selects its blend operation through its composite mode.
-                if (blur.rows > 0)
+                if (blur.Active())
                 {
                     if (blur.scene > 0) canvas_->DrawImage(blur_.Get(), nullptr, &destination, D2D1_INTERPOLATION_MODE_LINEAR,
                         D2D1_COMPOSITE_MODE_SOURCE_COPY);
@@ -462,7 +443,7 @@ namespace clientmenu
                         {
                             canvas_->PushLayer(D2D1::LayerParameters1(destination, mask.Get(),
                                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, transform, 1.f), nullptr);
-                            canvas_->DrawImage(barBlur_.Get(), nullptr, &destination);
+                            canvas_->DrawImage(rowBlur_.Get(), nullptr, &destination);
                             canvas_->PopLayer();
                             mask.Reset();
                         }
@@ -522,7 +503,6 @@ namespace clientmenu
             blur_.Reset();
             panelBlur_.Reset();
             rowBlur_.Reset();
-            barBlur_.Reset();
             noticeBlur_.Reset();
             canvas_.Reset();
             interop_.Reset();
@@ -602,7 +582,7 @@ namespace clientmenu
                 FAILED(factory->CreateDevice(dxgi.Get(), &device2d)) ||
                 FAILED(device2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas_)) ||
                 !CreateBlur(blur_) || !CreateBlur(panelBlur_) || !CreateBlur(rowBlur_) ||
-                !CreateBlur(barBlur_) || !CreateBlur(noticeBlur_) ||
+                !CreateBlur(noticeBlur_) ||
                 FAILED(noticeBlur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, .5f * kNoticeBlur)))
             {
                 Reset();
@@ -633,7 +613,6 @@ namespace clientmenu
                 blur_->SetInput(0, scene_.Get());
                 panelBlur_->SetInput(0, scene_.Get());
                 rowBlur_->SetInput(0, scene_.Get());
-                barBlur_->SetInput(0, scene_.Get());
                 noticeBlur_->SetInput(0, scene_.Get());
             }
             const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
@@ -659,13 +638,12 @@ namespace clientmenu
                 if (FAILED(result)) return result;
                 noticePixels_ = notice;
             }
-            if (blur.rows > 0)
+            if (blur.Active())
             {
                 const auto deviation = D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION;
                 if (FAILED(blur_->SetValue(deviation, blur.scene)) ||
                     FAILED(panelBlur_->SetValue(deviation, blur.panel)) ||
-                    FAILED(rowBlur_->SetValue(deviation, blur.rows)) ||
-                    FAILED(barBlur_->SetValue(deviation, blur.bar))) return E_FAIL;
+                    FAILED(rowBlur_->SetValue(deviation, blur.rows))) return E_FAIL;
             }
             return S_OK;
         }
@@ -676,7 +654,7 @@ namespace clientmenu
         Ptr<ID3D11DeviceContext> context_;
         Ptr<ID3D11On12Device> interop_;
         Ptr<ID2D1DeviceContext> canvas_;
-        Ptr<ID2D1Effect> blur_, panelBlur_, rowBlur_, barBlur_;
+        Ptr<ID2D1Effect> blur_, panelBlur_, rowBlur_;
         Ptr<ID2D1Effect> noticeBlur_;
         Ptr<ID2D1Bitmap1> scene_;
         MenuArtwork artwork_;

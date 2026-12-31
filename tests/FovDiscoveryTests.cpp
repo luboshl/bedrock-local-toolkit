@@ -682,6 +682,7 @@ namespace
 
         ~TabListInput()
         {
+            menupresent::tabDisplay.Release();
             g_zoomConfig = saved;
             g_menuKeysDown = down;
             g_menuKeysCaptured = captured;
@@ -839,7 +840,7 @@ namespace
         // Keep a visible frame while changing the real reader's synthetic map.
         // Changes beyond row 64 leave the entire visible prefix and its links intact.
         TabOverlay panel;
-        const auto published = [] { return std::atomic_load(&menupresent::tabPixels); };
+        const auto published = [&] { return menupresent::tabDisplay.Read(panel.hold); };
         const auto populate = [&](size_t count)
         {
             const uintptr_t base = start + 0x6800;
@@ -863,7 +864,7 @@ namespace
         {
             const auto prior = published();
             copies = renders = 0;
-            panel.Refresh(1280, 720, [&](tablist::List& data) {
+            panel.Refresh(1280, 720, [&](tablist::List& data, auto valid) {
                 return tablist::StableSnapshot(client, data, [&](const tablist::Source& view, tablist::List& rows) {
                     Check(published() == prior, "sampling never clears or replaces the held panel");
                     ++copies;
@@ -871,7 +872,7 @@ namespace
                     const bool copied = view.Copy({}, rows);
                     inject(copies, true);
                     return copied;
-                }, [&] { return eligible; });
+                }, valid);
             }, [&](const tablist::List&) {
                 Check(published() == prior, "the previous frame stays published until the new one is ready");
                 ++renders;
@@ -918,6 +919,7 @@ namespace
             Check(!published() && TabOverlay::Held('P', true, false), "polling still works when no hook is installed");
             panel.Hide();
         }
+        Check(menupresent::tabDisplay.Begin() && panel.Due({}, 200), "start a new roster hold");
         refresh(stable);
         verify(8);
         for (const size_t count : {9, 8})
@@ -945,7 +947,9 @@ namespace
         refresh(stable);
         verify(65);
         refresh([&](int, bool after) { if (after) eligible = false; });
-        Check(copies == 1 && !published() && !renders, "lost eligibility never retries or retains an old frame");
+        Check(copies == 1 && !published() && !renders && !menupresent::tabDisplay.Begin(),
+            "lost eligibility never retries or retains an old frame");
+        menupresent::tabDisplay.Release();
 
         put(entity, 0x40000);
         Check(!source.Open(client), "stale entity generation rejected");
@@ -961,11 +965,11 @@ namespace
         const TabListInput send;
         auto& tab = g_zoomConfig.tabList;
         const auto held = [&] { return TabOverlay::Active(tab.key, true, true, false, 0); };
-        const auto published = [] { return std::atomic_load(&menupresent::tabPixels); };
         TabOverlay panel;
+        const auto published = [&] { return menupresent::tabDisplay.Read(panel.hold); };
         const auto show = [&] {
             panel.frame = std::make_shared<tablist::Frame>();
-            std::atomic_store(&menupresent::tabPixels, panel.frame);
+            Check(menupresent::tabDisplay.Publish(panel.hold, panel.frame), "publish a held Tab List");
         };
 
         // Alt was already down on entry. Its release reaches the hook before
@@ -1003,6 +1007,74 @@ namespace
         send(g_zoomConfig.nametagKey, WM_SYSKEYDOWN, LLKHF_ALTDOWN);
         Check(!ShortcutNeedsRelease(g_zoomConfig.nametagKey), "other shortcuts keep their own Alt behavior");
         send(g_zoomConfig.nametagKey, WM_SYSKEYUP);
+    }
+
+    void TestTabListDenials()
+    {
+        const TabListInput send;
+        TabOverlay panel;
+        auto& display = menupresent::tabDisplay;
+        const auto active = [] { return TabOverlay::Active('P', true, true, false, 0); };
+        const auto published = [&] { return display.Read(panel.hold); };
+        size_t count = 0;
+        enum class Denial { None, Sampling, Painting };
+        const auto refresh = [&](Denial denial = Denial::None)
+        {
+            bool eligible = true;
+            panel.Refresh(1280, 720, [&](tablist::List& data, auto valid) {
+                data.count = ++count;
+                if (denial != Denial::Sampling) return true;
+                eligible = false;
+                Check(!valid(), "native screen denied during a roster traversal");
+                eligible = true; // Already back in gameplay when the sample returns.
+                return false;
+            }, [&](const tablist::List&) {
+                if (denial == Denial::Painting) eligible = false;
+                return std::make_shared<tablist::Frame>();
+            }, [&] { return eligible; });
+        };
+        const auto press = [&] {
+            send('P', WM_KEYDOWN);
+            Check(active() && panel.Due(g_zoomConfig.tabList, 100), "fresh key-down starts a distinct hold");
+            refresh();
+            Check(published() && published() == panel.frame, "publish the new hold's frame");
+            return panel.hold;
+        };
+        const auto rejected = [&] {
+            send('P', WM_KEYDOWN); // Auto-repeat after the game is already eligible again.
+            Check(!published() && !active() && !panel.Due(g_zoomConfig.tabList, 200),
+                "returning to gameplay cannot revive a blocked hold");
+            send('P', WM_KEYUP);
+        };
+
+        press();
+        refresh(Denial::Sampling);
+        rejected();
+        press();
+        refresh(Denial::Painting);
+        rejected();
+
+        const auto old = press();
+        const auto first = published();
+        refresh();
+        Check(published() && first != published() && display.Current() == old && active(),
+            "ordinary roster updates replace the bitmap without ending the hold");
+        Check(!menupresent::CheckTabPresentation(old, true, false, false) &&
+            !display.Publish(old, first), "screen denial invalidates every frame of the observed hold");
+        rejected();
+
+        const auto current = press();
+        const auto next = published();
+        Check(current != old && !menupresent::CheckTabPresentation(old, false, false, true) &&
+            !display.Publish(old, first) && published() == next && active(),
+            "a stale presentation cannot cancel or overwrite a later press");
+        Check(!menupresent::CheckTabPresentation(current, false, false, true), "lost presentation focus");
+        rejected();
+        const auto menu = press();
+        Check(!menupresent::CheckTabPresentation(menu, true, true, true), "menu blocked presentation");
+        rejected();
+        press();
+        send('P', WM_KEYUP);
     }
 
     void TestTabListMenu()
@@ -8174,6 +8246,7 @@ int wmain(int argc, wchar_t** argv)
         TestSneak();
         TestTabListSource();
         TestTabListAlt();
+        TestTabListDenials();
         TestTabListMenu();
         TestAutoReqIni();
         TestAutoReqMenu();

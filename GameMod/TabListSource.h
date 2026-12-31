@@ -204,11 +204,12 @@ namespace tablist
         return false;
     }
 
-    inline bool Snapshot(const Settings& settings, List& output)
+    template<class Eligible>
+    bool Snapshot(const Settings& settings, List& output, Eligible eligible)
     {
         const auto client = screens::client.load();
         return StableSnapshot(client, output,
             [&](const Source& source, List& list) { return source.Copy(settings, list); },
-            [&] { return client == screens::client.load() && screens::AllowsShortcuts(); });
+            [&] { return eligible() && client == screens::client.load(); });
     }
 }

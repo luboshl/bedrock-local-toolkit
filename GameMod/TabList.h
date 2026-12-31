@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -65,5 +66,68 @@ namespace tablist
         UINT width, height, screenWidth, screenHeight;
         int x, y, key;
         std::vector<BYTE> pixels;
+    };
+
+    // The input worker starts/ends a hold. Presentation can reject only the
+    // hold it observed, even if the worker has since replaced its bitmap.
+    class Display
+    {
+        std::mutex mutex_;
+        uint64_t serial_ = 0, hold_ = 0;
+        bool denied_ = false;
+        std::shared_ptr<const Frame> pixels_;
+
+    public:
+        uint64_t Begin()
+        {
+            std::lock_guard lock(mutex_);
+            if (!hold_) hold_ = ++serial_;
+            return denied_ ? 0 : hold_;
+        }
+
+        void Release()
+        {
+            std::lock_guard lock(mutex_);
+            hold_ = 0;
+            denied_ = false;
+            pixels_.reset();
+        }
+
+        uint64_t Current()
+        {
+            std::lock_guard lock(mutex_);
+            return denied_ ? 0 : hold_;
+        }
+
+        bool Check(uint64_t hold, bool eligible)
+        {
+            std::lock_guard lock(mutex_);
+            if (!hold || hold != hold_ || denied_) return false;
+            if (!eligible)
+            {
+                denied_ = true;
+                pixels_.reset();
+            }
+            return eligible;
+        }
+
+        void BlockUntilRelease()
+        {
+            Check(Current(), false);
+        }
+
+        bool Publish(uint64_t hold, const std::shared_ptr<const Frame>& pixels)
+        {
+            std::lock_guard lock(mutex_);
+            if (!hold || hold != hold_ || denied_) return false;
+            pixels_ = pixels;
+            return true;
+        }
+
+        std::shared_ptr<const Frame> Read(uint64_t hold)
+        {
+            std::lock_guard lock(mutex_);
+            return hold == hold_ ? pixels_ : nullptr;
+        }
     };
 }

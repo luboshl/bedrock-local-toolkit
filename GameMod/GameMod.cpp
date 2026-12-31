@@ -4955,10 +4955,10 @@ namespace
         const bool alt = vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU;
         const bool blocked = tab && down && ((vk == DWORD(tab) && (event.flags & LLKHF_ALTDOWN)) ||
             (alt && (g_menuKeysDown[tab] || (GetAsyncKeyState(tab) & 0x8000))));
-        if (blocked || (tab && up && vk == DWORD(tab)))
-            std::atomic_store(&menupresent::tabPixels, std::shared_ptr<const tablist::Frame>{});
+        if (tab && up && vk == DWORD(tab)) menupresent::tabDisplay.Release();
         if (blocked)
         {
+            menupresent::tabDisplay.BlockUntilRelease();
             ObserveShortcut(tab, true, false);
             WakeZoomWorker();
             return false;
@@ -4969,7 +4969,15 @@ namespace
             if (!key || vk != static_cast<DWORD>(key)) continue;
             const bool active = allowed();
             ObserveShortcut(key, down, active);
-            if (key == tab) WakeZoomWorker();
+            if (key == tab)
+            {
+                if (down)
+                {
+                    if (active && !ShortcutNeedsRelease(key)) menupresent::tabDisplay.Begin();
+                    else menupresent::tabDisplay.BlockUntilRelease();
+                }
+                WakeZoomWorker();
+            }
             return active;
         }
         return false;
@@ -5580,6 +5588,8 @@ namespace
             g_sneak.Rebind(next.sneakKey, gameplay);
             g_sneakArmed.store(g_sneak.game != nullptr);
         }
+        if (next.tabList.key != g_zoomConfig.tabList.key || !next.tabList.enabled)
+            menupresent::tabDisplay.Release();
         const bool changedKey = next.zoomKey != g_zoomConfig.zoomKey;
         if (next.menuKey != g_zoomConfig.menuKey)
         {
@@ -6166,6 +6176,7 @@ namespace
         g_menuPainted = false;
         menupresent::lastDraw.store(0);
         menupresent::drawResult.store(S_OK);
+        menupresent::tabDisplay.BlockUntilRelease();
         menupresent::drawing.store(true);
         g_menuPointer.Request(gameWindow);
     }
@@ -7548,14 +7559,15 @@ namespace
         tablist::List last;
         tablist::Settings previous;
         std::shared_ptr<const tablist::Frame> frame;
+        uint64_t hold = 0;
         ULONGLONG next = 0;
 
         void Hide()
         {
             if (!frame) return;
+            menupresent::tabDisplay.Publish(hold, nullptr);
             frame.reset();
             last = {};
-            std::atomic_store(&menupresent::tabPixels, frame);
             next = 0;
         }
 
@@ -7570,28 +7582,46 @@ namespace
         {
             const bool allowed = gameplay && !alt && key != sneakKey;
             // Windows can still report up just after the low-level down event.
-            if (held || !g_menuKeysDown[key]) ObserveShortcut(key, held, allowed);
-            return allowed && held && !ShortcutNeedsRelease(key);
+            auto& display = menupresent::tabDisplay;
+            if (!held && !g_menuKeysDown[key])
+            {
+                ObserveShortcut(key, false, allowed);
+                display.Release();
+                return false;
+            }
+            if (held) ObserveShortcut(key, true, allowed);
+            if (!allowed || ShortcutNeedsRelease(key))
+            {
+                display.BlockUntilRelease();
+                return false;
+            }
+            return held && display.Begin();
         }
 
         template<class Sample, class Render, class Eligible>
         void Refresh(UINT width, UINT height, Sample sample, Render render, Eligible eligible)
         {
+            const auto valid = [&] { return menupresent::tabDisplay.Check(hold, eligible()); };
             tablist::List current;
-            if (!sample(current) || !eligible()) return Hide();
+            const bool sampled = sample(current, valid);
+            if (!valid() || !sampled) return Hide();
             if (frame && frame->screenWidth == width && frame->screenHeight == height && current == last) return;
             auto painted = render(current);
-            if (!painted || !eligible()) return Hide();
+            if (!valid() || !painted || !menupresent::tabDisplay.Publish(hold, painted)) return Hide();
             last = std::move(current);
             frame = std::move(painted);
-            std::atomic_store(&menupresent::tabPixels, frame);
         }
 
         bool Due(const tablist::Settings& settings, ULONGLONG now)
         {
-            // A release or blocked chord and a fresh press can precede this update.
-            // Never reuse the cached frame withdrawn by the hook.
-            if (!tablist::Same(settings, previous) || (frame && !std::atomic_load(&menupresent::tabPixels))) Hide();
+            const auto current = menupresent::tabDisplay.Current();
+            if (!current || hold != current || !tablist::Same(settings, previous))
+            {
+                Hide();
+                next = 0;
+            }
+            if (!current) return false;
+            hold = current;
             previous = settings;
             if (now < next) return false;
             next = now + 33;
@@ -7613,13 +7643,13 @@ namespace
             RECT client{};
             if (!GetClientRect(game, &client)) return Hide();
             Refresh(client.right, client.bottom,
-                [&](tablist::List& data) { return tablist::Snapshot(settings, data); },
+                [&](tablist::List& data, auto valid) { return tablist::Snapshot(settings, data, valid); },
                 [&](const tablist::List& data) {
                     return tablist::Paint(data, settings, g_menuPainter.PixelFont(), client.right, client.bottom);
                 },
-                [&] { return MenuFocused(game) && held() &&
+                [&] { return MenuFocused(game) && held() && !g_menuOpen.load() &&
                     !(GetAsyncKeyState(VK_MENU) & 0x8000) && !menupresent::drawing.load() &&
-                    !ShortcutNeedsRelease(key); });
+                    !ShortcutNeedsRelease(key) && screens::AllowsShortcuts(); });
         }
     };
 
@@ -8142,6 +8172,7 @@ namespace
         }
 
         tabOverlay.Hide();
+        menupresent::tabDisplay.Release();
         g_zoomWorkerThread.store(0);
         CloseMenu();
         g_menuInputReady.store(false);

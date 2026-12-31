@@ -25,6 +25,7 @@ The launcher started Minecraft and reloaded the module in an existing session wi
 | Feature | Key (default) | Details and verification |
 | --- | --- | --- |
 | Zoom | T (hold), mouse wheel | Hold to zoom, scroll to adjust the FOV, and release to return to the original view. Zoom adjusts horizontal and vertical mouse sensitivity throughout each transition. |
+| Tab List | Tab (hold) | Enable it on Home to see up to 64 players in the current world. Static and offline checks only. |
 | Toggle Sneak | Minecraft Sneak or Custom Key (default V) | Enable it on Home. Press once to sneak and again to stand. |
 | Always day | F6 | Keeps the rendered sun at noon and the moon below the horizon, with daytime sky colours. World time keeps progressing normally. Day/night toggling was visually checked in a local world; exact celestial position still needs a dedicated check. |
 | Nametag | F7 | Displays your name in both third-person views, including when F1 hides the HUD. Both third-person views, hidden HUD, F7 toggling, and first-person suppression were checked in a local world. |
@@ -48,6 +49,10 @@ The glass panel bounces into place and fades out when closed. The three icons ab
 - **Settings** always opens General Settings, including from a module page. It controls the menu shortcut, background blur and accent color.
 
 Module headings use Minecraft TEN from the installed game. Values use Minecraftia or the game's Mojangles fallback. Labels use Proxima Soft Bold, falling back to Arial Rounded MT Bold and then Segoe UI Bold. Without any of those three faces the menu renderer cannot start. No fonts are bundled or downloaded.
+
+**Tab List** starts off. Enable it on Home, close the menu and hold **Tab** during gameplay. Release the key to hide the list. Open its gear to change the key, scale, position, background opacity, text and avatar sizes, rows per column, or hide the title, count or avatars. The switches and settings are saved. The default grid grows from left to right after every eight players, with at most eight columns. The count includes the whole roster even when only the first 64 fit.
+
+The cyan name marks your local player. The title uses the world name supplied to Minecraft, which can differ from a server's public name. Unavailable skins leave an empty space. The shortcut leaves Minecraft's controls intact, so pick a free key if Tab already has an action in your game. Tab still navigates the Client Menu. Older INIs with Tab already used by the toolkit get the first free key from F4, F5, F9, F11, F12, F13 and F14. See the [roster source and verification limits](diagnostics/TabList.md).
 
 **Auto RQ** is unavailable for live queuing. Home reports this even if your saved preference is on. The exact-variant controller can start the delay at a verified final death or elimination, with or without a death menu. The current build lacks a verified live variant source, proof of final elimination and an owned command sender. It sends no commands and never selects a generic New Game. See the [offline tests and optional diagnostics](diagnostics/AutoReq.md).
 

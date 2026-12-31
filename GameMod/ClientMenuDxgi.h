@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ClientMenuPainter.h"
+#include "TabListPainter.h"
 #include <array>
 #include <d2d1_1.h>
 #include <d2d1effects.h>
@@ -370,7 +371,7 @@ namespace clientmenu
             const std::shared_ptr<const MenuPixels>& menu, const std::shared_ptr<const NoticePixels>& notice,
             float* drawnProgress = nullptr, float opacity = menuOpacity.load(), float offset = 0,
             bool includeArtwork = true, NoticeSample* sampledNotice = nullptr, bool retainNotice = false,
-            double now = double(GetTickCount64()))
+            double now = double(GetTickCount64()), const std::shared_ptr<const tablist::Frame>& tab = {})
         {
             if (queue_.Get() != queue && !Initialize(queue)) return E_NOINTERFACE;
             Ptr<ID3D12Resource> buffer;
@@ -398,12 +399,24 @@ namespace clientmenu
             if (!menu) opacity = 0;
             const FrameBlur blur(menu.get(), opacity, notice != nullptr);
             const auto bitmap = notice && notice->outgoing && now < notice->animation.start ? notice->outgoing : notice;
-            result = PrepareBitmaps(size, pixelFormat, includeArtwork ? menu : nullptr, blur, bitmap);
+            if (tab && tab != uploadedTab_.lock())
+            {
+                const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                uploadedTab_.reset();
+                result = canvas_->CreateBitmap(D2D1::SizeU(tab->width, tab->height), tab->pixels.data(),
+                    tab->width * 4, &properties, tabBitmap_.ReleaseAndGetAddressOf());
+                if (FAILED(result)) return result;
+                uploadedTab_ = tab;
+            }
+            const bool copyScene = blur.scene > 0 || notice;
+            if (copyScene || includeArtwork)
+                result = PrepareBitmaps(size, pixelFormat, includeArtwork ? menu : nullptr, blur, bitmap);
             if (FAILED(result)) return result;
 
             ID3D11Resource* resources[]{wrapped.Get()};
             interop_->AcquireWrappedResources(resources, 1);
-            result = scene_->CopyFromBitmap(nullptr, target.Get(), nullptr);
+            if (copyScene) result = scene_->CopyFromBitmap(nullptr, target.Get(), nullptr);
             if (SUCCEEDED(result))
             {
                 const auto destination = D2D1::RectF(0, 0, static_cast<float>(size.width), static_cast<float>(size.height));
@@ -441,6 +454,12 @@ namespace clientmenu
                 // compositing either sharp foreground, even at zero menu blur.
                 if (progress > 0) BlurNotice(destination, progress, bitmap->widths);
                 canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                if (tab && tab->screenWidth == size.width && tab->screenHeight == size.height)
+                {
+                    const auto area = D2D1::RectF(float(tab->x), float(tab->y),
+                        float(tab->x) + tab->width, float(tab->y) + tab->height);
+                    canvas_->DrawBitmap(tabBitmap_.Get(), &area, 1.f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+                }
                 if (menu && includeArtwork)
                     artwork_.Draw(canvas_.Get(), size, menu.get(), opacity, offset);
                 if (progress > 0)
@@ -465,6 +484,8 @@ namespace clientmenu
         void Reset()
         {
             artwork_ = {};
+            uploadedTab_.reset();
+            tabBitmap_.Reset();
             noticePixels_.reset();
             noticeBitmap_.Reset();
             startupOpacity_.Reset();
@@ -620,6 +641,8 @@ namespace clientmenu
             return S_OK;
         }
 
+        std::weak_ptr<const tablist::Frame> uploadedTab_;
+        Ptr<ID2D1Bitmap1> tabBitmap_;
         Ptr<ID3D12CommandQueue> queue_;
         Ptr<ID3D11DeviceContext> context_;
         Ptr<ID3D11On12Device> interop_;

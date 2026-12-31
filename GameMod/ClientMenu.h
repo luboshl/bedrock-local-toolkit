@@ -190,18 +190,21 @@ namespace clientmenu
         }
     };
 
-    enum class Page { Home, General, Zoom, Nametag, Fps, Sneak, AutoReq, Favorites };
+    enum class Page { Home, General, Zoom, Nametag, Fps, Sneak, AutoReq, TabList, Favorites };
     enum Control {
-        Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, MenuPacks, Settings,
+        Avatar, MenuZoom, MenuNametag, MenuDay, MenuFps, MenuBright, MenuSneak, MenuAutoReq, MenuTabList, MenuPacks, Settings,
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuMinimumFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
         MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize, MenuFpsX, MenuFpsY,
-        OpenKey, BlurEnabled, MainColor, UseCustomKey, SneakKey, AutoReqEnabled, RequeueDelay, BlurStrength
+        OpenKey, BlurEnabled, MainColor, UseCustomKey, SneakKey, AutoReqEnabled, RequeueDelay,
+        TabKey, TabScale, TabX, TabY, TabOpacity, TabText, TabAvatars, TabAvatar, TabRows, TabTitle, TabCount, BlurStrength
     };
 
     inline const std::vector<Control>& Controls(Page page)
     {
-        static const std::vector<Control> home{Avatar, MenuDay, MenuAutoReq, MenuFps, MenuBright, MenuNametag, MenuPacks, MenuSneak, MenuZoom};
+        static const std::vector<Control> home{Avatar, MenuDay, MenuAutoReq, MenuFps, MenuBright, MenuNametag, MenuPacks, MenuTabList, MenuSneak, MenuZoom};
         static const std::vector<Control> favorites{};
+        static const std::vector<Control> tabList{Avatar, TabKey, TabScale, TabX, TabY, TabOpacity,
+            TabText, TabAvatars, TabAvatar, TabRows, TabTitle, TabCount};
         static const std::vector<Control> autoReq{Avatar, AutoReqEnabled, RequeueDelay};
         static const std::vector<Control> sneak{Avatar, UseCustomKey, SneakKey};
         static const std::vector<Control> zoom{Avatar, ActivationKey, MenuFirstFov, MenuThirdFov, MenuMinimumFov,
@@ -218,6 +221,7 @@ namespace clientmenu
         case Page::Nametag: return nametag;
         case Page::Fps: return fps;
         case Page::Sneak: return sneak;
+        case Page::TabList: return tabList;
         case Page::AutoReq: return autoReq;
         default: return general;
         }
@@ -247,6 +251,7 @@ namespace clientmenu
         case Page::Nametag: return MenuNametag;
         case Page::Fps: return MenuFps;
         case Page::Sneak: return MenuSneak;
+        case Page::TabList: return MenuTabList;
         case Page::AutoReq: return MenuAutoReq;
         default: return Settings;
         }
@@ -259,6 +264,7 @@ namespace clientmenu
 
     inline Control Dependency(Control control)
     {
+        if (control == TabAvatar) return TabAvatars;
         if (control == SneakKey) return UseCustomKey;
         if (control == BlurStrength) return BlurEnabled;
         if (control == RequeueDelay) return AutoReqEnabled;
@@ -359,6 +365,7 @@ namespace clientmenu
             case MenuNametag: Show(Page::Nametag); return true;
             case MenuFps: Show(Page::Fps); return true;
             case MenuSneak: Show(Page::Sneak); return true;
+            case MenuTabList: Show(Page::TabList); return true;
             case MenuAutoReq: Show(Page::AutoReq); return true;
             default: return false;
             }
@@ -386,12 +393,15 @@ namespace clientmenu
     inline const wchar_t* Label(Control control)
     {
         static constexpr const wchar_t* labels[] = {
-            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Toggle Sneak", L"Auto RQ (The Hive)", L"Pack Switcher", L"Settings",
+            L"Home", L"Zoom", L"Nametag", L"Always Day", L"FPS", L"Full Bright", L"Toggle Sneak", L"Auto RQ (The Hive)", L"Tab List", L"Pack Switcher", L"Settings",
             L"Activation key", L"First-person FOV", L"Third-person FOV", L"Minimum FOV",
             L"In animation switch", L"In animation time", L"Out animation switch", L"Out animation time",
             L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
             L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Client Menu Key", L"Background Blur", L"Main Color", L"Use Custom Key", L"Custom Key",
-            L"Auto RQ (The Hive)", L"Requeue delay (s)", L"Blur intensity"
+            L"Auto RQ (The Hive)", L"Requeue delay (s)",
+            L"Activation key", L"Scale (%)", L"X position", L"Y position", L"Background opacity (%)",
+            L"Text size", L"Show avatars", L"Avatar size", L"Rows per column", L"Show server title", L"Show player count",
+            L"Blur intensity"
         };
         static_assert(sizeof(labels) / sizeof(*labels) == BlurStrength + 1);
         return labels[control];

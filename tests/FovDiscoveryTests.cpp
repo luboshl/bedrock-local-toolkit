@@ -664,6 +664,196 @@ namespace
         }
     }
 
+    void TestTabListSource()
+    {
+        for (int count = 1; count <= 64; ++count)
+            for (int preferred = 1; preferred <= 8; ++preferred)
+            {
+                tablist::Grid grid(count, preferred);
+                Check(grid.rows >= 1 && grid.rows <= 8 && grid.columns >= 1 && grid.columns <= 8 &&
+                    (count - 1) / grid.rows == grid.columns - 1 &&
+                    (preferred != 8 || grid.columns == (count + 7) / 8), "bounded column-major grid");
+            }
+
+        // Two intrusive list nodes, synthetic local ECS pages and one classic skin.
+        std::vector<BYTE> arena(0xB000);
+        const auto start = reinterpret_cast<uintptr_t>(arena.data());
+        const auto put = [](uintptr_t where, const auto& value)
+        {
+            std::memcpy(reinterpret_cast<void*>(where), &value, sizeof(value));
+        };
+        const auto string = [&](uintptr_t address, const char* name)
+        {
+            const size_t size = std::strlen(name);
+            std::memcpy(reinterpret_cast<void*>(address), name, size + 1);
+            put(address + 16, size);
+            put(address + 24, size_t(15));
+        };
+        const uintptr_t client = start, instance = start+0x300, owner = start+0x500, level = start+0x600;
+        const uintptr_t data = start+0xC00, map = start+0x1000, head = start+0x1100;
+        const uintptr_t first = start+0x1200, second = start+0x1400, guard = start+0x1600;
+        const uintptr_t registry = start+0x1700, entityPages = start+0x1900, entity = start+0x1950;
+        const uintptr_t bucket = start+0x1A00, entry = start+0x1B00, storage = start+0x1C00;
+        const uintptr_t packed = start+0x1D00, component = start+0x1E00, skin = start+0x2400, pixels = start+0x2700;
+        const auto savedBase = std::exchange(screens::moduleBase, 0x140000000ull);
+        const bool savedProfile = std::exchange(screens::profileValid, true);
+        put(client, screens::moduleBase + screens::kClientVtableRva);
+        put(client+0x1E0, instance);
+        put(instance+0xE0, owner);
+        put(guard, BYTE(1));
+        put(guard+8, 1);
+        put(owner+0x30, guard);
+        put(owner+0x40, level);
+        put(level, screens::moduleBase + tablist::profile::kLevelTable);
+        put(level+8, guard);
+        put(level+0x80, guard);
+        put(level+0x90, data);
+        string(data+0x2B0, "Test");
+        const uintptr_t holder = start+0x1610, mapGuard = start+0x1630;
+        put(level+0x4D8, holder);
+        put(holder+8, mapGuard);
+        put(mapGuard, BYTE(1));
+        put(level+0x4E0, map);
+        put(map+8, head);
+        put(map+16, size_t(2));
+        put(client+0x278, registry);
+        put(client+0x280, guard);
+        put(registry+0x110, entityPages);
+        put(registry+0x118, entityPages+8);
+        put(registry+0x150, size_t(1));
+        put(entityPages, entity);
+        put(registry+0x78, bucket);
+        put(registry+0x80, bucket+8);
+        put(registry+0x98, entry);
+        put(registry+0xA0, entry+32);
+        put(entry+8, 0xB845379);
+        put(entry+16, storage);
+        put(storage+8, entityPages);
+        put(storage+16, entityPages+8);
+        put(storage+0x50, packed);
+        put(packed, component);
+        const tablist::Id self{11,22}, other{33,44};
+        put(component+0xB8, self);
+        put(head, first);
+        put(head+8, second);
+        put(first, second);
+        put(first+8, head);
+        put(first+16, other);
+        put(first+40, other);
+        string(first+0x38, "Visitor");
+        put(second, head);
+        put(second+8, first);
+        put(second+16, self);
+        put(second+40, self);
+        string(second+0x38, "You");
+        put(first+0xC0, skin);
+        put(first+0xC8, guard);
+        put(skin+0x80, 4);
+        put(skin+0x84, 64);
+        put(skin+0x88, 64);
+        put(skin+0xA0, pixels);
+        put(skin+0xA8, size_t(64*64*4));
+        put(pixels+(8*64+8)*4, 0xFF112233u);
+        put(pixels+(8*64+41)*4, 0xFFABCDEFu);
+        tablist::Source source;
+        tablist::List list;
+        Check(source.Open(client) && source.Copy({}, list) && list.count == 2 && list.title == L"Test" &&
+            list.players.size() == 2 && !list.players[0].local && list.players[1].local &&
+            list.players[1].name == L"You" && list.players[0].face[0] == 0xFF332211 &&
+            list.players[0].face[1] == 0xFFEFCDAB && !list.players[1].face[0],
+            "the list uses UUID identity and actual head and hat colors, with no synthetic fallback");
+        put(mapGuard, BYTE(0));
+        Check(!source.Open(client), "expired social list cannot be displayed");
+        put(mapGuard, BYTE(1));
+        string(data+0x2B0, "");
+        Check(source.Open(client) && source.Copy({}, list) && list.title.empty(), "empty world name has no invented title");
+        string(data+0x2B0, "Test");
+        put(skin+0xA8, size_t(1));
+        Check(source.Copy({}, list) && !list.players[0].face[0], "truncated skin cannot be displayed");
+        put(second+16, other);
+        put(second+40, other);
+        Check(!source.Copy({}, list), "duplicate UUID rejected");
+        put(second+16, self);
+        put(second+40, self);
+        put(head, second);
+        put(second+8, head);
+        Check(!source.Copy({}, list), "membership change while reading rejects the stale sample");
+        put(map+16, size_t(1));
+        Check(source.Open(client) && source.Copy({}, list) && list.count == 1 && list.players.size() == 1 &&
+            list.players.front().local, "next sample removes the disconnected player");
+        put(head, first);
+        put(second+8, first);
+        put(map+16, size_t(2));
+        string(first+0x38, "New player");
+        Check(source.Open(client) && source.Copy({}, list) && list.count == 2 &&
+            list.players[0].name == L"New player" && list.players[1].local, "rejoining rebuilds the list");
+        put(entity, 0x40000);
+        Check(!source.Open(client), "stale entity generation rejected");
+        put(entity, 0);
+        put(guard, BYTE(0));
+        Check(!source.Open(client), "retired level rejected");
+        screens::moduleBase = savedBase;
+        screens::profileValid = savedProfile;
+    }
+
+    void TestTabListMenu()
+    {
+        TemporaryToolkitConfig temp;
+        const auto path = std::exchange(g_toolkitConfigPath, temp.Path());
+        const auto saved = g_zoomConfig;
+        const auto navigation = g_menuNavigation;
+        const bool ready = std::exchange(g_tabListReady, false);
+        const auto active = TabOverlay::Active;
+        Check(!active(VK_TAB, false, true, false, 0) && active(VK_TAB, true, true, false, 0) &&
+            !active(VK_TAB, false, true, false, 0), "hold to show and release to hide");
+        Check(!active(VK_TAB, true, true, true, 0) && !active(VK_TAB, true, true, false, 0) &&
+            !active(VK_TAB, false, true, false, 0) && active(VK_TAB, true, true, false, 0),
+            "Alt+Tab cannot activate the panel until the next press");
+        Check(!active(VK_TAB, true, false, false, 0) && !active(VK_TAB, true, true, false, 0) &&
+            !active(VK_TAB, false, true, false, 0), "menu and focus changes require a fresh press");
+        Check(!active('P', true, true, false, 'P') && !active('P', false, true, false, 0) &&
+            active('P', true, true, false, 0) && !active('P', false, true, false, 0),
+            "remapped key stays clear of the active Sneak binding");
+        g_menuNavigation.Show(Page::Home);
+        const auto& home = g_menuNavigation.Items();
+        g_menuNavigation.index = int(std::find(home.begin(), home.end(), MenuTabList) - home.begin());
+        Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.tabList.enabled &&
+            g_zoomConfig.tabList.key == VK_TAB, "Tab List is opt-in");
+        ActivateMenuControl(MenuTabList);
+        Check(!g_zoomConfig.tabList.enabled, "unsupported builds cannot enable Tab List");
+        g_tabListReady = true;
+        ActivateMenuControl(MenuTabList);
+        Check(g_zoomConfig.tabList.enabled && g_menuNavigation.OpenSettings() &&
+            g_menuNavigation.Selected() == TabKey, "Home switch and settings gear");
+        ActivateMenuControl(TabKey);
+        EditMenuValue(TabKey, g_zoomConfig.menuKey);
+        Check(g_menuEditing, "Tab List rejects an existing shortcut");
+        EditMenuValue(TabKey, 'P');
+        Check(!g_menuEditing && MenuView().values[TabKey] == L"P", "Tab List accepts an unused binding");
+        Check(!SaveMenuNumber(TabRows, 9) && !SaveMenuNumber(TabText, 18.5) &&
+            SaveMenuNumber(TabRows, 5) && SaveMenuNumber(TabText, 28) && SaveMenuNumber(TabAvatar, 35) &&
+            SaveMenuNumber(TabX, 10) && SaveMenuNumber(TabY, 20) && SaveMenuNumber(TabScale, 110) &&
+            SaveMenuNumber(TabOpacity, 60), "Tab List sliders save bounded values");
+        ActivateMenuControl(TabAvatars);
+        ActivateMenuControl(TabTitle);
+        ActivateMenuControl(TabCount);
+        ZoomConfig restored;
+        Check(!Available(TabAvatar) && ReadZoomConfig(temp.Path(), restored) &&
+            tablist::Same(restored.tabList, g_zoomConfig.tabList) && restored.tabList.enabled &&
+            restored.tabList.key == 'P' && !restored.tabList.title && !restored.tabList.count &&
+            !restored.tabList.avatars && restored.tabList.rows == 5 && restored.tabList.text == 28 &&
+            restored.tabList.avatar == 35 && restored.tabList.x == 10 && restored.tabList.y == 20 &&
+            restored.tabList.scale == 110 && restored.tabList.opacity == 60, "Tab List settings round trip");
+        TemporaryToolkitConfig legacy;
+        legacy.Set(L"Shortcuts", L"ClientMenu", L"TAB");
+        Check(ReadZoomConfig(legacy.Path(), restored) && restored.menuKey == VK_TAB &&
+            restored.tabList.key == VK_F4, "legacy Tab binding is preserved");
+        g_tabListReady = ready;
+        g_toolkitConfigPath = path;
+        g_menuNavigation = navigation;
+        ApplyLiveZoomConfig(saved);
+    }
+
     void TestAutoReqMenu()
     {
         TemporaryToolkitConfig temp;
@@ -7749,6 +7939,8 @@ int wmain(int argc, wchar_t** argv)
         TestMenuIniEdit();
         TestMenuHookRecovery();
         TestSneak();
+        TestTabListSource();
+        TestTabListMenu();
         TestAutoReqIni();
         TestAutoReqMenu();
         TestAutoReqUpdate();

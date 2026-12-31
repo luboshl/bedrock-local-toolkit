@@ -118,7 +118,7 @@ void TestLayout()
     Navigation nav;
     Layout layout(2566, 1440, nav);
     Check(nav.Items() == std::vector<Control>{Avatar,MenuDay,MenuAutoReq,MenuFps,MenuBright,
-        MenuNametag,MenuPacks,MenuSneak,MenuZoom}, "alphabetical row-major Home registry");
+        MenuNametag,MenuPacks,MenuTabList,MenuSneak,MenuZoom}, "alphabetical row-major Home registry");
     Check(layout.panel.Width == 1564 && std::abs(layout.items[0].rect.Width - 216.f) < 1.f,
         "reference proportions");
     for (const auto& dimensions : {std::pair<int, int>{320, 200}, {480, 320}, {640, 360}, {2566, 1440}})
@@ -161,10 +161,10 @@ void TestLayout()
         Check(home.bar.GetBottom() < home.panel.Y && home.tabs[0].Width == home.tabs[1].Width &&
             home.TabAt(home.tabs[1].X + 1, home.tabs[1].Y + 1) == 1, "separate fitted navigation targets");
         Navigation extra;
-        extra.index = 5;
+        extra.index = 6;
         extra.Move(0, 1);
         Check(extra.Selected() == MenuSneak && extra.OpenSettings() && extra.page == Page::Sneak,
-            "left column opens Toggle Sneak settings");
+            "right column opens Toggle Sneak settings");
         const auto& avatar = home.items.front().rect;
         Navigation general;
         general.Show(Page::General);
@@ -195,7 +195,7 @@ void TestLayout()
             tile.Width / tile.Height > 8.f && tile.Width / tile.Height < 8.6f &&
             home.Hit(avatar.X + avatar.Width / 2, avatar.Y + avatar.Height / 2) == -1,
             "centered Home portrait fits below navigation without compressing the grid");
-        for (auto page : {Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak, Page::AutoReq})
+        for (auto page : {Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak, Page::AutoReq, Page::TabList})
         {
             Navigation settings;
             settings.Show(page);
@@ -212,7 +212,7 @@ void TestLayout()
             }
         }
     }
-    for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak, Page::AutoReq})
+    for (const auto page : {Page::Home, Page::General, Page::Zoom, Page::Nametag, Page::Fps, Page::Sneak, Page::AutoReq, Page::TabList})
     {
         nav.Show(page);
         Layout compact(480, 320, nav);

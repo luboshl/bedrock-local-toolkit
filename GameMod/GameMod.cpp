@@ -47,6 +47,7 @@
 #include "ToolkitIni.h"
 #include "FpsCounter.h"
 #include "ClientMenuPainter.h"
+#include "TabListSource.h"
 #include "ClientMenuPresent.h"
 #include "ClientMenuOverlay.h"
 #include "ToolkitVersion.h"
@@ -123,6 +124,7 @@ namespace
         int exitKey = VK_F10;
         bool allowUnsupportedGameVersion = false;
         autoreq::Settings autoReq;
+        tablist::Settings tabList;
     };
     ZoomConfig g_zoomConfig;
     std::atomic<int> g_liveZoomKey{'T'};
@@ -949,6 +951,7 @@ namespace
     constexpr LONG kZoomReleasePassAll = kZoomReleasePassRawInput | kZoomReleasePassMessage;
     volatile LONG g_zoomReleasePassPending = 0;
     uintptr_t g_gameModuleBase = 0;
+    bool g_tabListReady = false;
     bool g_supportedBuild = false;
     bool g_autoReqExactBuild = false;
     void WriteAutoReqTrace(std::string_view line) noexcept;
@@ -1499,7 +1502,7 @@ namespace
     bool DistinctShortcuts(const ZoomConfig& config)
     {
         const int keys[] = {config.zoomKey, config.nametagKey, config.alwaysDayKey,
-            config.fullBrightKey, config.menuKey, config.exitKey, config.sneakKey};
+            config.fullBrightKey, config.menuKey, config.exitKey, config.sneakKey, config.tabList.key};
         for (size_t i = 0; i < std::size(keys); ++i)
             for (size_t j = i + 1; j < std::size(keys); ++j)
                 if (keys[i] == keys[j]) return false;
@@ -1651,6 +1654,21 @@ namespace
             !readBoolean(L"Zoom", L"ZoomOutAnimationEnabled", loaded.zoomOutEnabled) ||
             !readBoolean(L"Zoom", L"CameraSmoothingEnabled", loaded.cameraSmoothingEnabled) ||
             !readBoolean(L"nametag", L"show_when_hud_hidden", loaded.showNametagWhenHudHidden)) return false;
+        auto& tab = loaded.tabList;
+        const auto readTabNumber = [&](const wchar_t* key, int minimum, int maximum, int& target)
+        {
+            if (!readValue(L"TabList", key, value)) return true;
+            float number = 0;
+            if (!parseFloat(value, float(minimum), float(maximum), number) || number != std::trunc(number)) return false;
+            target = int(number);
+            return true;
+        };
+        if (!readBoolean(L"TabList", L"Enabled", tab.enabled) || !readBoolean(L"TabList", L"ShowAvatars", tab.avatars) ||
+            !readBoolean(L"TabList", L"ShowTitle", tab.title) || !readBoolean(L"TabList", L"ShowCount", tab.count) ||
+            !readTabNumber(L"Scale", 50, 200, tab.scale) || !readTabNumber(L"X", 0, 100, tab.x) ||
+            !readTabNumber(L"Y", 0, 100, tab.y) || !readTabNumber(L"Opacity", 0, 100, tab.opacity) ||
+            !readTabNumber(L"TextSize", 12, 48, tab.text) || !readTabNumber(L"AvatarSize", 12, 64, tab.avatar) ||
+            !readTabNumber(L"RowsPerColumn", 1, 8, tab.rows)) return false;
         loaded.autoReq = ReadAutoReqSettings(configPath, decoded);
         if (readValue(L"Compatibility", L"AllowUnsupportedGameVersion", value))
         {
@@ -1665,6 +1683,7 @@ namespace
         if (!readValue(L"Shortcuts", L"ClientMenu", value) &&
             (loaded.zoomKey == '6' || loaded.nametagKey == '6' || loaded.alwaysDayKey == '6' ||
                 loaded.fullBrightKey == '6' || loaded.exitKey == '6')) loaded.menuKey = 'K';
+        tab.key = 0; // Choose the new implicit default after all legacy keys.
         if (readValue(L"Shortcuts", L"ToggleSneak", value))
         {
             if (!ParseVirtualKey(value, loaded.sneakKey)) return false;
@@ -1675,6 +1694,18 @@ namespace
             for (const int candidate : {'V', 'B', 'N', 'M', 'J', 'H', 'G'})
             {
                 loaded.sneakKey = candidate;
+                if (DistinctShortcuts(loaded)) break;
+            }
+        }
+        if (readValue(L"Shortcuts", L"TabList", value))
+        {
+            if (!ParseVirtualKey(value, tab.key)) return false;
+        }
+        else
+        {
+            for (const int candidate : {VK_TAB, VK_F4, VK_F5, VK_F9, VK_F11, VK_F12, VK_F13, VK_F14})
+            {
+                tab.key = candidate;
                 if (DistinctShortcuts(loaded)) break;
             }
         }
@@ -1920,6 +1951,7 @@ namespace
             EvaluateBuildStartup(identity, g_zoomConfig.allowUnsupportedGameVersion);
         if (startupMode == BuildStartupMode::Rejected) return false;
         g_gameModuleBase = reinterpret_cast<uintptr_t>(module);
+        g_tabListReady = false;
         g_supportedBuild = false;
         if (startupMode == BuildStartupMode::Diagnostic)
         {
@@ -1973,6 +2005,7 @@ namespace
         }
         g_supportedBuild = true;
         g_autoReqExactBuild = EvaluateBuildStartup(identity, false) == BuildStartupMode::Supported;
+        g_tabListReady = g_autoReqExactBuild && tablist::profile::Matches(g_gameModuleBase);
         return true;
     }
 
@@ -4934,12 +4967,13 @@ namespace
             if (keyboard->vkCode == static_cast<DWORD>(g_zoomConfig.zoomKey) && keyUp && neededRelease)
                 InterlockedExchange(&g_zoomReleasePassPending, kZoomReleasePassAll);
             for (const int key : {g_zoomConfig.zoomKey, g_zoomConfig.nametagKey, g_zoomConfig.alwaysDayKey,
-                g_zoomConfig.fullBrightKey, g_zoomConfig.exitKey})
+                g_zoomConfig.fullBrightKey, g_zoomConfig.exitKey, g_zoomConfig.tabList.key})
             {
                 if (keyboard->vkCode == static_cast<DWORD>(key) && (keyDown || keyUp))
                 {
                     shortcutsAllowed = ModuleShortcutsAllowed(g_trackedGameWindow);
                     ObserveShortcut(key, keyDown, shortcutsAllowed);
+                    if (key == g_zoomConfig.tabList.key && g_zoomConfig.tabList.enabled) WakeZoomWorker();
                     break;
                 }
             }
@@ -5530,6 +5564,7 @@ namespace
             hiveevents::RevokeOffer();
         }
         for (const auto& [oldKey, newKey] : {std::pair{g_zoomConfig.zoomKey, next.zoomKey},
+            {g_zoomConfig.tabList.key, next.tabList.key},
             {g_zoomConfig.exitKey, next.exitKey}, {g_zoomConfig.nametagKey, next.nametagKey},
             {g_zoomConfig.alwaysDayKey, next.alwaysDayKey}, {g_zoomConfig.fullBrightKey, next.fullBrightKey}})
         {
@@ -5601,6 +5636,17 @@ namespace
         const auto& config = g_zoomConfig;
         switch (row)
         {
+        case MenuTabList: return {L"TabList", L"Enabled", double(config.tabList.enabled), 0, 1, 0};
+        case TabScale: return {L"TabList", L"Scale", double(config.tabList.scale), 50, 200, 1};
+        case TabX: return {L"TabList", L"X", double(config.tabList.x), 0, 100, 1};
+        case TabY: return {L"TabList", L"Y", double(config.tabList.y), 0, 100, 1};
+        case TabOpacity: return {L"TabList", L"Opacity", double(config.tabList.opacity), 0, 100, 1};
+        case TabText: return {L"TabList", L"TextSize", double(config.tabList.text), 12, 48, 1};
+        case TabAvatars: return {L"TabList", L"ShowAvatars", double(config.tabList.avatars), 0, 1, 0};
+        case TabAvatar: return {L"TabList", L"AvatarSize", double(config.tabList.avatar), 12, 64, 1};
+        case TabRows: return {L"TabList", L"RowsPerColumn", double(config.tabList.rows), 1, 8, 1};
+        case TabTitle: return {L"TabList", L"ShowTitle", double(config.tabList.title), 0, 1, 0};
+        case TabCount: return {L"TabList", L"ShowCount", double(config.tabList.count), 0, 1, 0};
         case AutoReqEnabled: return {L"AutoReq", L"Enabled", double(config.autoReq.enabled), 0, 1, 0};
         case RequeueDelay: return {L"AutoReq", L"RequeueDelaySeconds", double(config.autoReq.delaySeconds),
             0, autoreq::kMaxDelaySeconds, 1};
@@ -5644,7 +5690,8 @@ namespace
         const MenuSetting setting = SettingForRow(row);
         if (!setting.key || !std::isfinite(next) || next < setting.minimum || next > setting.maximum ||
             ((row == MenuTransition || row == MenuZoomOutDuration) && std::fmod(next, 10.) != 0) ||
-            ((row == MenuFpsSize || row == MenuFpsX || row == MenuFpsY ||
+            ((row == MenuTabList || (row >= TabScale && row <= TabCount) ||
+                row == MenuFpsSize || row == MenuFpsX || row == MenuFpsY ||
                 row == MenuEaseStrength || row == RequeueDelay || row == BlurStrength) && next != std::trunc(next)))
         {
             g_menuFeedback = L"Enter a value within the supported range.";
@@ -5654,6 +5701,8 @@ namespace
         const std::wstring value = setting.step == 0 ? (next != 0 ? L"true" : L"false") : MenuNumber(next);
         auto nextConfig = g_zoomConfig;
         std::function<bool(const std::wstring&)> validate;
+        if (row == MenuTabList || (row >= TabScale && row <= TabCount))
+            validate = [&](const std::wstring& candidate) { return ReadZoomConfig(candidate, nextConfig); };
         if (row == AutoReqEnabled || row == RequeueDelay)
         {
             hiveevents::Stop();
@@ -5794,14 +5843,15 @@ namespace
             }
             return;
         }
-        if (row == ActivationKey || row == OpenKey || row == SneakKey)
+        if (row == ActivationKey || row == OpenKey || row == SneakKey || row == TabKey)
         {
             auto nextConfig = g_zoomConfig;
             const auto name = KeyName(key);
-            if (row == SneakKey) nextConfig.sneakKey = key;
+            if (row == TabKey) nextConfig.tabList.key = key;
+            else if (row == SneakKey) nextConfig.sneakKey = key;
             else if (row == OpenKey) nextConfig.menuKey = key;
             else nextConfig.zoomKey = key;
-            if (name.empty() || !DistinctShortcuts(nextConfig) || (row == SneakKey && key == g_sneakBinding.load().key))
+            if (name.empty() || !DistinctShortcuts(nextConfig) || ((row == SneakKey || row == TabKey) && key == g_sneakBinding.load().key))
             {
                 g_menuFeedback = L"Choose a supported, unused shortcut.";
                 return;
@@ -5810,11 +5860,11 @@ namespace
             const auto validate = [&](const std::wstring& candidate)
             {
                 valid = ReadZoomConfig(candidate, nextConfig) &&
-                    (row == SneakKey ? nextConfig.sneakKey : row == OpenKey ? nextConfig.menuKey : nextConfig.zoomKey) == key;
+                    (row == TabKey ? nextConfig.tabList.key : row == SneakKey ? nextConfig.sneakKey : row == OpenKey ? nextConfig.menuKey : nextConfig.zoomKey) == key;
                 return valid;
             };
             if (!toolkitini::SaveValue(g_toolkitConfigPath, L"Shortcuts",
-                row == SneakKey ? L"ToggleSneak" : row == OpenKey ? L"ClientMenu" : L"Zoom", name.c_str(), validate))
+                row == TabKey ? L"TabList" : row == SneakKey ? L"ToggleSneak" : row == OpenKey ? L"ClientMenu" : L"Zoom", name.c_str(), validate))
             {
                 g_menuFeedback = valid ? L"Could not save the shortcut." : L"Check the settings and shortcut conflicts.";
                 return;
@@ -5994,6 +6044,9 @@ namespace
             if (g_menuFpsReady) SaveMenuNumber(control, !g_menuFpsEnabled);
             break;
         case MenuSneak: g_sneakEnabled = !g_sneakEnabled; ResetSneak(); break;
+        case MenuTabList:
+            if (g_tabListReady || g_zoomConfig.tabList.enabled) SaveMenuNumber(control, !setting.value);
+            break;
         case MenuPacks:
             if (g_packsEnabled.load() || (g_autoReqExactBuild && g_minecraftGameUpdateReplacementVerified &&
                 g_packSettingsReady.load()))
@@ -6007,14 +6060,15 @@ namespace
             if (SaveMenuNumber(AutoReqEnabled, !g_zoomConfig.autoReq.enabled))
                 Toast(g_zoomConfig.autoReq.enabled ? L"Saved / Exact queue unavailable" : L"Module disabled");
             return;
+        case TabAvatars: case TabTitle: case TabCount:
         case UseCustomKey: case BlurEnabled: case AutoReqEnabled: case MenuEaseOut: case MenuShowCurrentFov:
         case MenuInEnabled: case MenuOutEnabled: case MenuNametagHud: case MenuSmoothing:
             SaveMenuNumber(control, !setting.value); break;
         default:
-            if (setting.key || control == SneakKey || control == ActivationKey || control == OpenKey || control == MainColor)
+            if (setting.key || control == TabKey || control == SneakKey || control == ActivationKey || control == OpenKey || control == MainColor)
             {
                 g_menuEditing = true;
-                if (control == ActivationKey || control == SneakKey || control == OpenKey)
+                if (control == TabKey || control == ActivationKey || control == SneakKey || control == OpenKey)
                     Toast(kKeyPrompt);
                 g_menuEditValue = control == MainColor ? L"#" : L"";
                 g_menuFeedback.clear();
@@ -6677,6 +6731,7 @@ namespace
         };
         const auto binding = g_sneakBinding.load();
 
+        status(MenuTabList, g_tabListReady ? 2 : 3, g_zoomConfig.tabList.enabled);
         view.enabled[MenuPacks] = g_packsEnabled.load();
         if (g_packSaveUnconfirmed.load()) view.values[MenuPacks] = L"Save unconfirmed";
         else if (view.enabled[MenuPacks]) view.values[MenuPacks] = L"Use Global Resources";
@@ -6718,6 +6773,7 @@ namespace
                 else view.enabled[control] = setting.value != 0;
             }
         }
+        view.values[TabKey] = KeyName(g_zoomConfig.tabList.key);
         view.values[SneakKey] = KeyName(g_zoomConfig.sneakKey);
         view.values[ActivationKey] = KeyName(g_zoomConfig.zoomKey);
         view.mainColor = g_mainColor;
@@ -7459,6 +7515,55 @@ namespace
         return zoom != FovRestoreResult::Failed && brightRestored && dayRestored && nametagRestored;
     }
 
+    struct TabOverlay
+    {
+        tablist::List last;
+        tablist::Settings previous;
+        std::shared_ptr<const tablist::Frame> frame;
+        ULONGLONG next = 0;
+
+        void Hide()
+        {
+            if (!frame) return;
+            frame.reset();
+            last = {};
+            std::atomic_store(&menupresent::tabPixels, frame);
+            next = 0;
+        }
+
+        static bool Active(int key, bool held, bool gameplay, bool alt, int sneakKey)
+        {
+            const bool allowed = gameplay && !alt && key != sneakKey;
+            ObserveShortcut(key, held, allowed);
+            return allowed && held && !ShortcutNeedsRelease(key);
+        }
+
+        void Update(HWND game, bool gameplay, ULONGLONG now)
+        {
+            const auto& settings = g_zoomConfig.tabList;
+            const int key = settings.key;
+            const bool held = (GetAsyncKeyState(key) & 0x8000) != 0;
+            const bool allowed = g_tabListReady && settings.enabled && gameplay &&
+                !menupresent::drawing.load() && MenuFocused(game);
+            if (!Active(key, held, allowed, (GetAsyncKeyState(VK_MENU) & 0x8000) != 0,
+                g_sneakBinding.load().key)) return Hide();
+            if (!tablist::Same(settings, previous)) Hide();
+            previous = settings;
+            if (now < next) return;
+            next = now + 33;
+            RECT client{};
+            tablist::List current;
+            if (!GetClientRect(game, &client) || !tablist::Snapshot(settings, current)) return Hide();
+            if (frame && frame->screenWidth == UINT(client.right) && frame->screenHeight == UINT(client.bottom) &&
+                current == last) return;
+            auto painted = tablist::Paint(current, settings, g_menuPainter.PixelFont(), client.right, client.bottom);
+            if (!painted || !MenuFocused(game) || !(GetAsyncKeyState(key) & 0x8000)) return Hide();
+            last = std::move(current);
+            frame = std::move(painted);
+            std::atomic_store(&menupresent::tabPixels, frame);
+        }
+    };
+
     DWORD WINAPI OverlayWorker(void* startup)
     {
         // The worker owns this reference independently of the launcher.
@@ -7540,6 +7645,7 @@ namespace
         bool menuRollbackPending = g_supportedBuild && !menuReady;
         ULONGLONG nextMenuRollbackAt = 0;
         if (menuRollbackPending) LogZoomStatus("client-menu-input-or-render-profile-unavailable", true);
+        TabOverlay tabOverlay;
         ULONGLONG menuOpenedAt = 0;
         const bool cameraRotationReady = InstallCameraRotationHook();
         constexpr ULONGLONG cameraRollbackRetryMs = 100;
@@ -7677,6 +7783,7 @@ namespace
                     AdvanceMenuClose(ZoomTimeMs());
             }
             const bool active = gameplay && !g_menuOpen.load();
+            tabOverlay.Update(gameWindow, active && !stopWhenRestored, loopTime);
             if (g_sneakEnabled || g_sneakArmed.load())
                 UpdateSneak(active && !stopWhenRestored && MenuFocused(gameWindow) && g_menuInputReady.load()
                     ? gameWindow : nullptr);
@@ -7975,6 +8082,7 @@ namespace
                 notification.animation.kind != Notice::None ? 4 : 16);
         }
 
+        tabOverlay.Hide();
         g_zoomWorkerThread.store(0);
         CloseMenu();
         g_menuInputReady.store(false);

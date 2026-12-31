@@ -375,6 +375,18 @@ def inspect(path, compare_reference=False):
             check(f"{feature} {name}", rva, arrays[name])
         return constants, arrays
 
+    start = len(checks)
+    tab, tab_sites = code_contexts("TabListProfile.h", "Tab List", "screens::Code")
+    if len(checks) - start != len(tab_sites) or len(tab_sites) != 23:
+        raise ValueError("Incomplete Tab List profile")
+    for table, slot, target in (
+            (constants["kClientVtableRva"], 0x40, 0x79727F0), (constants["kClientVtableRva"], 0x90, 0x797A8D0),
+            (tab["kLevelTable"], 0x568, 0x2B47810), (tab["kLevelTable"], 0x9F8, 0x2B49F50),
+            (tab["kLevelTable"], 0xA18, 0x2B4A060), (0x103F1220, 0x10, 0x2F064B0), (0x103F1220, 0x18, 0x2F066D0)):
+        check(f"Tab List slot {slot:#x}", table + slot, struct.pack("<Q", image_base + target))
+    check("Tab List LevelName", 0x108F877F, b"LevelName\0")
+    result["tabList"] = {"staticEvidenceMatches": all(item["matches"] for item in checks[start:])}
+
     constants, arrays = code_contexts("CameraRotationProfile.h", "Camera smoothing", "check")
     check("Camera smoothing call", constants["kCallRva"], arrays["kCall"])
     site = constants["kCallRva"]

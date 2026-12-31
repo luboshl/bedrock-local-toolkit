@@ -18,6 +18,8 @@ Use the same MSVC and Windows SDK prerequisites as the [normal build](../../READ
 | Scene | What to inspect |
 | --- | --- |
 | `Home`, `General`, `Main-Color`, `Zoom`, `Zoom-Bottom`, `Fps`, `Nametag` | Check equal left and vertical capital insets, rounded squares, title buttons and scrolling limits. Zoom shows disabled In animation time beside enabled Out animation time. Main-Color shows an orange accent, HEX preview and the disabled blur slider over a sharp scene. Fps shows the settings page. |
+| `Tab-List` | Use `-Frames 3 -Width 2566 -Height 1440` for 8, 13 and 64 synthetic players. Check column-major order, centered heading and count, local cyan name, face spacing and fit. Repeat at 640×360. |
+| `Tab-Settings`, `Tab-Custom` | Three settings frames cover the top, middle and bottom of the module page. The custom list shows five rows per column, repositioned and enlarged text, 45% background opacity and all three optional elements hidden. These fixtures use the production painter with invented names and faces. They never read a game session. |
 | `Player` | Check the bundled circular portrait on Home. Older source trees with skin projection use the installed vanilla skin pack here. |
 | `Home-Scroll` | With three or more frames inspect the top, both clipped edges and the bottom. The fixture extends Home beyond five rows to exercise clipping. The avatar stays fixed. |
 | `Auto-Req` | Three frames show the switch and requeue delay at 0, 15 and 30 seconds. This uses the real registry and edits offline settings only. |

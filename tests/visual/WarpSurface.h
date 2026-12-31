@@ -170,6 +170,9 @@ public:
         , bool includeArtwork = true
 #ifdef VISUAL_NOTICE_SAMPLE
         , clientmenu::NoticeSample* sample = nullptr, double now = double(GetTickCount64()), bool retainNotice = false
+#ifdef VISUAL_TAB_LIST
+        , const std::shared_ptr<const tablist::Frame>& tab = {}
+#endif
 #endif
 #endif
 #endif
@@ -184,6 +187,9 @@ public:
             , includeArtwork
 #ifdef VISUAL_NOTICE_SAMPLE
             , sample, retainNotice, now
+#ifdef VISUAL_TAB_LIST
+            , tab
+#endif
 #endif
 #endif
             ),

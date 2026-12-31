@@ -294,6 +294,7 @@ namespace clientmenu
 
         inline std::shared_ptr<const MenuPixels> pixels;
         inline std::shared_ptr<const NoticePixels> noticePixels;
+        inline std::shared_ptr<const tablist::Frame> tabPixels;
         inline GraphicsStorage<DxgiPainter> compositor;
         inline auto& painter = compositor.value;
         inline std::atomic<uint64_t> menuSerial{0};
@@ -633,6 +634,7 @@ namespace clientmenu
             HRESULT drawn = S_OK;
             float progress = 0;
             NoticeSample sampledNotice;
+            std::shared_ptr<const tablist::Frame> tab;
             if (observing.load() && caller == gameBase + profile::kPresent && !(flags & DXGI_PRESENT_TEST))
             {
                 const auto candidate = TakeSubmission();
@@ -651,22 +653,29 @@ namespace clientmenu
                         if (foregroundFrame)
                         {
                             notice = std::atomic_load(&noticePixels);
+                            if (!drawing.load())
+                            {
+                                tab = std::atomic_load(&tabPixels);
+                                if (tab && (!(GetAsyncKeyState(tab->key) & 0x8000) ||
+                                    (GetAsyncKeyState(VK_MENU) & 0x8000) || !screens::AllowsShortcuts())) tab.reset();
+                            }
                             if (drawing.load() || notice) menuFrame = BeginForegroundFrame();
                         }
                         // A held menu and startup banner can share one game
                         // presentation. Neither path draws the sharp menu into
                         // the game buffer, even during activation or suspension.
-                        if (menuFrame.bitmap || notice || !foregroundFrame || presentedMenu.HasPassive())
+                        if (menuFrame.bitmap || tab || notice || !foregroundFrame || presentedMenu.HasPassive())
                         {
                             const bool allowHeld = !menuFrame.bitmap && gameWindow == window.load() &&
                                 IsWindowVisible(gameWindow) && !IsIconic(gameWindow) && screens::AllowsShortcuts();
-                            drawn = presentedMenu.DrawScene(menuFrame, allowHeld, notice != nullptr,
+                            drawn = presentedMenu.DrawScene(menuFrame, allowHeld, tab || notice,
                                 [&](const MenuFrame& scene)
                                 {
                                     const bool retain = presentedMenu.RetainNotice(notice);
                                     std::lock_guard lock(graphicsMutex);
                                     return painter.Draw(chain3.Get(), candidate.Get(), scene.bitmap, notice,
-                                        &progress, scene.opacity, scene.offset.value_or(0), false, &sampledNotice, retain);
+                                        &progress, scene.opacity, scene.offset.value_or(0), false, &sampledNotice, retain,
+                                        double(GetTickCount64()), tab);
                                 });
                             if (menuFrame.bitmap) drawResult.store(drawn);
                         }

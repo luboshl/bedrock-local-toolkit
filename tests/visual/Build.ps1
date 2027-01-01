@@ -25,7 +25,7 @@ if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMe
 }
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bBlurEnabled\b' -Quiet) {
     $options += '/DVISUAL_ICON_MENU'
-    if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern 'kDefaultMenuDurationMs' -Quiet) {
+    if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern 'kDefaultMenu(Duration|Open)Ms' -Quiet) {
         $options += '/DVISUAL_GRID_MOTION'
         if (Select-String -LiteralPath (Join-Path $Module 'ClientMenuPresent.h') -Pattern 'void AnchorGrid' -Quiet) {
             $options += '/DVISUAL_GRID_COMMIT'
@@ -42,6 +42,9 @@ if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bBl
 }
 if (Test-Path -LiteralPath (Join-Path $Module 'TabListPainter.h')) {
     $options += '/DVISUAL_TAB_LIST'
+    if (Test-Path -LiteralPath (Join-Path $Module 'HudBlur.h')) {
+        $options += '/DVISUAL_HUD_BLUR'
+    }
 }
 if (Select-String -LiteralPath (Join-Path $Module 'ClientMenu.h') -Pattern '\bMenuPacks\b' -Quiet) {
     $options += '/DVISUAL_TABS'

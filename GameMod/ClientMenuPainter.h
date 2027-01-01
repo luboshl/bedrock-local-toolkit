@@ -712,6 +712,13 @@ namespace clientmenu
             graphics.DrawImage(icons_.get(), rect, 128.f * index, 0.f, 128.f, 128.f, UnitPixel, &attributes);
         }
 
+        static Gdiplus::Color ActiveColor(unsigned rgb, float weight, BYTE alpha)
+        {
+            const Gdiplus::Color accent(0xff000000u | rgb);
+            const auto channel = [weight](BYTE value) { return BYTE(255 - (255 - value) * weight + .5f); };
+            return Gdiplus::Color(alpha, channel(accent.GetR()), channel(accent.GetG()), channel(accent.GetB()));
+        }
+
         void DrawNavigation(Gdiplus::Bitmap& target, const Layout& layout, const View& view) const
         {
             using namespace Gdiplus;
@@ -735,7 +742,7 @@ namespace clientmenu
                 auto bounds = layout.tabs[i];
                 bounds.Inflate(-4 * u, -4 * u);
                 const float active = view.tabWeight[i].value_or(view.navigation.page == kTabs[i] ? 1.f : 0.f);
-                SolidBrush circle(Color(BYTE(46 + 209 * active), BYTE(255 * (1-active)), BYTE(255 - 64 * active), 255));
+                SolidBrush circle(ActiveColor(view.mainColor, active, BYTE(46 + 209 * active)));
                 graphics.FillEllipse(&circle, bounds);
                 bounds.Inflate(-13 * u, -13 * u);
                 // Alpha centroids of the house and star are 8 and 7 source
@@ -801,10 +808,8 @@ namespace clientmenu
             };
             auto square = [&](RectF rect, float t)
             {
-                const BYTE r = BYTE(255 * (1 - t));
-                const BYTE g = BYTE(255 - 64 * t);
-                box(rect, rect.Height * .28f, Color(alpha(46 + 209 * t), r, g, 255));
-                return Color(alpha(255), r, g, 255);
+                box(rect, rect.Height * .28f, ActiveColor(view.mainColor, t, alpha(46 + 209 * t)));
+                return ActiveColor(view.mainColor, t, alpha(255));
             };
             auto indicator = [&](RectF rect, Control key)
             {
@@ -840,7 +845,7 @@ namespace clientmenu
                         if (heading != Settings)
                         {
                             const float t = view.star.value_or(view.navigation.Favorite(heading) ? 1.f : 0.f);
-                            headerButton(layout.favorite, 1, Color(alpha(255), BYTE(255 * (1-t)), BYTE(255 - 64*t), 255));
+                            headerButton(layout.favorite, 1, ActiveColor(view.mainColor, t, alpha(255)));
                         }
                     }
                     if (!Grid(page) || layout.maxScroll)
@@ -901,7 +906,7 @@ namespace clientmenu
                         if (x > track.X)
                             box({track.X, track.Y, x - track.X, track.Height}, track.Height / 2, dim(accent));
                         const float d = parts.thumb;
-                        SolidBrush handle(dim(white));
+                        SolidBrush handle(dim(accent));
                         graphics.FillEllipse(&handle, x - d / 2, rect.Y + (rect.Height - d) / 2, d, d);
                     }
                     if (!parts.value.IsEmptyArea())
@@ -967,7 +972,7 @@ namespace clientmenu
                 text(prefix, toast, size, StringAlignmentCenter, Color(a,255,255,255));
                 toast.X += left + gap;
                 toast.Width = right;
-                text(emphasis, toast, size, StringAlignmentCenter, Color(a,0,191,255));
+                text(emphasis, toast, size, StringAlignmentCenter, ActiveColor(view.mainColor, 1, a));
             }
         }
 

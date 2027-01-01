@@ -974,6 +974,35 @@ namespace
             level[0x238] = 1;
             Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Level,
                 "current level without a guarded sender");
+            {
+                const bool enabled = std::exchange(g_zoomConfig.autoReq.enabled, false);
+                const bool logging = g_autoReqLogging.exchange(false);
+                const auto verified = [&](const RosterHiveCheck& check) {
+                    return check.Verified(pointer(level), pointer(levelLifetime) + 16);
+                };
+                const RosterHiveCheck current(client, true);
+                Check(verified(current) && !verified(RosterHiveCheck(client, false)),
+                    "the title needs the supported profile, independently of Auto RQ, logging and command ownership");
+                Check(!current.Verified(pointer(level) + 8, pointer(levelLifetime) + 16) &&
+                    !current.Verified(pointer(level), pointer(lifetime) + 16),
+                    "only the sampled level and its exact lifetime can receive the title");
+                for (auto byte : {&handler[0xC8], &handler[0xB8], &handler[0x320], &shared[0x168],
+                    &registration[0], &session[0x70], &fixture.client[kStateOffset + 8], &marker})
+                {
+                    *byte ^= 1;
+                    const RosterHiveCheck changed(client, true);
+                    Check(!verified(current), "peer, level or transfer changes invalidate a pending Hive title");
+                    *byte ^= 1;
+                    Check(!verified(changed), "restoring the connection cannot validate an earlier sample");
+                }
+                url[8] = 'x';
+                Check(!verified(current) && !verified(RosterHiveCheck(client, true)),
+                    "an unrecognized signalling host leaves the map title intact");
+                url[8] = 'e';
+                Check(verified(RosterHiveCheck(client, true)), "a fresh coherent sample recovers the Hive title");
+                g_autoReqLogging.store(logging);
+                g_zoomConfig.autoReq.enabled = enabled;
+            }
             guard(level, 0x28, lifetime);
             ScreenFixture::Store(level, 0x38, uintptr_t{1}); // Opaque sender slot, never followed.
             Check(inspectOwner() == Evidence::SessionMatched && result.request == RequestState::Sender,

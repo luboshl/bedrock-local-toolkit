@@ -95,7 +95,7 @@ The different thresholds are consistent with a clamp after gameplay modifiers. T
 
 ## Local Rendering
 
-- [Tab List source and guards](diagnostics/TabList.md) trace the pause screen's world players query back to the current level's UUID map. Use the map for membership, including removals when old skin objects survive. The title is the LevelName shown by the social UI. It is unsuitable for identifying a network session. Keep roster reads off the presentation thread and outside all network paths.
+- [Tab List source and guards](diagnostics/TabList.md) trace the pause screen's world players query back to the current level's UUID map. Use the map for membership, including removals when old skin objects survive. The social UI's LevelName supplies the fallback heading and cannot prove server identity. Keep roster reads off the presentation thread. Only the current sample's verified Hive yes/no result may override the heading. The check is read-only and independent of Auto RQ hooks and settings.
 
 - Switching to F11 during module startup can leave an unowned FPS popup behind Minecraft even when the popup is visible and correctly positioned. In this state, repeated topmost requests did not restore its stacking order. Create the popup with the current game window as its owner and preserve the owner's position and activation when showing it. Recreate the popup if the target window changes.
 

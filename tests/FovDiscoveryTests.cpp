@@ -184,32 +184,32 @@ namespace
         auto& monitor = g_menuHookMonitor;
         monitor = {};
         KBDLLHOOKSTRUCT openKey{};
-        openKey.vkCode = '6';
+        openKey.vkCode = '2';
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
             "unavailable frame or input integration leaves the opening shortcut to the game");
-        Check(!monitor.Poll('6', true, 10) && g_menuKeysDown['6'],
+        Check(!monitor.Poll('2', true, 10) && g_menuKeysDown['2'],
             "a key held across a blocked screen still needs release");
-        Check(!monitor.Poll('6', false, 20) && !g_menuKeysDown['6'],
+        Check(!monitor.Poll('2', false, 20) && !g_menuKeysDown['2'],
             "an unobserved background release clears on return to gameplay");
-        Check(monitor.Poll('6', true, 30) && !monitor.Poll('6', true, 40),
+        Check(monitor.Poll('2', true, 30) && !monitor.Poll('2', true, 40),
             "an unobserved press signals keyboard hook loss once");
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty(),
             "hook recovery neither replays a missed press nor accepts auto-repeat");
-        Check(!CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['6'],
+        Check(!CaptureMenuKey(openKey, false, true) && !g_menuKeysDown['2'],
             "a passed-through press retains its native release");
-        monitor.Poll('6', false, 50);
+        monitor.Poll('2', false, 50);
 
-        g_menuKeysCaptured['6'] = g_menuKeysDown['6'] = true;
+        g_menuKeysCaptured['2'] = g_menuKeysDown['2'] = true;
         monitor.observed = true;
-        Check(!monitor.Poll('6', false, 60) && monitor.Poll('6', true, 70) &&
-            !monitor.Poll('6', true, 80), "lost hook between captured down and up recovers once per press");
+        Check(!monitor.Poll('2', false, 60) && monitor.Poll('2', true, 70) &&
+            !monitor.Poll('2', true, 80), "lost hook between captured down and up recovers once per press");
         // The lost hook also captured menu controls and observed passed-through
-        // keys before disappearing. Only 6 and Tab are visible as held.
+        // keys before disappearing. Only 2 and Tab are visible as held.
         g_menuKeysCaptured[VK_SPACE] = g_menuKeysDown[VK_SPACE] = true;
         g_menuKeysCaptured[VK_RETURN] = g_menuKeysDown[VK_RETURN] = true;
         g_menuKeysDown[VK_TAB] = g_menuKeysDown['J'] = true;
         ResetMenuInputAfterHookInstall([](int key) -> SHORT {
-            return key == '6' || key == VK_TAB ? SHRT_MIN : 0;
+            return key == '2' || key == VK_TAB ? SHRT_MIN : 0;
         });
         KBDLLHOOKSTRUCT space{};
         space.vkCode = VK_SPACE;
@@ -227,13 +227,13 @@ namespace
         Check(!g_menuKeysDown['J'], "recovery clears stale passed-through keys");
         Check(!CaptureMenuKey(openKey, true, false) && g_menuKeysPending.empty() &&
             !CaptureMenuKey(openKey, false, true), "stale capture leaves native repeat and release untouched");
-        Check(ObserveMenuKey('6', true) == MenuKeyEvent::FreshPress,
+        Check(ObserveMenuKey('2', true) == MenuKeyEvent::FreshPress,
             "a fresh press can enter normal menu eligibility checks after recovery");
-        g_menuKeysCaptured['6'] = true;
-        Check(!monitor.Poll('6', false, 90) && ObserveMenuKey('6', true) == MenuKeyEvent::Consume &&
-            !monitor.Poll('6', true, 100), "observed repeat never requests hook repair");
-        Check(!monitor.Poll('6', false, 110) && g_menuKeysDown['6'] &&
-            ObserveMenuKey('6', false) == MenuKeyEvent::Consume && !g_menuKeysDown['6'],
+        g_menuKeysCaptured['2'] = true;
+        Check(!monitor.Poll('2', false, 90) && ObserveMenuKey('2', true) == MenuKeyEvent::Consume &&
+            !monitor.Poll('2', true, 100), "observed repeat never requests hook repair");
+        Check(!monitor.Poll('2', false, 110) && g_menuKeysDown['2'] &&
+            ObserveMenuKey('2', false) == MenuKeyEvent::Consume && !g_menuKeysDown['2'],
             "an intercepted press requires a real key-up even when async state reports released");
 
         g_zoom.active = true;
@@ -243,21 +243,21 @@ namespace
         QueueZoomWheel(WHEEL_DELTA);
         openKey.flags = LLKHF_ALTDOWN;
         Check(!CaptureMenuKey(openKey, true, false), "Alt plus menu key is forwarded during Zoom");
-        Check(!monitor.Poll('6', false, 120) && !monitor.Poll('6', false, 130) &&
-            g_menuKeysDown['6'] && !monitor.Poll('6', true, 140),
+        Check(!monitor.Poll('2', false, 120) && !monitor.Poll('2', false, 130) &&
+            g_menuKeysDown['2'] && !monitor.Poll('2', true, 140),
             "delayed publication of a forwarded press never requests hook repair");
         Check(!g_zoom.restoring && g_zoomKeyDown && TakeZoomWheelInput().steps == 1 &&
             !ShortcutNeedsRelease(g_zoomConfig.zoomKey), "forwarded shortcut preserves held Zoom and wheel input");
-        Check(!CaptureMenuKey(openKey, false, true) && !monitor.Poll('6', true, 145) &&
-            !monitor.Poll('6', true, 148) && ObserveMenuKey('6', true) == MenuKeyEvent::FreshPress,
+        Check(!CaptureMenuKey(openKey, false, true) && !monitor.Poll('2', true, 145) &&
+            !monitor.Poll('2', true, 148) && ObserveMenuKey('2', true) == MenuKeyEvent::FreshPress,
             "stale held samples after forwarded release cannot turn the next fresh press into a repeat");
-        Check(!monitor.Poll('6', true, 149) && !CaptureMenuKey(openKey, false, true) &&
-            !monitor.Poll('6', false, 150) && !g_menuKeysDown['6'],
+        Check(!monitor.Poll('2', true, 149) && !CaptureMenuKey(openKey, false, true) &&
+            !monitor.Poll('2', false, 150) && !g_menuKeysDown['2'],
             "immediately published down and release leave the shortcut available");
-        Check(!CaptureMenuKey(openKey, true, false) && !monitor.Poll('6', false, 160) &&
-            !monitor.Poll('6', false, 500) && !g_menuKeysDown['6'] && monitor.Poll('6', true, 510),
+        Check(!CaptureMenuKey(openKey, true, false) && !monitor.Poll('2', false, 160) &&
+            !monitor.Poll('2', false, 500) && !g_menuKeysDown['2'] && monitor.Poll('2', true, 510),
             "missing publication and release cannot mask a later lost hook indefinitely");
-        monitor.Poll('6', false, 520);
+        monitor.Poll('2', false, 520);
         monitor = {};
         QueueZoomWheel(WHEEL_DELTA);
         g_asyncKey.entry.target = &g_zoom;
@@ -421,7 +421,7 @@ namespace
         Check(Controls(Page::Sneak) == std::vector<Control>{Avatar, UseCustomKey, SneakKey, ResetSettings} &&
             MenuView().enabled[UseCustomKey], "Use Custom Key precedes its selector and is independent of the session switch");
         ActivateMenuControl(SneakKey);
-        for (int conflict : {VK_SHIFT, int('T'), int('6'), VK_F6, VK_F7, VK_F8, VK_F10})
+        for (int conflict : {VK_SHIFT, int('T'), int('2'), VK_F6, VK_F7, VK_F8, VK_F10})
         {
             EditMenuValue(SneakKey, conflict);
             Check(g_menuEditing && g_zoomConfig.sneakKey == 'V', "reject reserved and unsupported sneak keys");
@@ -799,10 +799,34 @@ namespace
         tablist::Source source;
         tablist::List list;
         Check(source.Open(client) && source.Copy({}, list) && list.count == 2 && list.title == L"Test" &&
-            list.players.size() == 2 && !list.players[0].local && list.players[1].local &&
-            list.players[1].name == L"You" && list.players[0].face[0] == 0xFF332211 &&
-            list.players[0].face[1] == 0xFFEFCDAB && !list.players[1].face[0],
+            list.players.size() == 2 && !list.players[1].local && list.players[0].local &&
+            list.players[0].name == L"You" && list.players[1].face[0] == 0xFF332211 &&
+            list.players[1].face[1] == 0xFFEFCDAB && !list.players[0].face[0],
             "the list uses UUID identity and actual head and hat colors, with no synthetic fallback");
+        {
+            const auto prior = screens::client.exchange(client);
+            tablist::Settings settings;
+            settings.enabled = true;
+            int calls = 0;
+            bool verified = true;
+            const auto sample = [&] {
+                return tablist::Snapshot(client, settings, list, [] { return true; },
+                    [&](uintptr_t current, uintptr_t lifetime) {
+                        ++calls;
+                        return verified && current == level && lifetime == guard;
+                    });
+            };
+            Check(sample() && calls == 1 && list.title == L"The Hive", "verified Hive replaces a map title");
+            verified = false;
+            Check(sample() && calls == 2 && list.title == L"Test", "loss of proof restores the native title");
+            string(data+0x2B0, "");
+            Check(sample() && list.title.empty(), "unknown server with an empty title remains untitled");
+            verified = true;
+            Check(sample() && list.title == L"The Hive", "a verified session can have an empty level title");
+            settings.title = false;
+            Check(sample() && calls == 4 && list.title.empty(), "a hidden title skips the identity check");
+            screens::client.store(prior);
+        }
         put(mapGuard, BYTE(0));
         Check(!source.Open(client), "expired social list cannot be displayed");
         put(mapGuard, BYTE(1));
@@ -811,7 +835,7 @@ namespace
         constexpr char formatting[] = "\xC2\xA7" "b" "\xC2\xA7" "r";
         string(data+0x2B0, formatting);
         Check(source.Copy({}, list) && list.title.empty() && list.count == 2 && list.players.size() == 2 &&
-            list.players[0].name == L"Visitor" && list.players[1].local, "formatting-only title keeps the roster visible");
+            list.players[1].name == L"Visitor" && list.players[0].local, "formatting-only title keeps the roster visible");
         string(data+0x2B0, "\xC2");
         Check(!source.Copy({}, list), "invalid UTF-8 is not an empty title");
         string(data+0x2B0, "Test");
@@ -822,7 +846,7 @@ namespace
         }
         string(first+0x38, "Visitor");
         put(skin+0xA8, size_t(1));
-        Check(source.Copy({}, list) && !list.players[0].face[0], "truncated skin cannot be displayed");
+        Check(source.Copy({}, list) && !list.players[1].face[0], "truncated skin cannot be displayed");
         put(second+16, other);
         put(second+40, other);
         Check(!source.Copy({}, list), "duplicate UUID rejected");
@@ -839,7 +863,7 @@ namespace
         put(map+16, size_t(2));
         string(first+0x38, "New player");
         Check(source.Open(client) && source.Copy({}, list) && list.count == 2 &&
-            list.players[0].name == L"New player" && list.players[1].local, "rejoining rebuilds the list");
+            list.players[1].name == L"New player" && list.players[0].local, "rejoining rebuilds the list");
 
         // Keep a visible frame while changing the real reader's synthetic map.
         // Changes beyond row 64 leave the entire visible prefix and its links intact.
@@ -876,7 +900,7 @@ namespace
                     const bool copied = view.Copy({}, rows);
                     inject(copies, true);
                     return copied;
-                }, valid);
+                }, valid, [](uintptr_t, uintptr_t) { return false; });
             }, [&](const tablist::List&) {
                 Check(published() == prior, "the previous frame stays published until the new one is ready");
                 ++renders;
@@ -932,6 +956,18 @@ namespace
             Check(copies == 3, "one immediate retry after joining or leaving between traversals");
             verify(count);
         }
+        populate(65);
+        const auto firstRow = start + 0x6800;
+        const auto tail = firstRow + 64 * 0x100;
+        for (const int offset : {16, 40})
+        {
+            put(firstRow + offset, other);
+            put(tail + offset, self);
+        }
+        Check(source.Open(client) && source.Copy({}, list) && list.count == 65 && list.players.size() == 64 &&
+            list.players.front().local && list.players.front().name == L"Player64" &&
+            list.players[1].name == L"Player0" && list.players.back().name == L"Player62",
+            "the local UUID beyond the visible prefix comes first without reordering other players");
         populate(65);
         refresh(stable);
         verify(65);
@@ -1103,7 +1139,7 @@ namespace
         const auto& home = g_menuNavigation.Items();
         g_menuNavigation.index = int(std::find(home.begin(), home.end(), MenuTabList) - home.begin());
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.tabList.enabled &&
-            g_zoomConfig.tabList.key == VK_TAB, "Tab List is opt-in");
+            g_zoomConfig.tabList.key == 'Y' && MenuView().values[TabKey] == L"Y", "Tab List is opt-in");
         int checks = 0;
         const auto sendPress = [&](int key)
         {
@@ -1111,11 +1147,11 @@ namespace
                 ObserveModuleShortcut(KBDLLHOOKSTRUCT{DWORD(key)}, down, !down, [&] { ++checks; return true; });
         };
         g_tabListReady = true;
-        sendPress(VK_TAB);
+        sendPress('Y');
         Check(!checks, "disabled Tab List skips eligibility checks for down, repeat and release");
         g_tabListReady = false;
         g_zoomConfig.tabList.enabled = true;
-        sendPress(VK_TAB);
+        sendPress('Y');
         Check(!checks, "unavailable Tab List skips eligibility checks even with saved enablement");
         g_zoomConfig.tabList.enabled = false;
         ActivateMenuControl(MenuTabList);
@@ -1129,7 +1165,7 @@ namespace
         Check(g_menuEditing, "Tab List rejects an existing shortcut");
         EditMenuValue(TabKey, 'P');
         Check(!g_menuEditing && MenuView().values[TabKey] == L"P", "Tab List accepts an unused binding");
-        sendPress(VK_TAB);
+        sendPress('Y');
         Check(!checks, "the previous Tab List key no longer queries gameplay");
         sendPress('P');
         Check(checks == 3, "the enabled remapped key checks gameplay");
@@ -1142,7 +1178,7 @@ namespace
         Check(!SaveMenuNumber(TabRows, 9) && !SaveMenuNumber(TabText, 18.5) &&
             SaveMenuNumber(TabRows, 5) && SaveMenuNumber(TabText, 28) && SaveMenuNumber(TabAvatar, 35) &&
             SaveMenuNumber(TabX, 10) && SaveMenuNumber(TabY, 20) && SaveMenuNumber(TabScale, 110) &&
-            SaveMenuNumber(TabOpacity, 60), "Tab List sliders save bounded values");
+            SaveMenuNumber(TabOpacity, 60) && !SaveMenuNumber(TabBlur, 9) && SaveMenuNumber(TabBlur, 7), "Tab List sliders save bounded values");
         ActivateMenuControl(TabAvatars);
         ActivateMenuControl(TabTitle);
         ActivateMenuControl(TabCount);
@@ -1152,35 +1188,38 @@ namespace
             restored.tabList.key == 'P' && !restored.tabList.title && !restored.tabList.count &&
             !restored.tabList.avatars && restored.tabList.rows == 5 && restored.tabList.text == 28 &&
             restored.tabList.avatar == 35 && restored.tabList.x == 10 && restored.tabList.y == 20 &&
-            restored.tabList.scale == 110 && restored.tabList.opacity == 60, "Tab List settings round trip");
+            restored.tabList.scale == 110 && restored.tabList.opacity == 60 && restored.tabList.blur == 7, "Tab List settings round trip");
         g_menuNavigation.SetFavorites(LoadFavorites(temp.Path()));
         ToggleFavorite(MenuTabList);
         const auto pinned = LoadFavorites(temp.Path());
         Check((pinned & (1u << MenuTabList)) && g_menuNavigation.Favorite(MenuTabList),
             "Tab List can be pinned alongside the default Favorites");
-        const auto binding = g_sneakBinding.exchange({VK_TAB, sneak::Problem::None});
+        const auto binding = g_sneakBinding.exchange({'Y', sneak::Problem::None});
         const auto revision = g_settingsRevision.load();
         Check(!RestoreMenuDefaults(Page::TabList) && !RestoreMenuDefaults(Page::General) &&
             g_settingsRevision.load() == revision && tablist::Same(restored.tabList, g_zoomConfig.tabList),
-            "neither reset can assign Tab over the active Sneak key");
+            "neither reset can assign Y over the active Sneak key");
         g_sneakBinding.store({});
-        temp.Set(L"Shortcuts", L"Nametag", L"TAB");
+        temp.Set(L"Shortcuts", L"Nametag", L"Y");
         Check(!RestoreMenuDefaults(Page::TabList) && !RestoreMenuDefaults(Page::General) &&
             g_settingsRevision.load() == revision && ReadZoomConfig(temp.Path(), restored) &&
-            restored.nametagKey == VK_TAB && tablist::Same(restored.tabList, g_zoomConfig.tabList) &&
-            g_toast == L"Check settings and shortcut conflicts", "a reserved Tab cancels both resets before saving");
+            restored.nametagKey == 'Y' && tablist::Same(restored.tabList, g_zoomConfig.tabList) &&
+            g_toast == L"Check settings and shortcut conflicts", "a reserved Y cancels both resets before saving");
         temp.Set(L"Shortcuts", L"Nametag", L"F9");
         ActivateMenuControl(ResetSettings);
         Check(ReadZoomConfig(temp.Path(), restored) && tablist::Same(restored.tabList, {}) &&
             tablist::Same(g_zoomConfig.tabList, {}) && !MenuView().enabled[MenuTabList] &&
-            MenuView().values[TabKey] == L"TAB" && Available(TabAvatar) && restored.nametagKey == VK_F9 &&
+            MenuView().values[TabKey] == L"Y" && Available(TabAvatar) && restored.nametagKey == VK_F9 &&
             LoadFavorites(temp.Path()) == pinned && g_toast == L"Settings reset",
             "page reset restores every Tab List preference and the saved switch, retaining Favorites and other bindings");
         g_sneakBinding.store(binding);
         TemporaryToolkitConfig legacy;
         legacy.Set(L"Shortcuts", L"ClientMenu", L"TAB");
         Check(ReadZoomConfig(legacy.Path(), restored) && restored.menuKey == VK_TAB &&
-            restored.tabList.key == VK_F4, "legacy Tab binding is preserved");
+            restored.tabList.key == 'Y', "legacy Tab binding is preserved");
+        legacy.Set(L"Shortcuts", L"ToggleSneak", L"Y");
+        Check(ReadZoomConfig(legacy.Path(), restored) && restored.tabList.key == VK_F4,
+            "a saved Y binding and Tab menu shift the default to F4");
         g_tabListReady = ready;
         g_toolkitConfigPath = path;
         g_menuNavigation = navigation;
@@ -1202,10 +1241,11 @@ namespace
         Check(ReadZoomConfig(temp.Path(), g_zoomConfig) && !g_zoomConfig.autoReq.enabled &&
             g_zoomConfig.autoReq.delaySeconds == 2, "Auto Req is opt-in with a two-second delay");
         ActivateMenuControl(MenuAutoReq);
-        Check(!hiveevents::revision.load() && !MenuView().enabled[MenuAutoReq] &&
-            MenuView().values[MenuAutoReq] == L"Saved on / unavailable" && g_menuNavigation.OpenSettings() &&
+        Check(!hiveevents::revision.load() && MenuView().enabled[MenuAutoReq] &&
+            MenuView().values[MenuAutoReq].empty() && MenuView().values[MenuPacks].empty() &&
+            g_toast.find(L"unavailable") != std::wstring::npos && g_menuNavigation.OpenSettings() &&
             g_menuNavigation.Selected() == AutoReqEnabled && MenuView().enabled[AutoReqEnabled],
-            "the saved Auto Req preference does not present an unavailable live queue as active");
+            "Home shows the saved preference with the exact queue limitation in the top notification");
         ActivateMenuControl(AutoReqEnabled);
         Check(!MenuView().enabled[AutoReqEnabled], "settings toggle disables Auto Req");
         const auto diagnostics = std::exchange(g_verboseDiagnostics, false);
@@ -1287,7 +1327,7 @@ namespace
         g_menuEditing = true;
         EditMenuValue(ActivationKey, g_zoomConfig.exitKey);
         Check(g_menuEditing && g_zoomConfig.zoomKey == 'T', "conflicting shortcut preserves old binding");
-        EditMenuValue(ActivationKey, '6');
+        EditMenuValue(ActivationKey, '2');
         Check(g_menuEditing && g_zoomConfig.zoomKey == 'T', "menu key cannot be assigned to Zoom");
         EditMenuValue(ActivationKey, 'C');
         Check(!g_menuEditing && g_zoomConfig.zoomKey == 'C' && g_liveZoomKey.load() == 'C', "supported shortcut applied live");
@@ -1297,11 +1337,11 @@ namespace
             g_zoomConfig.alwaysDayKey, g_zoomConfig.fullBrightKey})
         {
             EditMenuValue(OpenKey, conflict);
-            Check(g_menuEditing && IsMenuShortcut('6'), "conflicting key keeps the menu binding");
+            Check(g_menuEditing && IsMenuShortcut('2'), "conflicting key keeps the menu binding");
         }
         EditMenuValue(OpenKey, 'J');
         ZoomConfig reloaded;
-        Check(!g_menuEditing && IsMenuShortcut('J') && !IsMenuShortcut('6') &&
+        Check(!g_menuEditing && IsMenuShortcut('J') && !IsMenuShortcut('2') &&
             ReadZoomConfig(config.Path(), reloaded) && reloaded.menuKey == 'J' &&
             MenuView().values[OpenKey] == L"J", "menu shortcut applies immediately and persists");
         g_menuEditing = true;
@@ -1367,7 +1407,7 @@ namespace
             const auto revision = g_settingsRevision.load();
             EditMenuValue(OpenKey, 'J');
             ZoomConfig reloaded;
-            Check(g_menuEditing && IsMenuShortcut('6') && g_liveZoomKey.load() == 'T' &&
+            Check(g_menuEditing && IsMenuShortcut('2') && g_liveZoomKey.load() == 'T' &&
                 g_settingsRevision.load() == revision && bytes() == external &&
                 ReadZoomConfig(config.Path(), reloaded) && reloaded.menuKey == 'K' && reloaded.zoomKey == 'J',
                 "an unrefreshed Zoom conflict preserves the live keys and reloadable INI");
@@ -1720,11 +1760,11 @@ namespace
             "all shortcut keys parsed");
 
         config.Set(L"Shortcuts", L"StatusIndicator", L"NotAKey");
-        Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('6') && !IsMenuShortcut(VK_F4),
+        Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('2') && !IsMenuShortcut(VK_F4),
             "legacy menu binding is ignored");
         config.Set(L"Shortcuts", L"SafeDetach", L"6");
-        Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('K') && g_zoomConfig.exitKey == '6',
-            "legacy shortcut on 6 preserves the implicit K binding");
+        Check(LoadZoomConfigFromPath(config.Path()) && IsMenuShortcut('2') && g_zoomConfig.exitKey == '6',
+            "a saved shortcut on 6 remains available");
         config.Set(L"Shortcuts", L"ClientMenu", L"6");
         Check(!LoadZoomConfigFromPath(config.Path()), "explicit duplicate keys remain invalid");
         config.Set(L"Shortcuts", L"SafeDetach", L"K");
@@ -3436,6 +3476,31 @@ namespace
 
     void TestDeferredPackChecks()
     {
+        constexpr size_t count = std::size(packs::profile::stages);
+        struct Suspension
+        {
+            size_t lostAt, unexpectedAt, calls = 0, resumes = 0;
+            bool Verified() const { return calls != lostAt; }
+            bool Suspend(uintptr_t method)
+            {
+                Check(calls < count && packs::profile::stages[calls].method == method,
+                    "suspend in the exact profiled order");
+                return calls++ != unexpectedAt;
+            }
+            bool Resume() { ++resumes; return true; }
+        };
+        for (size_t i = 0; i <= count; ++i)
+        {
+            packs::Runtime runtime;
+            const char* reason{};
+            Suspension lost{i, count};
+            Check(!runtime.SuspendAndResume(lost, reason) && lost.calls == i && !lost.resumes,
+                "loss of the owner before any stage or resume stops all native work");
+            Suspension checked{count + 1, i};
+            Check(runtime.SuspendAndResume(checked, reason) == (i == count) &&
+                checked.calls == (i < count ? i + 1 : count) && checked.resumes == (i == count ? 1u : 0u),
+                "only a complete suspension authorizes exactly one graphics resume");
+        }
         struct Steps
         {
             int mismatch;
@@ -3659,13 +3724,15 @@ namespace
         // the production field reads, phase transitions and disk transaction.
         static bool excluded;
         static unsigned dispatches;
+        static bool immediate;
         struct Access
         {
             static bool Matches(uintptr_t base) { return base == 0x140000000; }
             static bool Excluded(uintptr_t, uintptr_t) { return excluded; }
-            static Phase Dispatch(packs::Runtime&, uintptr_t, uintptr_t, uintptr_t, const char*&)
+            static Phase Dispatch(packs::Runtime&, uintptr_t, const packs::Request& op, const char*&)
             {
                 ++dispatches;
+                if (immediate) *reinterpret_cast<BYTE*>(op.game + 0x2DC) = 2;
                 return Phase::Resuming;
             }
         };
@@ -3688,9 +3755,9 @@ namespace
         set(manager, 0x58, 1);
         manager[0x18A] = 1;
         const auto never = +[] { return false; };
-        enum class Scenario { Renderer, PendingLoad, LoaderUnavailable, Recovered, ReplacedManager };
+        enum class Scenario { Renderer, PendingLoad, LoaderUnavailable, Recovered, Immediate, ReplacedManager };
         for (const auto scenario : {Scenario::Renderer, Scenario::PendingLoad,
-            Scenario::LoaderUnavailable, Scenario::Recovered, Scenario::ReplacedManager})
+            Scenario::LoaderUnavailable, Scenario::Recovered, Scenario::Immediate, Scenario::ReplacedManager})
         {
             auto original = std::make_shared<PackBaseline>();
             original->path = options;
@@ -3705,6 +3772,7 @@ namespace
             transaction.snapshot = snapshot;
             excluded = false;
             dispatches = 0;
+            immediate = scenario == Scenario::Immediate;
             const char* reason{};
             set(memory, 0x230, reinterpret_cast<uintptr_t>(manager.data()));
             memory[0x2DC] = 3;
@@ -3741,7 +3809,7 @@ namespace
             Check(advance(50, false) == Phase::Written && advance(100, true) == Phase::Written &&
                 advance(59997, true) == Phase::Written && !dispatches, "graphics wait without resaving");
             const auto savedIdentity = transaction.written.identity;
-            if (scenario == Scenario::Recovered || scenario == Scenario::ReplacedManager)
+            if (scenario == Scenario::Recovered || immediate || scenario == Scenario::ReplacedManager)
             {
                 memory[0x2DC] = 3;
                 Check(advance(59998, false) == Phase::Written && !dispatches,
@@ -3753,8 +3821,12 @@ namespace
                 if (scenario == Scenario::ReplacedManager)
                     Check(request.phase.load() == Phase::Refused && !dispatches,
                         "a different manager cannot reload the committed selection");
+                else if (immediate)
+                    Check(request.phase.load() == Phase::Resuming && dispatches == 1 && request.began,
+                        "state 2 on return from dispatch is retained even before the next update");
                 else
-                    Check(request.phase.load() == Phase::Resuming && advance(60001, true) == Phase::Resuming &&
+                    Check(request.phase.load() == Phase::Resuming && !request.began &&
+                        advance(60001, true) == Phase::Resuming && !request.began &&
                         dispatches == 1, "eligible gameplay queues the recovered renderer once");
             }
             else
@@ -4002,6 +4074,39 @@ namespace
             "a newly selected pack can be turned off");
         const Snapshot disable{{{baseKey}}, {}};
         Check(refuses(active, enable, firstOptions), "a stale previous model cannot drive another save");
+        {
+            const auto pretty = std::string("\n[\n\t\n\t{\n\t\t\"pack_id\" : \"472a174c-d441-42b9-bc4b-ad367a0a23db\",") +
+                "\n\t\t\"version\" : [ 1, 0, 0 ]\n\t}\n]\n";
+            auto prior = std::make_shared<PackBaseline>();
+            prior->path = firstOptions;
+            prior->selection = active;
+            const auto overwrite = [&](const std::string& bytes) { std::ofstream(selectionFile, std::ios::binary) << bytes; };
+            const auto refuse = [&](std::string bytes) {
+                overwrite(bytes);
+                auto copy = active;
+                bool refused = false;
+                try { RefreshFormatting(copy); }
+                catch (const packs::ScanError&) { refused = true; }
+                Check(refused && copy.original == selectedBytes && packs::ReadFileBytes(active.file) == bytes,
+                    "never adopt changed selection tokens");
+            };
+            refuse("[]");
+            refuse(pretty.substr(0, pretty.find('}')) + ",\"extra\":1}]");
+            Check(SelectionTokens(R"(["a\" b"])") != SelectionTokens(R"(["a\"b"])"),
+                "spaces in quoted metadata survive normalization even after escaped quotes");
+            overwrite(pretty);
+            NativePackChange edit;
+            edit.baseline = prior;
+            edit.snapshot = disable;
+            Check(edit.Save(root.wstring(), never) == packs::Phase::Written &&
+                edit.written.bytes == "[]" && prior->selection.original == selectedBytes &&
+                edit.baseline->selection.original == pretty && packs::ReadFileBytes(backupFile) == pretty,
+                "deactivation after native reformatting preserves the exact pre-write backup");
+            edit.committed = false;
+            edit.Retire();
+            Check(packs::ReadFileBytes(active.file) == pretty, "a cancelled write restores the reformatted generation");
+            overwrite(selectedBytes);
+        }
         auto cleared = SaveSnapshot(root.wstring(), firstOptions, active, disable, never);
         Check(cleared.bytes == "[]" && packs::ReadFileBytes(active.file + L".blt.bak") == selectedBytes &&
             packs::Restore(active, cleared), "selection backup and checked restoration");
@@ -4654,14 +4759,14 @@ namespace
         MenuInput confirmed;
         confirmed.state = state;
         ActivateMenuControl(ResetSettings, confirmed);
-        Check(MenuPreference(config.Path(), L"AnimationDurationMs") == L"300" &&
+        Check(MenuPreference(config.Path(), L"AnimationDurationMs").empty() &&
             MenuPreference(config.Path(), L"BackgroundBlurStrength") == L"0" &&
             MenuPreference(config.Path(), L"MenuBlurStrength") == L"3" &&
             MenuPreference(config.Path(), L"BoxBlurStrength") == L"6", "reset persists paired timing and blur defaults");
         Check(!g_confirmReset && EffectiveBlur() == 0 && g_panelBlur.Effective() == 3 && g_boxBlur.Effective() == 6 &&
-            LoadMainColor(config.Path()) == kDefaultMainColor && g_zoomConfig.menuKey == '6' &&
+            LoadMainColor(config.Path()) == kDefaultMainColor && g_zoomConfig.menuKey == '2' &&
             g_menuFpsSize == fpscounter::kDefaultFontSize && LoadFavorites(config.Path()) == (1u << MenuFps) &&
-            ReadZoomConfig(config.Path(), saved) && saved.nametagKey == VK_F9 && saved.menuKey == '6' &&
+            ReadZoomConfig(config.Path(), saved) && saved.nametagKey == VK_F9 && saved.menuKey == '2' &&
             tablist::Same(saved.tabList, {}) && tablist::Same(g_zoomConfig.tabList, {}) &&
             g_toast == L"All settings reset", "a confirmed reset restores all menu settings and reassigns keys together");
         std::wstring preserved;
@@ -4680,13 +4785,13 @@ namespace
         LoadMenuSession(config.Path());
         g_menuOpen.store(true);
         BeginMenuOpening(half);
-        Check(g_menuVisibility.duration == 300, "a fresh opening uses the persisted reset duration");
+        Check(g_menuVisibility.duration == 340, "a fresh opening uses the reset opening duration");
         CommitMenuPage({MenuView(), 0, 0});
         PrepareFixtureBitmap();
         menuOpacity.store(1);
         PresentFixtureBitmap();
         DismissMenu(true);
-        Check(g_menuVisibility.duration == 300, "the fresh close matches the reset opening");
+        Check(g_menuVisibility.duration == 140, "the reset close uses its own shorter duration");
         CloseMenu();
         g_toolkitConfigPath.clear();
         const auto revision = g_settingsRevision.load();
@@ -4858,8 +4963,8 @@ namespace
             g_menuNavigation.Show(Page::Home);
             SetMenuScroll(0);
             CommitMenuPage({MenuView(), 0, 0});
-            const int duration = width == 640 ? 500 : kDefaultMenuDurationMs;
-            g_menuDurationMs = duration;
+            const int duration = width == 640 ? 500 : kDefaultMenuOpenMs;
+            g_menuOpenMs = duration;
             BeginMenuOpening(100);
             PrepareFixtureBitmap();
             const auto late = presentedMenu.Begin();
@@ -4908,7 +5013,7 @@ namespace
             const double reopened = PerformanceTimeMs(presentedMenu.FirstShown().value());
             Check(SampleMenuVisibility(reopened + duration) == 1, "a confirmed reversal can finish opening");
             CloseMenu();
-            g_menuDurationMs = kDefaultMenuDurationMs;
+            g_menuOpenMs = kDefaultMenuOpenMs;
             g_menuOpen.store(true);
             BeginMenuOpening(100);
             CommitMenuPage({MenuView(), 0, 0});
@@ -5105,13 +5210,17 @@ namespace
         const auto previousPath = std::exchange(g_toolkitConfigPath, config.Path());
         LoadMenuSession(config.Path());
         Check(!EffectiveBlur() && g_panelBlur.Effective() == 3 && g_boxBlur.Effective() == 6 &&
-            g_menuDurationMs == 300, "missing menu values use the new defaults");
+            g_menuOpenMs == 340 && g_menuCloseMs == 140, "missing menu values use independent defaults");
         for (const int ms : {0, 500, -1, 501, 300})
         {
             config.Set(L"ClientMenu", L"AnimationDurationMs", std::to_wstring(ms).c_str());
             LoadMenuSession(config.Path());
-            Check(g_menuDurationMs == (ms < 0 || ms > 500 ? 300 : ms), "bounded shared menu duration");
+            const bool invalid = ms < 0 || ms > 500;
+            Check(g_menuOpenMs == (invalid ? 340 : ms) && g_menuCloseMs == (invalid ? 140 : ms),
+                "an explicit valid duration overrides both directions, including zero and the old default");
         }
+        config.Set(L"ClientMenu", L"AnimationDurationMs", nullptr);
+        LoadMenuSession(config.Path());
         config.Set(L"ClientMenu", L"BackgroundBlurStrength", L"3");
         Check(LoadMenuBlur(config.Path()) == 3, "an existing blur strength survives the new default");
         for (const wchar_t* invalid : {L"-1", L"9", L"2.5", L"4px"})
@@ -5637,15 +5746,15 @@ namespace
             DrainMenuKeys(true);
             const auto start = g_menuVisibility.start;
             Check(!g_menuOpen && g_menuKeysPending.empty() && menupresent::drawing &&
-                std::atomic_load(&menupresent::pixels) == bitmap && g_menuVisibility.duration == kDefaultMenuDurationMs &&
+                std::atomic_load(&menupresent::pixels) == bitmap && g_menuVisibility.duration == kDefaultMenuCloseMs &&
                 g_menuNavigation.page == Page::Zoom && g_menuScroll == scroll &&
                 g_displayedPage->offset == offset && g_outgoingPage.has_value() == (offset != 0),
                 "closing before Home paints releases input and retains the exact published Zoom layers");
-            AdvanceMenuClose(start + kDefaultMenuDurationMs / 2);
+            AdvanceMenuClose(start + kDefaultMenuCloseMs / 2);
             PresentFixtureBitmap();
             Check(menuOpacity.load() == .5f && std::atomic_load(&menupresent::pixels) == bitmap,
                 "the last bitmap still fades and scales halfway through close");
-            ReverseMenuClose(start + kDefaultMenuDurationMs / 2);
+            ReverseMenuClose(start + kDefaultMenuCloseMs / 2);
             Check(g_menuOpen && g_pageSlide.from == offset && g_menuNavigation.page == Page::Zoom &&
                 g_menuScroll == scroll && menuOpacity.load() == .5f &&
                 (!offset || g_outgoingPage->view.navigation.page == Page::Home),
@@ -5659,7 +5768,7 @@ namespace
         DrainMenuKeys(true);
         Check(!g_pendingNavigation && !g_menuOpen && menupresent::drawing,
             "closing a queued settings change cancels the destination");
-        AdvanceMenuClose(g_menuVisibility.start + kDefaultMenuDurationMs);
+        AdvanceMenuClose(g_menuVisibility.start + kDefaultMenuCloseMs);
         Check(!menupresent::drawing && !std::atomic_load(&menupresent::pixels) && !g_displayedPage,
             "ordinary close clears the published frame at the end of the fade");
         showZoom(0);
@@ -5799,12 +5908,12 @@ namespace
         Check(g_zoomConfig.transitionDurationMs == 140 && MenuView().values[MenuTransition] == L"14",
             "keyboard editing advances one whole unit from the displayed legacy duration");
         ActivateMenuControl(MenuTransition);
-        ApplyMenuKey('6', true, {});
+        ApplyMenuKey('2', true, {});
         ApplyMenuKey(VK_DECIMAL, true, {});
-        Check(g_menuOpen && g_menuEditing && g_menuEditValue == L"6",
+        Check(g_menuOpen && g_menuEditing && g_menuEditValue == L"2",
             "the menu shortcut types a digit during duration editing and ignores decimal points");
         ApplyMenuKey(VK_RETURN, true, {});
-        Check(g_zoomConfig.transitionDurationMs == 60 && !g_menuEditing, "six units save as 60 ms");
+        Check(g_zoomConfig.transitionDurationMs == 20 && !g_menuEditing, "two units save as 20 ms");
         g_menuOpen.store(false);
         g_menuNavigation.Show(Page::Zoom);
         const auto initial = g_zoomConfig.firstPersonFov;
@@ -5840,8 +5949,8 @@ namespace
         FinishMenuDrag(pressedX + 5);
         const auto releasedAt = g_menuVisibility.start;
         Check(g_menuVisibility.from == .25f && g_pageSlide.from == .1f &&
-            g_menuVisibility.duration == 225 && g_menuVisibility.Linear(releasedAt + 200) < 1 &&
-            g_menuVisibility.Linear(releasedAt + 225) == 1 && g_pageSlide.At(releasedAt + 15) == 0,
+            g_menuVisibility.duration == 255 && g_menuVisibility.Linear(releasedAt + 200) < 1 &&
+            g_menuVisibility.Linear(releasedAt + 255) == 1 && g_pageSlide.At(releasedAt + 15) == 0,
             "release resumes the remaining slide and scale from the displayed position");
         menuOpacity.store(1);
         g_displayedPage.reset();
@@ -5966,7 +6075,7 @@ namespace
     void TestFpsCounterConfig()
     {
         TemporaryToolkitConfig config;
-        Check(fpscounter::LoadSettings(config.Path()).enabled, "FPS counter is enabled by default");
+        Check(!fpscounter::LoadSettings(config.Path()).enabled, "FPS counter is disabled by default");
         Check(fpscounter::LoadSettings(config.Path()).fontSize == 32,
             "missing FPS font size defaults to 32 pixels");
         config.Set(L"FPS_COUNTER", L"ENABLED", L" false ");
@@ -5995,7 +6104,7 @@ namespace
             Check(!fpscounter::LoadSettings(config.Path()).enabled, "invalid FPS counter boolean fails closed");
         }
         config.Set(L"fps_counter", L"enabled", nullptr);
-        Check(fpscounter::LoadSettings(config.Path()).enabled, "removed FPS counter setting uses the enabled default");
+        Check(!fpscounter::LoadSettings(config.Path()).enabled, "removed FPS counter setting uses the disabled default");
 
         TemporaryToolkitConfig utf8Config;
         std::ofstream file(utf8Config.Path(), std::ios::binary);
@@ -6041,6 +6150,10 @@ namespace
         Check(fpscounter::CenterText(mask, 5, 5, size, 1) && size.cx == 3 && size.cy == 4 && mask[6] == pixel &&
             mask[11] == fpscounter::Pixel(255) && mask[0] == fpscounter::Pixel(0),
             "FPS ink is moved to the center of the display area");
+        uint32_t tinted[5 * 5]{255, 255, 255};
+        Check(fpscounter::CenterText(tinted, 5, 5, size, 1, 1, 1, {}, 2, 0xff8800) &&
+            tinted[6] == 0xffff8800 && tinted[7] == 0xffff8800 && tinted[8] == 0xffffffff,
+            "a custom FPS prefix with zero blue preserves the white numeric value");
     }
 
     void TestFpsCounterOverlayLifecycle()
@@ -6093,6 +6206,7 @@ namespace
         sampleReports.store(0);
         drawFailure.store(false);
         const auto firstEvent = g_zoomLogEventCount;
+        config.Set(L"fps_counter", L"enabled", L"true");
         Check(counter.Start(GetModuleHandleW(nullptr), config.Path(), [](const char* event, bool error)
         {
             LogZoomStatus(event, error);
@@ -6101,14 +6215,20 @@ namespace
         }), "counter thread starts");
         counter.Publish(gameWindow, true, false);
         waitFor([&] { return counter.Window() != nullptr; }, "counter creates its independent overlay");
-        waitFor([&] { return counter.Enabled(); }, "counter thread loads its enabled-by-default setting");
+        waitFor([&] { return counter.Enabled(); }, "counter thread loads its saved enabled setting");
         const ULONGLONG noSourceDeadline = GetTickCount64() + 1'100;
         while (GetTickCount64() < noSourceDeadline) Sleep(16);
         Check(!IsWindowVisible(counter.Window()) && counter.Enabled() && sampleReports.load() == 0,
             "active gameplay without a verified frame source stays hidden and never reports an FPS sample");
         config.Set(L"fps_counter", L"enabled", L"false");
         waitFor([&] { return !counter.Enabled(); }, "counter thread reloads disabled without restarting");
+        counter.Publish(gameWindow, true, true, .35f, 0, {}, 0xff8800, true);
+        waitFor([&] { return fpscounter::background.Read(gameWindow).Fits(320, 120); },
+            "FPS preview publishes a client-relative background while disabled");
+        Check(!counter.Enabled() && !fpscounter::background.Read(foregroundWindow).alpha &&
+            !fpscounter::background.Read(gameWindow).Fits(640, 240), "preview does not enable FPS or leak to another target");
         counter.Publish(gameWindow, true, true, .5f, 25.5f);
+        waitFor([&] { return !fpscounter::background.Read(gameWindow).alpha; }, "FOV alone has no FPS blur");
         waitFor([&] { return IsWindowVisible(counter.FovWindow()); }, "Zoom shows FOV independently of FPS");
         counter.Publish(gameWindow, true, true, 1, 25.5f);
         waitFor([&] { return !IsWindowVisible(counter.FovWindow()); }, "a fully open menu hides the FOV counter");
@@ -7845,6 +7965,10 @@ namespace
         for (const auto depth : {0., .25, .5, .75, 1.})
             Check(zoom::motion::ReleaseDuration(float(45 - 35 * depth), 45, 10, 100, 500) == 100 + 400 * depth,
                 "alternate FOV and duration endpoints use the same proportional calculation");
+        Check(zoom::motion::ReleaseDuration(5.1f, 107.4f, 5.1f, 100, 500) == 500 &&
+            zoom::motion::ReleaseDuration(5.1f, 107.4f, 5.1f, 500, 0) == 0 &&
+            zoom::motion::ReleaseDuration(15, 25, 5, 300, 400) == 350,
+            "fractional endpoints are exact even for a zero Out duration");
         using zoom::motion::KeyCurve;
         Check(KeyCurve(.5, 1).progress == .75 && KeyCurve(.5, 10).progress == .9375 &&
             KeyCurve(1, 1).slope == 0 && KeyCurve(1, 10).slope == 0,
@@ -8375,6 +8499,13 @@ namespace
         measure("wheel", 200);
         BeginZoomRestoreTransition(ZoomTimeMs());
         measure("deep release", 300);
+        g_zoomConfig.transitionDurationMs = 500;
+        begin(70, 69.5f);
+        StartZoomPreset(69.5f, ZoomTimeMs());
+        measure("short press travel", 500);
+        BeginZoomRestoreTransition(ZoomTimeMs());
+        measure("short release travel", 500);
+        g_zoomConfig.transitionDurationMs = 200;
         CancelWaitableTimer(timer);
         CloseHandle(timer);
         Check(!g_zoom.active && fixture.Value() == 70, "timed sequence restores the original FOV");

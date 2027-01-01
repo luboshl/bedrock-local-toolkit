@@ -1,5 +1,25 @@
 # Build Diagnostics
 
+## Zoom and menu timing on 1.26.7101.0
+
+In a stationary first-person Creative view at 30°, capture the central 1920 × 960 pixels of a 3840 × 2036 client with DXGI Desktop Duplication. Match the fixed stone wall against scaled copies of the initial frame, masking the crosshair. For each desktop presentation, estimate the angle as `2 × atan(tan(15°) / scale)`. Compare its performance-counter timestamp with the logged key edge. Keep the configured curve and duration fixed and fit only a constant presentation delay per transition.
+
+Ten trials used 500 ms In, 320 ms Out and ease strength 7. Three entry and seven release windows had no accumulated frames from the key edge through the target duration plus 165 ms. In those windows the fitted delay was 51–55 ms and each window's mean absolute angular error was below 0.10°. Other windows included merged desktop updates. The worker timings below include all trials and measure key release to the restoration log, including scheduling and cleanup.
+
+| Preset / minimum | Release from | Calculated release | Worker observation |
+|---|---|---|---|
+| 20° / 10° | 20° | 500 ms | 513 ms |
+| 20° / 10° | 12.61° | 367 ms | 374–413 ms |
+| 20° / 10° | 10° | 320 ms | 333 ms |
+| 25° / 5° | 25° | 500 ms | 506–519 ms |
+| 25° / 5° | 13.75° | 399 ms | 406–416 ms |
+
+Entry completion took 501–512 ms. In the 413 ms outlier, successive wall measurements after release showed approximately 12.6° at 55 ms, 14.8° at 72 ms, 24.0° at 155 ms, 28.8° at 255 ms and 29.97° at 355 ms. The final eased steps are smaller than the measurement resolution. The observations cannot establish an exact endpoint from pixels or cover every native FOV.
+
+One menu cycle showed the first change 118 ms after input and the settled panel at 451 ms. Closing took about 132 ms from the first visible dimming to near-clear. Desktop updates can merge, so these are sampled intervals. On the ground, V toggled crouch and both opening the menu and detaching with F10 restored standing.
+
+## Build profiles
+
 For the resource-pack investigation, see [Pack switching on Bedrock 1.26.7101.0](PackSwitcher.md). It compares the saved selection, effective client stack and rendered textures during live reload and recovery tests.
 
 For the **1.26.7101.0** port, run the standard-library static inspector against the installed executable:

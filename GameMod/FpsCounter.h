@@ -12,6 +12,8 @@
 #include <string>
 #include "ToolkitIni.h"
 #include "ToolkitFont.h"
+#include "ClientMenu.h"
+#include "HudBlur.h"
 
 namespace fpscounter
 {
@@ -28,16 +30,7 @@ namespace fpscounter
         wchar_t value[16]{};
         const DWORD length = GetPrivateProfileStringW(L"fps_counter", L"enabled", L"",
             value, static_cast<DWORD>(std::size(value)), path.c_str());
-        if (length == 0)
-        {
-            wchar_t keys[128]{};
-            const DWORD keyLength = GetPrivateProfileStringW(L"fps_counter", nullptr, L"",
-                keys, static_cast<DWORD>(std::size(keys)), path.c_str());
-            for (const wchar_t* key = keys; key < keys + keyLength; key += lstrlenW(key) + 1)
-                if (_wcsicmp(key, L"enabled") == 0) return false;
-            return true;
-        }
-        if (length >= std::size(value) - 1) return false;
+        if (!length || length >= std::size(value) - 1) return false;
         const std::wstring text(value, length);
         const size_t first = text.find_first_not_of(L" \t\r\n");
         if (first == std::wstring::npos) return false;
@@ -88,7 +81,7 @@ namespace fpscounter
 
     struct Settings
     {
-        bool enabled = true;
+        bool enabled = false;
         int fontSize = kDefaultFontSize;
         Position position{};
     };
@@ -183,7 +176,8 @@ namespace fpscounter
     }
 
     inline bool CenterText(uint32_t* pixels, LONG width, LONG height, SIZE& panel,
-        LONG padding, int samples = 1, LONG vertical = -1, RECT ink = {}, LONG accentStart = LONG_MAX)
+        LONG padding, int samples = 1, LONG vertical = -1, RECT ink = {}, LONG labelEnd = 0,
+        unsigned mainColor = clientmenu::kDefaultMainColor)
     {
         if (IsRectEmpty(&ink)) ink = InkBounds(pixels, width, height);
         if (IsRectEmpty(&ink)) return false;
@@ -207,10 +201,7 @@ namespace fpscounter
                 // opaque instead of blending a supersampled edge into the panel.
                 const BYTE coverage = samples == 1 ? BYTE(total) :
                     BYTE(total * 2 >= 255u * samples * samples ? 255 : 0);
-                auto color = Pixel(coverage);
-                if (ink.left + x * samples >= accentStart)
-                    color = (color & 0xFF0000FF) | ((coverage * 191u / 255u) << 8);
-                pixels[y * width + x] = color;
+                pixels[y * width + x] = Pixel(coverage);
             }
         if (samples > 1)
         {
@@ -218,12 +209,24 @@ namespace fpscounter
             // or row. Crop that empty fringe before applying the same inset.
             const RECT visible = InkBounds(pixels, w, h, width);
             if (IsRectEmpty(&visible)) return false;
+            ink.left += visible.left * samples;
             w = visible.right - visible.left;
             h = visible.bottom - visible.top;
             panel = PanelSize(visible, 1, padding, vertical);
             for (LONG y = 0; y < h; ++y)
                 std::memmove(pixels + y * width, pixels + (y + visible.top) * width + visible.left, w * sizeof(*pixels));
         }
+        // Find the final bounds on the monochrome mask first. An accent
+        // with no blue component must not be mistaken for empty pixels.
+        for (LONG y = 0; y < h; ++y)
+            for (LONG x = 0; x < w && ink.left + x * samples < labelEnd; ++x)
+            {
+                auto& pixel = pixels[y * width + x];
+                const auto channel = [&](unsigned shift) {
+                    return (((mainColor >> shift) & 255) * (pixel & 255) / 255) << shift;
+                };
+                pixel = (pixel & 0xff000000u) | channel(16) | channel(8) | channel(0);
+            }
         for (LONG y = h; y-- > 0;)
             std::memmove(pixels + (vertical + y) * width + padding, pixels + y * width, w * sizeof(*pixels));
 
@@ -261,7 +264,8 @@ namespace fpscounter
 
     template<typename Present>
     inline bool PaintHud(HDC dc, HFONT font, HFONT fpsFont, const RECT& client, const Labels& labels, Present present,
-        UINT dpi = USER_DEFAULT_SCREEN_DPI, Position position = {})
+        UINT dpi = USER_DEFAULT_SCREEN_DPI, Position position = {},
+        unsigned mainColor = clientmenu::kDefaultMainColor)
     {
         if (labels.empty()) return false;
         HGDIOBJ oldFont = SelectObject(dc, font);
@@ -380,7 +384,7 @@ namespace fpscounter
                     const bool measured = GetTextExtentPoint32W(dc, L"FPS:", 4, &prefix) != FALSE;
                     SelectObject(dc, previous);
                     if (!measured || !CenterText(pixels, width, rows, left, fpsX, scale, fpsY, fpsInk,
-                        padding + prefix.cx)) return false;
+                        padding + prefix.cx, mainColor)) return false;
                     return present(PanelRect(client, left.cx, left.cy, dpi, position, both ? &reserved : nullptr),
                         left, pixels, width, false);
                 }
@@ -436,11 +440,14 @@ namespace fpscounter
         }
 
         void Publish(HWND gameWindow, bool showCounter, bool frameSourceReady,
-            float menuOpacity = 0, float currentFov = 0, Position position = {})
+            float menuOpacity = 0, float currentFov = 0, Position position = {},
+            unsigned mainColor = clientmenu::kDefaultMainColor, bool preview = false)
         {
             gameWindow_.store(gameWindow);
             fov_.store(currentFov);
             position_.store(position);
+            mainColor_.store(mainColor);
+            preview_.store(preview);
             frameSource_.store(frameSourceReady);
             alpha_.store(showCounter ? HudAlpha(menuOpacity) : 0);
         }
@@ -556,6 +563,7 @@ namespace fpscounter
             RECT lastClient{};
             RECT fpsPanel{}, fovPanel{};
             Position lastPosition{};
+            unsigned lastColor = 0;
             Labels lastLabel;
             UINT dpi = 0;
             BYTE lastAlpha = 0;
@@ -612,7 +620,7 @@ namespace fpscounter
                 if (settingsTick_) settingsTick_(configPath_);
                 const HWND game = initialGameWindow;
                 const BYTE alpha = alpha_.load();
-                const bool showFps = frameSource_.load() && enabled_.load();
+                const bool showFps = frameSource_.load() && (enabled_.load() || preview_.load());
                 const uint64_t frameCount = frames_.load(std::memory_order_relaxed);
                 if (!showFps)
                 {
@@ -655,7 +663,8 @@ namespace fpscounter
                         return !IsWindowVisible(popup) || !GetWindowRect(popup, &actual) || !EqualRect(&actual, &panel);
                     };
                     const auto position = position_.load();
-                    if (label != lastLabel || alpha != lastAlpha || !EqualRect(&client, &lastClient) ||
+                    const auto mainColor = mainColor_.load();
+                    if (mainColor != lastColor || label != lastLabel || alpha != lastAlpha || !EqualRect(&client, &lastClient) ||
                         position != lastPosition || (!label.fps.empty() && displaced(window, fpsPanel)) ||
                         (!label.fov.empty() && displaced(fovWindow, fovPanel)))
                     {
@@ -668,7 +677,7 @@ namespace fpscounter
                                 BLENDFUNCTION blend{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
                                 return UpdateLayeredWindow(fov ? fovWindow : window, nullptr, &destination, &size,
                                     dc, &source, 0, &blend, ULW_ALPHA) != FALSE;
-                            }, dpi, position);
+                            }, dpi, position, mainColor);
                         if (!drawn)
                         {
                             if (!drawFailureReported)
@@ -678,10 +687,12 @@ namespace fpscounter
                             }
                             ShowWindow(window, SW_HIDE);
                             ShowWindow(fovWindow, SW_HIDE);
+                            background.Set({});
                             lastClient = {};
                             continue;
                         }
                         lastLabel = label;
+                        lastColor = mainColor;
                         lastPosition = position;
                         lastAlpha = alpha;
                         lastClient = client;
@@ -695,13 +706,20 @@ namespace fpscounter
                     };
                     show(window, !label.fps.empty());
                     show(fovWindow, !label.fov.empty());
+                    RECT local = fpsPanel;
+                    OffsetRect(&local, -origin.x, -origin.y);
+                    background.Set(!label.fps.empty() && IsWindowVisible(window) ?
+                        Background{game, client.right - client.left, client.bottom - client.top, local, alpha} :
+                        Background{});
                 }
                 else
                 {
+                    background.Set({});
                     ShowWindow(window, SW_HIDE);
                     ShowWindow(fovWindow, SW_HIDE);
                 }
             }
+            background.Set({});
             enabled_.store(false);
             if (window != nullptr) DestroyWindow(window);
             DestroyWindow(fovWindow);
@@ -727,6 +745,8 @@ namespace fpscounter
         SettingsPoll settingsPoll_ = nullptr;
         SettingsPoll settingsTick_ = nullptr;
         std::atomic<bool> pollRequested_{false};
+        std::atomic<unsigned> mainColor_{clientmenu::kDefaultMainColor};
+        std::atomic<bool> preview_{false};
         std::atomic<bool> enabled_{false};
         std::atomic<bool> frameSource_{false};
         std::atomic<BYTE> alpha_{0};

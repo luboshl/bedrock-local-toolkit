@@ -327,6 +327,40 @@ namespace packs::native
             L"," + std::to_wstring(key.version[2]) + L"]";
     }
 
+    // Opening Global Resources can reformat the existing file before the
+    // user makes a move. Ignore only JSON whitespace outside string literals.
+    // Keep every token (including escapes, key order and unknown metadata).
+    inline std::string SelectionTokens(const std::string& bytes)
+    {
+        std::string tokens;
+        tokens.reserve(bytes.size());
+        bool quoted = false, escaped = false;
+        for (char c : bytes)
+        {
+            if (!quoted && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) continue;
+            tokens.push_back(c);
+            if (escaped) escaped = false;
+            else if (quoted && c == '\\') escaped = true;
+            else if (c == '"') quoted = !quoted;
+        }
+        return tokens;
+    }
+
+    inline void RefreshFormatting(packs::Selection& selection)
+    {
+        if (!selection.original) return; // A missing file still requires CREATE_NEW.
+        packs::Selection current;
+        current.file = selection.file;
+        ReadSelection(current);
+        if (selection.profile != current.profile || !(current.source == selection.source) || !current.original ||
+            (selection.original != current.original &&
+                SelectionTokens(*selection.original) != SelectionTokens(*current.original)))
+            throw ScanError{};
+        // SaveSnapshot parses the updated bytes again. Both inventory scans
+        // and the final locked comparison still require this exact generation.
+        selection.original = std::move(current.original);
+    }
+
     inline SavedSelection SaveSnapshot(const Text& roaming, const Text& options, const packs::Selection& baseline,
         Snapshot snapshot, bool (*cancelled)())
     {

@@ -111,7 +111,11 @@ namespace
         view.values[CurrentFov] = L"70";
 #endif
 #ifdef VISUAL_PAGE_LAYERS
+#ifdef VISUAL_HUD_BLUR
+        view.values[OpenKey] = L"2";
+#else
         view.values[OpenKey] = L"6";
+#endif
 #ifdef VISUAL_ICON_MENU
         view.enabled[BlurEnabled] = true;
 #else
@@ -181,6 +185,9 @@ namespace
     void CompositeHud(Pixels& image, Canvas size, bool showFps, float fov, int fontSize, UINT dpi = 96
 #ifdef VISUAL_PAGE_LAYERS
         , fpscounter::Position position = {}, bool preview = false, bool closing = false
+#ifdef VISUAL_HUD_BLUR
+        , WarpSurface* surface = nullptr, const std::shared_ptr<const MenuPixels>& menu = {}
+#endif
 #endif
         )
     {
@@ -213,8 +220,26 @@ namespace
 #else
         const bool drawn = font && fpscounter::PaintHud(dc, font, {0, 0, size.width, size.height},
 #endif
-            fpscounter::HudLabel(showFps, fontSize == 48 ? 1000 : 60, fov), [&](RECT panel, SIZE bounds, const uint32_t* pixels, LONG pitch, auto...)
+            fpscounter::HudLabel(showFps, fontSize == 48 ? 1000 : 60, fov), [&](RECT panel, SIZE bounds, const uint32_t* pixels, LONG pitch,
+#ifdef VISUAL_HUD_BLUR
+                bool isFov)
+#else
+                auto...)
+#endif
             {
+#ifdef VISUAL_HUD_BLUR
+                if (!isFov && surface)
+                {
+                    const fpscounter::Background region{nullptr, size.width, size.height, panel, alpha};
+                    Require(region.Fits(size.width, size.height), "FPS blur must fit the current client");
+                    const auto blurred = surface->Render(menu, {}, 0, true, nullptr, 0, false, {}, region);
+                    for (int y = panel.top; y < panel.bottom; ++y)
+                    {
+                        const auto offset = (y * size.width + panel.left) * 4;
+                        std::copy_n(blurred.begin() + offset, bounds.cx * 4, image.begin() + offset);
+                    }
+                }
+#endif
                 for (int y = 0; y < bounds.cy; ++y)
                     for (int x = 0; x < bounds.cx; ++x)
                     {
@@ -230,6 +255,9 @@ namespace
             , dpi
 #ifdef VISUAL_PAGE_LAYERS
             , position
+#ifdef VISUAL_HUD_BLUR
+            , preview ? 0xff8800 : kDefaultMainColor
+#endif
 #endif
 #endif
             );
@@ -413,7 +441,13 @@ namespace
     {
         const auto [width, height] = size;
 #ifdef VISUAL_GRID_MOTION
+#ifdef VISUAL_HUD_BLUR
+        constexpr int openingMs = kDefaultMenuOpenMs;
+        constexpr int closingMs = kDefaultMenuCloseMs;
+#else
         constexpr int openingMs = kDefaultMenuDurationMs;
+        constexpr int closingMs = openingMs;
+#endif
         const bool defaults = blur < 0 && scene != L"boxes-only" && scene != L"menu-only" && scene != L"background-only";
 #elif defined(VISUAL_ICON_MENU)
         constexpr int openingMs = 340;
@@ -456,12 +490,17 @@ namespace
                 for (int n : {34,37}) user.face[n] = hair[(i+2) % 5];
                 user.face[51] = user.face[52] = 0xFFAE6556;
             }
+#ifdef VISUAL_HUD_BLUR
+            settings.blur = defaults ? settings.blur : blur;
+            auto panel = tablist::Paint(list, settings, painter.PixelFont(), width, height, 0xff8800);
+#else
             auto panel = tablist::Paint(list, settings, painter.PixelFont(), width, height);
+#endif
             Require(panel && panel->width <= UINT(width) && panel->height <= UINT(height), "Tab List bounds");
             return surface.Render({}, {}, 0, false, nullptr, 0, false, panel);
         }
 #endif
-#ifdef VISUAL_ANGULAR_FOV
+#if defined(VISUAL_ANGULAR_FOV) && !defined(VISUAL_HUD_BLUR)
         home.values[MenuAutoReq] = L"Exact queue unavailable";
 #endif
 #ifdef VISUAL_SNEAK
@@ -624,13 +663,21 @@ namespace
             SwitchMotion motion;
             motion.Sample(view, 0);
             view.enabled[MenuPacks] = true;
+#ifndef VISUAL_HUD_BLUR
             view.values[MenuPacks] = L"Use Global Resources";
+#endif
             motion.Sample(view, 0);
             motion.Sample(view, t * 120);
         }
         if (scene == L"packs-invalid")
         {
+#ifdef VISUAL_HUD_BLUR
+            view.enabled[MenuAutoReq] = true;
+            view.toast = L"Auto RQ saved. Exact Hive queue unavailable on this build";
+            view.toastOpacity = 1;
+#else
             view.values[MenuPacks] = L"Save unconfirmed";
+#endif
         }
 #endif
 #ifdef VISUAL_MAIN_COLOR
@@ -665,7 +712,14 @@ namespace
 #ifdef VISUAL_LAYERED_BLUR
             hit(bottom, ResetSettings);
 #endif
+#ifdef VISUAL_HUD_BLUR
+            view.values[TabKey] = L"Y";
+            view.values[TabBlur] = std::to_wstring(std::lround(8 * t));
+            view.progress[TabBlur] = t;
+            view.mainColor = 0xff8800;
+#else
             view.values[TabKey] = L"TAB";
+#endif
             view.values[TabScale] = L"100";
             view.values[TabX] = L"50";
             view.values[TabY] = L"4";
@@ -786,6 +840,9 @@ namespace
             }
         }
 #endif
+#ifdef VISUAL_HUD_BLUR
+        if (scene == L"fps-position") view.mainColor = 0xff8800;
+#endif
         auto menu = std::make_shared<MenuPixels>();
         menu->width = width;
         menu->height = height;
@@ -812,6 +869,16 @@ namespace
         }
         const auto sampled = GridLayout(Layout(width, height, view.navigation, scroll), view);
         menu->SetBlurMasks(sampled, view);
+#ifdef VISUAL_HUD_BLUR
+        if (scene == L"tab-settings")
+        {
+            tablist::Settings settings;
+            settings.blur = int(std::lround(8 * t));
+            menu->preview = tablist::Preview(settings, painter.PixelFont(), width, height, view.mainColor, sampled.panel.X);
+            Require(menu->preview && menu->preview->x >= sampled.panel.GetRight() &&
+                menu->preview->blur == settings.blur, "Tab List preview must fit beside the settings");
+        }
+#endif
 #else
         if (scene == L"close" || scene == L"hud-close") menu->frozen.value.store(1);
 #ifdef VISUAL_ORIGINAL_AVATAR
@@ -981,7 +1048,7 @@ namespace
         {
             const bool opening = scene == L"open" || scene == L"open-press" || scene == L"hud-open";
 #ifdef VISUAL_GRID_MOTION
-            Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, openingMs};
+            Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? double(openingMs) : double(closingMs)};
 #else
             Motion visibility{opening ? 0.f : 1.f, opening ? 1.f : 0.f, 0, opening ? openingMs : 140.};
 #endif
@@ -1114,8 +1181,20 @@ namespace
         auto image = surface.Render(menu);
 #ifdef VISUAL_FOV
 #ifdef VISUAL_PAGE_LAYERS
+#ifdef VISUAL_HUD_BLUR
+        if (scene == L"fps-position") CompositeHud(image, size, true, 70, 32, 96, {percent, percent}, true, false, &surface, menu);
+        else if (hud)
+        {
+            const bool large = scene == L"hud-large", dpi = scene == L"hud-dpi";
+            CompositeHud(image, size, scene != L"fov-only", large ? 107.4f : dpi ? 70.f : scene == L"fps-only" ? 0.f : 25.5f,
+                large ? fpscounter::kMaximumFontSize : dpi ? 31 : fpscounter::kDefaultFontSize,
+                large || dpi ? 144 : 96, {}, false, scene == L"hud-close", &surface, menu);
+        }
+#else
         if (scene == L"fps-position") CompositeHud(image, size, true, 70, 32, 96, {percent, percent}, true);
 #endif
+#endif
+#ifndef VISUAL_HUD_BLUR
         if (scene == L"hud-dpi") CompositeHud(image, size, true, 70, 31, 144);
         else if (scene == L"hud-large") CompositeHud(image, size, true, 107.4f, fpscounter::kMaximumFontSize, 144);
         else if (scene == L"fps-only") CompositeHud(image, size, true, 0, fpscounter::kDefaultFontSize);
@@ -1124,6 +1203,7 @@ namespace
             , 96, {}, false, scene == L"hud-close"
 #endif
             );
+#endif
 #endif
         return image;
     }

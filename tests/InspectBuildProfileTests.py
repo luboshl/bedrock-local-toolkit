@@ -89,6 +89,12 @@ class BuildComparisonTests(unittest.TestCase):
             0x105DBD88: struct.pack("<Q", 0x147984220),
             0x1034C560: struct.pack("<Q", 0x1412C4FE0),
             0x10865E83: b"onResumeWaitReloadTexturesAtlas\0",
+            0x12CA0E9: bytes.fromhex("b8 01 00 00 00 48 83 c4 28 c3"),
+            0x12CA265: bytes.fromhex("b8 01 00 00 00 48 83 c4 40 5f 5e 5d c3"),
+            0x12CA38E: bytes.fromhex("b8 01 00 00 00 48 83 c4 68 c3"),
+            0x12CA536: bytes.fromhex("b8 01 00 00 00 48 83 c4 28 c3"),
+            0x12CA6F0: bytes.fromhex("b8 01 00 00 00 48 83 c4 40 5b 5f 5e 41 5e 5d c3"),
+            0x12CA8B8: bytes.fromhex("b8 01 00 00 00 48 83 c4 48 5b 5f 5e 5d c3"),
         }
 
         def matches():

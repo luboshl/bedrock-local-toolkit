@@ -123,8 +123,9 @@ try
     var path = Path.Combine(directory.FullName, "bedrock-toolkit.ini");
     var defaults = ToolkitSettings.Load(path);
     Check(defaults.Validate() && !defaults.AllowUnsupportedVersion, "missing INI uses strict defaults");
-    Check(Find(defaults.ShortcutsFields, "ClientMenu").Value == "6" &&
-          Find(defaults.ShortcutsFields, "TabList").Value == "TAB" &&
+    Check(Find(defaults.ShortcutsFields, "ClientMenu").Value == "2" &&
+          Find(defaults.ShortcutsFields, "TabList").Value == "Y" &&
+          Find(defaults.FpsFields, "enabled").Checked == false &&
           Find(defaults.ZoomFields, "EaseOutStrength").Value == "7" &&
           Find(defaults.FpsFields, "x_position").Value == "0" && Find(defaults.FpsFields, "y_position").Value == "0",
           "fresh menu shortcut, easing and HUD positions");
@@ -158,10 +159,16 @@ try
           Find(savedDefaults.FpsFields, "y_position").Value == "37", "new values survive a round trip");
     File.WriteAllText(path, "[Shortcuts]\nClientMenu=Tab\n");
     var legacyTab = ToolkitSettings.Load(path);
-    Check(legacyTab.Validate() && Find(legacyTab.ShortcutsFields, "TabList").Value == "F4",
+    Check(legacyTab.Validate() && Find(legacyTab.ShortcutsFields, "TabList").Value == "Y",
         "legacy shortcuts keep their Tab binding");
     Find(legacyTab.ShortcutsFields, "TabList").Value = "tab";
     Check(!legacyTab.Validate(), "Tab List rejects a duplicate shortcut");
+    File.WriteAllText(path, "[Shortcuts]\nToggleSneak=Y\nZoom=2\n");
+    var reassigned = ToolkitSettings.Load(path);
+    Check(reassigned.Validate() && Find(reassigned.ShortcutsFields, "TabList").Value == "TAB" &&
+          Find(reassigned.ShortcutsFields, "ClientMenu").Value == "6", "implicit shortcuts respect saved keys");
+    File.WriteAllText(path, "[TabList]\nBlurStrength=9\n");
+    Check(!ToolkitSettings.Load(path).Validate(), "Tab List rejects excessive blur");
     File.WriteAllText(path, "[TabList]\nRowsPerColumn=9\n");
     Check(!ToolkitSettings.Load(path).Validate(), "Tab List cannot exceed eight rows");
     File.WriteAllText(path, "[TabList]\nRowsPerColumn=1\nScale=200\nAvatarSize=64\nShowAvatars=false\n");
@@ -172,7 +179,7 @@ try
         "obsolete mode is ignored and legacy shortcuts reserve a free Custom Key");
     Find(legacyShortcuts.ShortcutsFields, "ToggleSneak").Value = "v";
     Check(!legacyShortcuts.Validate(), "Custom Key conflicts are rejected");
-    File.WriteAllText(path, "[Shortcuts]\nZoom=6\n");
+    File.WriteAllText(path, "[Shortcuts]\nZoom=6\nSafeDetach=2\n");
     Check(Find(ToolkitSettings.Load(path).ShortcutsFields, "ClientMenu").Value == "K",
           "legacy implicit menu binding does not steal an existing 6");
 
@@ -218,12 +225,12 @@ try
     zoomKey.Value = "f07";
     Check(!settings.Validate() && zoomKey.Error.Length > 0 && nametagKey.Error.Length > 0,
         "aliases for the same virtual key produce feedback on both fields");
-    zoomKey.Value = "6";
+    zoomKey.Value = "2";
     var menu = Find(settings.ShortcutsFields, "ClientMenu");
-    Check(menu.Value == "6" && !settings.Validate() && menu.Error.Length > 0, "6 conflicts with the default menu key");
+    Check(menu.Value == "2" && !settings.Validate() && menu.Error.Length > 0, "2 conflicts with the default menu key");
     menu.Value = "J";
-    Check(settings.Validate(), "6 can be used after rebinding Client Menu");
-    menu.Value = "6";
+    Check(settings.Validate(), "2 can be used after rebinding Client Menu");
+    menu.Value = "2";
     zoomKey.Value = "C";
     Find(settings.FpsFields, "font_size").Value = "36";
     File.AppendAllText(path, "\nExternal=kept", iniEncoding);

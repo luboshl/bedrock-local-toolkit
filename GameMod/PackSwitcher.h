@@ -1,6 +1,6 @@
 #pragma once
 
-#include "PackSwitcherProfile.h"
+#include "NativePackSettings.h"
 #include <atomic>
 
 namespace packs
@@ -121,10 +121,10 @@ namespace packs
             {
                 return reinterpret_cast<bool(*)(uintptr_t)>(base + 0x12515A0)(game);
             }
-            static Phase Dispatch(Runtime& runtime, uintptr_t base, uintptr_t game, uintptr_t manager, const char*& reason)
+            static Phase Dispatch(Runtime& runtime, uintptr_t base, const Request& op, const char*& reason)
             {
-                if (!runtime.PrepareGraphics(base, game, reason)) return Phase::Refused;
-                if (!runtime.Reload(base, game, manager, reason))
+                if (!runtime.PrepareGraphics(base, op.game, reason)) return Phase::Refused;
+                if (!runtime.Reload(base, op, reason))
                 {
                     runtime.disabled = true;
                     return Phase::Failed;
@@ -192,8 +192,64 @@ namespace packs
             }
         }
 
-        bool Reload(uintptr_t base, uintptr_t game, uintptr_t manager, const char*& reason)
+        // The supported game has one recovery entry for the complete sequence.
+        // A changed owner or an unexpected return gives no authority to finish
+        // on a replacement object or run a full resume on a partial suspension.
+        template<class Steps>
+        bool SuspendAndResume(Steps& steps, const char*& reason)
         {
+            for (const auto& step : profile::stages)
+            {
+                reason = "packs-suspend-owner-lost";
+                if (!steps.Verified()) return false;
+                reason = "packs-suspend-unexpected-result";
+                if (!steps.Suspend(step.method)) return false;
+            }
+            reason = "packs-resume-owner-lost";
+            if (!steps.Verified()) return false;
+            reason = "packs-resume-failed";
+            return steps.Resume();
+        }
+
+        struct GraphicsSteps
+        {
+            Runtime& runtime;
+            uintptr_t base, manager, loader;
+            native::Session session;
+
+            bool Verified() const
+            {
+                const auto game = session.game;
+                return profile::Matches(base) && session.Current() &&
+                    Pointer(game + 0x90) == base + 0x10347940 &&
+                    Pointer(game + 0xC0) == runtime.listener.original &&
+                    Pointer(game + 0x230) == manager && Pointer(game + 0x6A8) == loader &&
+                    Pointer(game + 0x188) == runtime.device && Pointer(runtime.device) == runtime.platform.original;
+            }
+            bool Suspend(uintptr_t method) const
+            {
+                Capture receiver{0, session.game};
+                return reinterpret_cast<bool(*)(Capture*)>(base + method)(&receiver);
+            }
+            bool Resume() const
+            {
+                // The platform decision is synchronous during queue construction.
+                // Every queued callback and its receiver belong to Minecraft.
+                if (!runtime.platform.Exchange(runtime.device, true)) return false;
+                bool restored = false;
+                __try { reinterpret_cast<void(*)(uintptr_t)>(base + 0x121C380)(session.game + 0x90); }
+                __finally { restored = runtime.platform.Exchange(runtime.device, false); }
+                return restored;
+            }
+        };
+
+        bool Reload(uintptr_t base, const Request& op, const char*& reason)
+        {
+            reason = "packs-graphics-owner-lost";
+            const auto game = op.game, manager = op.manager;
+            GraphicsSteps steps{*this, base, manager, Pointer(game + 0x6A8), {}};
+            if (!steps.loader || !steps.session.Read(game) || steps.session.client != op.client ||
+                !steps.Verified()) return false;
             reason = "packs-composition-failed";
             auto quiet = reinterpret_cast<volatile char*>(manager + 0x188);
             if (!listener.Exchange(game + 0xC0, true)) return false;
@@ -212,18 +268,7 @@ namespace packs
             }
             if (!restored || quiet[1] || quiet[2] != 1) return false;
 
-            reason = "packs-suspend-failed";
-            Capture receiver{0, game};
-            for (const auto& step : profile::stages)
-                if (!reinterpret_cast<bool(*)(Capture*)>(base + step.method)(&receiver)) return false;
-
-            // The platform decision is synchronous during queue construction.
-            // Every queued callback and its receiver belong to Minecraft.
-            reason = "packs-resume-failed";
-            if (!platform.Exchange(device, true)) return false;
-            __try { reinterpret_cast<void(*)(uintptr_t)>(base + 0x121C380)(game + 0x90); }
-            __finally { restored = platform.Exchange(device, false); }
-            return restored;
+            return SuspendAndResume(steps, reason);
         }
 
         struct ResumeSteps
@@ -329,9 +374,13 @@ namespace packs
                     reason = "packs-renderer-busy";
                     return Phase::Written;
                 }
-                const auto dispatched = Access::Dispatch(*this, base, game, manager, reason);
+                const auto dispatched = Access::Dispatch(*this, base, op, reason);
                 if (dispatched != Phase::Resuming) return dispatched;
-                op.began = false;
+                // Resume can enter state 2 synchronously and return to idle
+                // before the next game update. State 3 alone proves nothing.
+                unsigned state{};
+                op.began = Pointer(game + 0x230) == manager &&
+                    nametag::Read(game + 0x2DC, &state, sizeof(state)) && state == 2;
                 op.atlasLoader = 0;
                 op.started = GetTickCount64();
                 reason = "packs-resume-queued";

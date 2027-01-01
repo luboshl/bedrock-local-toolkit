@@ -26,9 +26,10 @@ internal sealed class ToolkitSettings
         DiagnosticsEnabled = bool.TryParse(document.Get("Diagnostics", "Enabled"), out var diagnostics) && diagnostics;
 
         AddShortcut("Zoom (hold)", "Zoom", "T");
-        var legacySix = new[] { "Zoom", "Nametag", "AlwaysDay", "FullBright", "SafeDetach" }
-            .Any(key => document.Get(Shortcuts, key)?.Trim() == "6");
-        AddShortcut("Client Menu Key", "ClientMenu", legacySix ? "K" : "6");
+        var assigned = new[] { "Zoom", "Nametag", "AlwaysDay", "FullBright", "SafeDetach", "ToggleSneak", "TabList" }
+            .Select(key => document.Get(Shortcuts, key)?.Trim().ToUpperInvariant()).ToArray();
+        AddShortcut("Client Menu Key", "ClientMenu", assigned.Contains("2") ?
+            (assigned.Contains("6") ? "K" : "6") : "2");
         AddShortcut("Nametag", "Nametag", "F7");
         AddShortcut("Always day", "AlwaysDay", "F6");
         AddShortcut("Full Bright", "FullBright", "F8");
@@ -37,7 +38,7 @@ internal sealed class ToolkitSettings
         var sneakDefault = "VBNMJHG".Select(key => key.ToString())
             .First(candidate => !ShortcutsFields.Any(field => field.Normalized == candidate));
         AddShortcut("Toggle Sneak (Custom Key)", "ToggleSneak", sneakDefault);
-        var tabDefault = new[] { "TAB", "F4", "F5", "F9", "F11", "F12", "F13", "F14" }
+        var tabDefault = new[] { "Y", "TAB", "F4", "F5", "F9", "F11", "F12", "F13", "F14" }
             .First(candidate => !ShortcutsFields.Any(field => field.Normalized == candidate));
         AddShortcut("Tab List (hold)", "TabList", tabDefault);
 
@@ -72,7 +73,7 @@ internal sealed class ToolkitSettings
         Add(Zoom, "CameraSmoothingStrength", "Camera smoothing (1–10)", "5", NumberInRange(1, 10));
         Add("nametag", "show_when_hud_hidden", "Show your nametag when the HUD is hidden", "true",
             NormalizeBoolean, toggle: true);
-        Add(Fps, "enabled", "Show FPS counter", "true", NormalizeBoolean, toggle: true, invalidFallback: "false");
+        Add(Fps, "enabled", "Show FPS counter", "false", NormalizeBoolean, toggle: true, invalidFallback: "false");
         Add(Fps, "font_size", "FPS font size (12–48 DIP)", "32", IntegerInRange(12, 48), invalidFallback: "32");
         Add(Fps, "x_position", "FPS X position (0–100%)", "0", IntegerInRange(0, 100), invalidFallback: "0");
         Add(Fps, "y_position", "FPS Y position (0–100%)", "0", IntegerInRange(0, 100), invalidFallback: "0");
@@ -81,6 +82,7 @@ internal sealed class ToolkitSettings
         Add(TabList, "X", "Tab List X position (0–100%)", "50", IntegerInRange(0, 100));
         Add(TabList, "Y", "Tab List Y position (0–100%)", "4", IntegerInRange(0, 100));
         Add(TabList, "Opacity", "Tab List opacity (0–100%)", "70", IntegerInRange(0, 100));
+        Add(TabList, "BlurStrength", "Tab List blur (0–8)", "3", IntegerInRange(0, 8));
         Add(TabList, "TextSize", "Tab List text size (12–48)", "24", IntegerInRange(12, 48));
         Add(TabList, "AvatarSize", "Tab List avatar size (12–64)", "27", IntegerInRange(12, 64));
         Add(TabList, "RowsPerColumn", "Tab List rows per column (1–8)", "8", IntegerInRange(1, 8));

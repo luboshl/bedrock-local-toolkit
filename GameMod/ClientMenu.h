@@ -11,7 +11,8 @@ namespace clientmenu
     constexpr int kDefaultBlur = 0;
     constexpr int kDefaultPanelBlur = 3;
     constexpr int kDefaultBoxBlur = 6;
-    constexpr int kDefaultMenuDurationMs = 300;
+    constexpr int kDefaultMenuOpenMs = 340;
+    constexpr int kDefaultMenuCloseMs = 140;
     constexpr int kNoticeBlur = 3;
     constexpr int kMaxBlur = 8;
 
@@ -201,7 +202,7 @@ namespace clientmenu
         ActivationKey, MenuFirstFov, MenuThirdFov, MenuMinimumFov, MenuInEnabled, MenuTransition, MenuOutEnabled, MenuZoomOutDuration,
         MenuSensitivity30, MenuSensitivity1, MenuSmoothing, MenuSmoothingStrength, MenuEaseOut, MenuEaseStrength, MenuShowCurrentFov, MenuNametagHud, MenuFpsSize, MenuFpsX, MenuFpsY,
         OpenKey, BlurEnabled, MainColor, UseCustomKey, SneakKey, AutoReqEnabled, RequeueDelay,
-        TabKey, TabScale, TabX, TabY, TabOpacity, TabText, TabAvatars, TabAvatar, TabRows, TabTitle, TabCount, BlurStrength,
+        TabKey, TabScale, TabX, TabY, TabOpacity, TabBlur, TabText, TabAvatars, TabAvatar, TabRows, TabTitle, TabCount, BlurStrength,
         PanelEnabled, PanelStrength, BoxEnabled, BoxStrength, ResetSettings
     };
 
@@ -209,7 +210,7 @@ namespace clientmenu
     {
         static const std::vector<Control> home{Avatar, MenuDay, MenuAutoReq, MenuFps, MenuBright, MenuNametag, MenuPacks, MenuTabList, MenuSneak, MenuZoom};
         static const std::vector<Control> favorites{};
-        static const std::vector<Control> tabList{Avatar, TabKey, TabScale, TabX, TabY, TabOpacity,
+        static const std::vector<Control> tabList{Avatar, TabKey, TabScale, TabX, TabY, TabOpacity, TabBlur,
             TabText, TabAvatars, TabAvatar, TabRows, TabTitle, TabCount, ResetSettings};
         static const std::vector<Control> autoReq{Avatar, AutoReqEnabled, RequeueDelay, ResetSettings};
         static const std::vector<Control> sneak{Avatar, UseCustomKey, SneakKey, ResetSettings};
@@ -414,7 +415,7 @@ namespace clientmenu
             L"30 FOV Sensitivity", L"1 FOV Sensitivity", L"Camera smoothing switch", L"Camera smoothing", L"Ease out", L"Ease out", L"Show current FOV",
             L"Show when HUD hidden", L"Font size", L"X position", L"Y position", L"Client Menu Key", L"Background Blur", L"Main Color", L"Use Custom Key", L"Custom Key",
             L"Auto RQ (The Hive)", L"Requeue delay (s)",
-            L"Activation key", L"Scale (%)", L"X position", L"Y position", L"Background opacity (%)",
+            L"Activation key", L"Scale (%)", L"X position", L"Y position", L"Background opacity (%)", L"Background blur",
             L"Text size", L"Show avatars", L"Avatar size", L"Rows per column", L"Show server title", L"Show player count",
             L"Background Blur",
             L"Menu Blur", L"Menu Blur", L"Box Blur", L"Box Blur", L"Reset Settings"

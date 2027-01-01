@@ -1045,6 +1045,47 @@ namespace autoreq::profile
         }
     };
 
+    inline bool ActiveLevel(const Handler& active, uintptr_t& level, uintptr_t& levelGuard)
+    {
+        uintptr_t guard = 0, source = 0;
+        uint8_t ready = 0;
+        return Field(active.owner, 0x28, ready) && ready == 1 && Live(active.owner, 0x30, guard) &&
+            Field(active.owner, 0x40, level) && screens::Type(level, kLevelTableRva) &&
+            Live(level, 8, levelGuard) && guard == levelGuard &&
+            Live(active.handler, 0xB8, guard) && guard == levelGuard &&
+            Field(active.handler, 0xC8, source) && source == level &&
+            Field(level, 0x238, ready) && ready == 1;
+    }
+
+    // Stack-only, for one roster refresh. Keep connection evidence private and
+    // expose only the verdict for the level whose player map was copied.
+    class RosterHiveCheck
+    {
+        uintptr_t client, game = 0, level = 0, guard = 0;
+        Connection before;
+        Handler first;
+        bool matched = false;
+
+    public:
+        RosterHiveCheck(uintptr_t current, bool verifiedProfile) : client(current)
+        {
+            matched = verifiedProfile && Field(client, screens::kClientGameOffset, game) &&
+                Connected(client, game, before) && !before.local &&
+                Sample(client, first, true) == Evidence::SessionMatched && ActiveLevel(first, level, guard);
+        }
+
+        bool Verified(uintptr_t rosterLevel, uintptr_t rosterGuard) const
+        {
+            Connection after;
+            Handler second;
+            uintptr_t current = 0, lifetime = 0;
+            return matched && level == rosterLevel && guard == rosterGuard &&
+                Sample(client, second, true) == Evidence::SessionMatched && first.Same(second) &&
+                ActiveLevel(second, current, lifetime) && current == level && lifetime == guard &&
+                Connected(client, game, after) && !after.local && before.attempt == after.attempt;
+        }
+    };
+
     struct RequestOwner
     {
         uintptr_t clientGuard = 0, instanceGuard = 0, service = 0, provider = 0;
@@ -1052,8 +1093,7 @@ namespace autoreq::profile
 
         RequestState Read(uintptr_t client, const Handler& active)
         {
-            uintptr_t back = 0, source = 0, guard = 0;
-            uint8_t ready = 0;
+            uintptr_t back = 0, source = 0;
             if (!Live(client, 8, clientGuard) || !Live(active.instance, 8, instanceGuard) ||
                 !Field(active.instance, 0xD8, service) || !screens::Type(service, kServiceTableRva) ||
                 !Field(active.handler, 0xB0, source) || source != service)
@@ -1061,12 +1101,7 @@ namespace autoreq::profile
             if (!Field(active.instance, 0xD0, provider) || !screens::Type(provider, kProviderTableRva) ||
                 !Field(service, 8, source) || source != provider || !Field(provider, 8, back) || back != active.instance ||
                 !Field(back, 0xE0, source) || source != active.owner) return RequestState::Service;
-            if (!Field(active.owner, 0x28, ready) || ready != 1 || !Live(active.owner, 0x30, guard) ||
-                !Field(active.owner, 0x40, level) || !screens::Type(level, kLevelTableRva) ||
-                !Live(level, 8, levelGuard) || guard != levelGuard ||
-                !Live(active.handler, 0xB8, guard) || guard != levelGuard ||
-                !Field(active.handler, 0xC8, source) || source != level ||
-                !Field(level, 0x238, ready) || ready != 1) return RequestState::Provider;
+            if (!ActiveLevel(active, level, levelGuard)) return RequestState::Provider;
             // Do not dereference the sender or call a shared network method.
             if (!Live(level, 0x28, senderGuard) || !Field(level, 0x38, sender) || !sender) return RequestState::Level;
             return RequestState::Sender;

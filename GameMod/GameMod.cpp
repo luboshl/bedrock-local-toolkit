@@ -7901,7 +7901,13 @@ namespace
             RECT client{};
             if (!GetClientRect(game, &client)) return Hide();
             Refresh(client.right, client.bottom,
-                [&](tablist::List& data, auto valid) { return tablist::Snapshot(settings, data, valid); },
+                [&](tablist::List& data, auto valid) {
+                    const auto player = screens::client.load();
+                    const autoreq::profile::RosterHiveCheck hive(player,
+                        settings.title && g_autoReqExactBuild && autoreq::profile::Matches(g_gameModuleBase));
+                    return tablist::Snapshot(player, settings, data, valid,
+                        [&](uintptr_t level, uintptr_t guard) { return hive.Verified(level, guard); });
+                },
                 [&](const tablist::List& data) {
                     return tablist::Paint(data, settings, g_menuPainter.PixelFont(), client.right, client.bottom, g_mainColor);
                 },

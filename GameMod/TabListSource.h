@@ -189,8 +189,8 @@ namespace tablist
 
     // A join or leave can race either traversal. Retry once within this refresh,
     // but never carry a sample across changes of world, player or screen.
-    template<class Copy, class Current>
-    bool StableSnapshot(uintptr_t client, List& output, Copy copy, Current current)
+    template<class Copy, class Current, class VerifiedHive>
+    bool StableSnapshot(uintptr_t client, List& output, Copy copy, Current current, VerifiedHive verifiedHive)
     {
         Source before;
         if (!before.Open(client)) return false;
@@ -211,6 +211,8 @@ namespace tablist
             if (!after.Open(client) || !middle.SameOwner(after) || !current()) return false;
             if (checked && middle.count == after.count && sample == check)
             {
+                // Compare native titles first, even on a verified server.
+                if (verifiedHive(after.level, after.levelGuard)) sample.title = L"The Hive";
                 output = std::move(sample);
                 return true;
             }
@@ -219,12 +221,12 @@ namespace tablist
         return false;
     }
 
-    template<class Eligible>
-    bool Snapshot(const Settings& settings, List& output, Eligible eligible)
+    template<class Eligible, class VerifiedHive>
+    bool Snapshot(uintptr_t client, const Settings& settings, List& output, Eligible eligible, VerifiedHive verifiedHive)
     {
-        const auto client = screens::client.load();
         return StableSnapshot(client, output,
             [&](const Source& source, List& list) { return source.Copy(settings, list); },
-            [&] { return eligible() && client == screens::client.load(); });
+            [&] { return eligible() && client == screens::client.load(); },
+            [&](uintptr_t level, uintptr_t guard) { return settings.title && verifiedHive(level, guard); });
     }
 }

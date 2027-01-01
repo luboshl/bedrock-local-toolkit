@@ -803,6 +803,30 @@ namespace
             list.players[0].name == L"You" && list.players[1].face[0] == 0xFF332211 &&
             list.players[1].face[1] == 0xFFEFCDAB && !list.players[0].face[0],
             "the list uses UUID identity and actual head and hat colors, with no synthetic fallback");
+        {
+            const auto prior = screens::client.exchange(client);
+            tablist::Settings settings;
+            settings.enabled = true;
+            int calls = 0;
+            bool verified = true;
+            const auto sample = [&] {
+                return tablist::Snapshot(client, settings, list, [] { return true; },
+                    [&](uintptr_t current, uintptr_t lifetime) {
+                        ++calls;
+                        return verified && current == level && lifetime == guard;
+                    });
+            };
+            Check(sample() && calls == 1 && list.title == L"The Hive", "verified Hive replaces a map title");
+            verified = false;
+            Check(sample() && calls == 2 && list.title == L"Test", "loss of proof restores the native title");
+            string(data+0x2B0, "");
+            Check(sample() && list.title.empty(), "unknown server with an empty title remains untitled");
+            verified = true;
+            Check(sample() && list.title == L"The Hive", "a verified session can have an empty level title");
+            settings.title = false;
+            Check(sample() && calls == 4 && list.title.empty(), "a hidden title skips the identity check");
+            screens::client.store(prior);
+        }
         put(mapGuard, BYTE(0));
         Check(!source.Open(client), "expired social list cannot be displayed");
         put(mapGuard, BYTE(1));
@@ -876,7 +900,7 @@ namespace
                     const bool copied = view.Copy({}, rows);
                     inject(copies, true);
                     return copied;
-                }, valid);
+                }, valid, [](uintptr_t, uintptr_t) { return false; });
             }, [&](const tablist::List&) {
                 Check(published() == prior, "the previous frame stays published until the new one is ready");
                 ++renders;

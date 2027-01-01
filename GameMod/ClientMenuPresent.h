@@ -391,7 +391,7 @@ namespace clientmenu
                 // the last committed artwork, never a pending opening or
                 // closing sample that the worker might discard on focus loss.
                 const auto scene = active.bitmap || allowHeld ? BackgroundFrame(active.bitmap != nullptr) : MenuFrame{};
-                return notice || (scene.bitmap && scene.bitmap->HasBlur()) ? draw(scene) : S_OK;
+                return notice || (scene.bitmap && (scene.bitmap->HasBlur() || scene.bitmap->preview)) ? draw(scene) : S_OK;
             }
 
             void SetPassive(const std::shared_ptr<const MenuPixels>& image, float opacity = 0)
@@ -690,7 +690,8 @@ namespace clientmenu
                         // A held menu and startup banner can share one game
                         // presentation. Neither path draws the sharp menu into
                         // the game buffer, even during activation or suspension.
-                        if (menuFrame.bitmap || tabHold || notice || !foregroundFrame || presentedMenu.HasPassive())
+                        auto fps = foregroundFrame ? fpscounter::background.Read(gameWindow) : fpscounter::Background{};
+                        if (menuFrame.bitmap || tabHold || fps.alpha || notice || !foregroundFrame || presentedMenu.HasPassive())
                         {
                             const bool allowHeld = !menuFrame.bitmap && gameWindow == window.load() &&
                                 IsWindowVisible(gameWindow) && !IsIconic(gameWindow) && screens::AllowsShortcuts();
@@ -700,7 +701,8 @@ namespace clientmenu
                                 tab = tabDisplay.Read(tabHold);
                                 if (tab && !(GetAsyncKeyState(tab->key) & 0x8000)) tab.reset();
                             }
-                            drawn = presentedMenu.DrawScene(menuFrame, allowHeld, tab || notice,
+                            if (fps.alpha && !(allowHeld || (menuFrame.bitmap && screens::AllowsShortcuts()))) fps = {};
+                            drawn = presentedMenu.DrawScene(menuFrame, allowHeld, tab || notice || fps.alpha,
                                 [&](const MenuFrame& scene)
                                 {
                                     const bool retain = presentedMenu.RetainNotice(notice);
@@ -708,7 +710,7 @@ namespace clientmenu
                                     if (tab) tab = tabDisplay.Read(tabHold);
                                     return painter.Draw(chain3.Get(), candidate.Get(), scene.bitmap, notice,
                                         &progress, scene.opacity, scene.offset.value_or(0), false, &sampledNotice, retain,
-                                        double(GetTickCount64()), tab);
+                                        double(GetTickCount64()), tab, fps);
                                 });
                             if (menuFrame.bitmap) drawResult.store(drawn);
                         }

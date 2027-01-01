@@ -116,7 +116,7 @@ namespace
         float cameraSmoothingStrength = 5.0f;
         bool showNametagWhenHudHidden = true;
         int zoomKey = 'T';
-        int menuKey = '6';
+        int menuKey = '2';
         int sneakKey = 'V';
         int nametagKey = VK_F7;
         int alwaysDayKey = VK_F6;
@@ -434,7 +434,7 @@ namespace
     auto& g_menuPainter = g_menuPainterStorage.value;
     auto& g_menuOverlay = g_menuOverlayStorage.value;
     Motion g_menuVisibility;
-    int g_menuDurationMs = kDefaultMenuDurationMs;
+    int g_menuOpenMs = kDefaultMenuOpenMs, g_menuCloseMs = kDefaultMenuCloseMs;
     std::wstring g_toast;
     double g_toastStart = 0;
     Motion g_toastFade;
@@ -1672,6 +1672,7 @@ namespace
             !readBoolean(L"TabList", L"ShowTitle", tab.title) || !readBoolean(L"TabList", L"ShowCount", tab.count) ||
             !readTabNumber(L"Scale", 50, 200, tab.scale) || !readTabNumber(L"X", 0, 100, tab.x) ||
             !readTabNumber(L"Y", 0, 100, tab.y) || !readTabNumber(L"Opacity", 0, 100, tab.opacity) ||
+            !readTabNumber(L"BlurStrength", 0, kMaxBlur, tab.blur) ||
             !readTabNumber(L"TextSize", 12, 48, tab.text) || !readTabNumber(L"AvatarSize", 12, 64, tab.avatar) ||
             !readTabNumber(L"RowsPerColumn", 1, 8, tab.rows)) return false;
         loaded.autoReq = ReadAutoReqSettings(configPath, decoded);
@@ -1684,10 +1685,17 @@ namespace
         if (!readKey(L"Zoom", loaded.zoomKey) || !readKey(L"Nametag", loaded.nametagKey) ||
             !readKey(L"AlwaysDay", loaded.alwaysDayKey) || !readKey(L"FullBright", loaded.fullBrightKey) ||
             !readKey(L"ClientMenu", loaded.menuKey) || !readKey(L"SafeDetach", loaded.exitKey)) return false;
-        // Older files could bind 6 while relying on the implicit K menu key.
-        if (!readValue(L"Shortcuts", L"ClientMenu", value) &&
-            (loaded.zoomKey == '6' || loaded.nametagKey == '6' || loaded.alwaysDayKey == '6' ||
-                loaded.fullBrightKey == '6' || loaded.exitKey == '6')) loaded.menuKey = 'K';
+        // A missing menu key must not steal an explicitly saved shortcut.
+        if (!readValue(L"Shortcuts", L"ClientMenu", value))
+        {
+            int sneak = 0, roster = 0;
+            if (!readKey(L"ToggleSneak", sneak) || !readKey(L"TabList", roster)) return false;
+            const auto used = [&](int key) {
+                return key == loaded.zoomKey || key == loaded.nametagKey || key == loaded.alwaysDayKey ||
+                    key == loaded.fullBrightKey || key == loaded.exitKey || key == sneak || key == roster;
+            };
+            if (used('2')) loaded.menuKey = used('6') ? 'K' : '6';
+        }
         tab.key = 0; // Choose the new implicit default after all legacy keys.
         if (readValue(L"Shortcuts", L"ToggleSneak", value))
         {
@@ -1708,7 +1716,7 @@ namespace
         }
         else
         {
-            for (const int candidate : {VK_TAB, VK_F4, VK_F5, VK_F9, VK_F11, VK_F12, VK_F13, VK_F14})
+            for (const int candidate : {int('Y'), VK_TAB, VK_F4, VK_F5, VK_F9, VK_F11, VK_F12, VK_F13, VK_F14})
             {
                 tab.key = candidate;
                 if (DistinctShortcuts(loaded)) break;
@@ -5438,7 +5446,7 @@ namespace
         }
     };
 
-    bool g_menuFpsEnabled = true;
+    bool g_menuFpsEnabled = false;
     fpscounter::Position g_menuFpsPosition;
     int g_menuFpsSize = fpscounter::kDefaultFontSize;
     bool g_menuFpsReady = false;
@@ -5546,9 +5554,11 @@ namespace
 
     void LoadMenuSession(const std::wstring& path)
     {
-        // Keep this duration through a reset, suspension or reversal. Only a
-        // fresh opening starts a new pair of timed transitions.
-        g_menuDurationMs = MenuInteger(path, L"AnimationDurationMs", kDefaultMenuDurationMs, 500);
+        // A saved numeric override controls both directions for the entire
+        // session, including reversals, suspension and resetting preferences.
+        const int shared = MenuInteger(path, L"AnimationDurationMs", -1, 500);
+        g_menuOpenMs = shared < 0 ? kDefaultMenuOpenMs : shared;
+        g_menuCloseMs = shared < 0 ? kDefaultMenuCloseMs : shared;
         ReloadMenuBlur(path);
     }
 
@@ -5739,6 +5749,7 @@ namespace
         case TabX: return {L"TabList", L"X", double(config.tabList.x), 0, 100, 1};
         case TabY: return {L"TabList", L"Y", double(config.tabList.y), 0, 100, 1};
         case TabOpacity: return {L"TabList", L"Opacity", double(config.tabList.opacity), 0, 100, 1};
+        case TabBlur: return {L"TabList", L"BlurStrength", double(config.tabList.blur), 0, kMaxBlur, 1};
         case TabText: return {L"TabList", L"TextSize", double(config.tabList.text), 12, 48, 1};
         case TabAvatars: return {L"TabList", L"ShowAvatars", double(config.tabList.avatars), 0, 1, 0};
         case TabAvatar: return {L"TabList", L"AvatarSize", double(config.tabList.avatar), 12, 64, 1};
@@ -6059,7 +6070,7 @@ namespace
         if (release) MoveMenuDrag(*release);
         g_menuDrag.reset();
         const double now = ZoomTimeMs();
-        g_menuVisibility.Animate(1, now, g_menuDurationMs);
+        g_menuVisibility.Animate(1, now, g_menuOpenMs);
         g_pageSlide.Animate(0, now, 150);
         g_menuDirty = true; // Realign with the saved step even on a stationary release.
     }
@@ -6186,7 +6197,7 @@ namespace
         {
             changes.push_back({L"Shortcuts", L"ClientMenu", KeyName(defaults.menuKey)});
             changes.push_back({L"ClientMenu", L"MainColor", ColorLabel(kDefaultMainColor)});
-            changes.push_back({L"ClientMenu", L"AnimationDurationMs", std::to_wstring(kDefaultMenuDurationMs)});
+            changes.push_back({L"ClientMenu", L"AnimationDurationMs", L""});
             for (auto row : {BlurEnabled, BlurStrength, PanelEnabled, PanelStrength, BoxEnabled, BoxStrength})
             {
                 const auto setting = SettingForRow(row);
@@ -6285,12 +6296,14 @@ namespace
                 g_fpsCounter.RequestSettingsPoll();
             }
             break;
-        case MenuAutoReq:
-            if (SaveMenuNumber(AutoReqEnabled, !g_zoomConfig.autoReq.enabled))
-                Toast(g_zoomConfig.autoReq.enabled ? L"Saved / Exact queue unavailable" : L"Module disabled");
+        case MenuAutoReq: case AutoReqEnabled:
+            if (!SaveMenuNumber(AutoReqEnabled, !g_zoomConfig.autoReq.enabled))
+                Toast(L"Could not save Auto RQ settings");
+            else Toast(g_zoomConfig.autoReq.enabled ? L"Auto RQ saved. Exact Hive queue unavailable on this build" :
+                L"Auto RQ disabled");
             return;
         case TabAvatars: case TabTitle: case TabCount:
-        case UseCustomKey: case BlurEnabled: case PanelEnabled: case BoxEnabled: case AutoReqEnabled: case MenuEaseOut: case MenuShowCurrentFov:
+        case UseCustomKey: case BlurEnabled: case PanelEnabled: case BoxEnabled: case MenuEaseOut: case MenuShowCurrentFov:
         case MenuInEnabled: case MenuOutEnabled: case MenuNametagHud: case MenuSmoothing:
             SaveMenuNumber(control, !setting.value); break;
         default:
@@ -6335,7 +6348,7 @@ namespace
 
     void BeginMenuOpening(double now, float opacity = 0)
     {
-        g_menuVisibility = {opacity, 1, now, g_menuDurationMs * (1. - opacity)};
+        g_menuVisibility = {opacity, 1, now, g_menuOpenMs * (1. - opacity)};
         g_menuOpeningPending = opacity < 1;
         menuOpacity.store(g_menuVisibility.from);
     }
@@ -6551,7 +6564,7 @@ namespace
         SetMenuScroll(state.primary.scroll);
         g_menuOpeningPending = false;
         g_menuVisibility = {frame.opacity, frame.opacity};
-        g_menuVisibility.Animate(0, ZoomTimeMs(), g_menuDurationMs);
+        g_menuVisibility.Animate(0, ZoomTimeMs(), g_menuCloseMs);
         return true;
     }
 
@@ -6834,6 +6847,9 @@ namespace
             g_menuFpsPosition = fpsSettings.position;
             if (!StartMenuDrawing(menupresent::window.load())) return;
             BeginMenuOpening(now);
+            if (!g_packApplying.load() && g_packSaveUnconfirmed.exchange(false))
+                Toast(L"Check your selection in Global Resources");
+            else if (g_zoomConfig.autoReq.enabled) Toast(L"Auto RQ unavailable. Exact Hive queue unverified");
             g_displayedPage.reset();
             g_outgoingPage.reset();
             g_pendingNavigation.reset();
@@ -6987,9 +7003,7 @@ namespace
 
         status(MenuTabList, g_tabListReady ? 2 : 3, g_zoomConfig.tabList.enabled);
         view.enabled[MenuPacks] = g_packsEnabled.load();
-        if (g_packSaveUnconfirmed.load()) view.values[MenuPacks] = L"Save unconfirmed";
-        else if (view.enabled[MenuPacks]) view.values[MenuPacks] = L"Use Global Resources";
-        view.values[MenuAutoReq] = g_zoomConfig.autoReq.enabled ? L"Saved on / unavailable" : L"Exact queue unavailable";
+        view.enabled[MenuAutoReq] = g_zoomConfig.autoReq.enabled;
         view.enabled[UseCustomKey] = g_zoomConfig.useCustomKey;
         view.enabled[MenuSneak] = g_sneakEnabled;
         if (!SneakBindingAvailable(binding.key, g_zoomConfig))
@@ -7551,6 +7565,9 @@ namespace
         try
         {
             if (rasterScale != 1) layout = GridLayout(Layout(width, height, view.navigation, g_menuScroll), view);
+            if (view.navigation.page == Page::TabList)
+                menu->preview = tablist::Preview(g_zoomConfig.tabList, g_menuPainter.PixelFont(),
+                    width, height, view.mainColor, layout.panel.X);
             auto geometry = std::make_shared<MenuGeometry>(g_menuSession, width, height, view, std::move(layout),
                 g_homeMotion, offset, !g_menuEditing, offset && previous ? &previous->view : nullptr);
             menu->geometry = std::move(geometry);
@@ -7786,6 +7803,7 @@ namespace
     {
         tablist::List last;
         tablist::Settings previous;
+        unsigned previousColor = kDefaultMainColor;
         std::shared_ptr<const tablist::Frame> frame;
         uint64_t hold = 0;
         ULONGLONG next = 0;
@@ -7843,7 +7861,7 @@ namespace
         bool Due(const tablist::Settings& settings, ULONGLONG now)
         {
             const auto current = menupresent::tabDisplay.Current();
-            if (!current || hold != current || !tablist::Same(settings, previous))
+            if (!current || hold != current || previousColor != g_mainColor || !tablist::Same(settings, previous))
             {
                 Hide();
                 next = 0;
@@ -7851,6 +7869,7 @@ namespace
             if (!current) return false;
             hold = current;
             previous = settings;
+            previousColor = g_mainColor;
             if (now < next) return false;
             next = now + 33;
             return true;
@@ -7873,7 +7892,7 @@ namespace
             Refresh(client.right, client.bottom,
                 [&](tablist::List& data, auto valid) { return tablist::Snapshot(settings, data, valid); },
                 [&](const tablist::List& data) {
-                    return tablist::Paint(data, settings, g_menuPainter.PixelFont(), client.right, client.bottom);
+                    return tablist::Paint(data, settings, g_menuPainter.PixelFont(), client.right, client.bottom, g_mainColor);
                 },
                 [&] { return MenuFocused(game) && held() && !g_menuOpen.load() &&
                     !(GetAsyncKeyState(VK_MENU) & 0x8000) && !menupresent::drawing.load() &&
@@ -8233,7 +8252,7 @@ namespace
             const float currentFov = showHud && g_zoomConfig.showCurrentFov ? ReadCurrentFov() : 0;
             const bool preview = g_menuOpen && !g_menuSuspended && g_menuNavigation.page == Page::Fps;
             g_fpsCounter.Publish(gameWindow, showHud, fpsFrameSourceReady,
-                preview ? .35f : menupresent::presentedMenu.Opacity(), currentFov, g_menuFpsPosition);
+                preview ? .35f : menupresent::presentedMenu.Opacity(), currentFov, g_menuFpsPosition, g_mainColor, preview);
 
             if ((stopWhenRestored || InterlockedCompareExchange(&g_stopRequested, 0, 0)) &&
                 !g_zoom.transitionActive)

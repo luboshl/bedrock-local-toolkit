@@ -57,8 +57,11 @@ namespace zoom::motion
 
     inline double ReleaseDuration(float current, float preset, float minimum, double inMs, double outMs)
     {
-        if (preset <= minimum) return inMs;
-        const double depth = std::clamp((double(preset) - current) / (preset - minimum), 0., 1.);
+        if (preset <= minimum || current >= preset) return inMs;
+        if (current <= minimum) return outMs;
+        // Keep both differences in degrees at the same precision, including
+        // fractional presets and minima at the far ends of the supported range.
+        const double depth = (double(preset) - current) / (double(preset) - minimum);
         return inMs + (outMs - inMs) * depth;
     }
 

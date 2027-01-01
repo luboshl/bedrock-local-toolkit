@@ -331,7 +331,11 @@ namespace packs
                 }
                 const auto dispatched = Access::Dispatch(*this, base, game, manager, reason);
                 if (dispatched != Phase::Resuming) return dispatched;
-                op.began = false;
+                // Resume can enter state 2 synchronously and return to idle
+                // before the next game update. State 3 alone proves nothing.
+                unsigned state{};
+                op.began = Pointer(game + 0x230) == manager &&
+                    nametag::Read(game + 0x2DC, &state, sizeof(state)) && state == 2;
                 op.atlasLoader = 0;
                 op.started = GetTickCount64();
                 reason = "packs-resume-queued";

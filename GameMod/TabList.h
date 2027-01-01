@@ -15,14 +15,14 @@ namespace tablist
     struct Settings
     {
         bool enabled = false, avatars = true, title = true, count = true;
-        int key = VK_TAB;
-        int scale = 100, x = 50, y = 4, opacity = 70, text = 24, avatar = 27, rows = 8;
+        int key = 'Y';
+        int scale = 100, x = 50, y = 4, opacity = 70, blur = 3, text = 24, avatar = 27, rows = 8;
     };
 
     inline bool Same(const Settings& a, const Settings& b)
     {
         return a.enabled == b.enabled && a.key == b.key && a.scale == b.scale && a.x == b.x && a.y == b.y &&
-            a.opacity == b.opacity && a.text == b.text && a.avatar == b.avatar && a.rows == b.rows &&
+            a.blur == b.blur && a.opacity == b.opacity && a.text == b.text && a.avatar == b.avatar && a.rows == b.rows &&
             a.avatars == b.avatars && a.title == b.title && a.count == b.count;
     }
 
@@ -65,6 +65,7 @@ namespace tablist
     {
         UINT width, height, screenWidth, screenHeight;
         int x, y, key;
+        int blur = 0;
         std::vector<BYTE> pixels;
     };
 

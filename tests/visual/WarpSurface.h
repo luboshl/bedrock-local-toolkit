@@ -172,6 +172,9 @@ public:
         , clientmenu::NoticeSample* sample = nullptr, double now = double(GetTickCount64()), bool retainNotice = false
 #ifdef VISUAL_TAB_LIST
         , const std::shared_ptr<const tablist::Frame>& tab = {}
+#ifdef VISUAL_HUD_BLUR
+        , fpscounter::Background fps = {}
+#endif
 #endif
 #endif
 #endif
@@ -189,6 +192,9 @@ public:
             , sample, retainNotice, now
 #ifdef VISUAL_TAB_LIST
             , tab
+#ifdef VISUAL_HUD_BLUR
+            , fps
+#endif
 #endif
 #endif
 #endif

@@ -2,6 +2,7 @@
 
 #include "ClientMenuPainter.h"
 #include "TabListPainter.h"
+#include "HudBlur.h"
 #include <array>
 #include <d2d1_1.h>
 #include <d2d1effects.h>
@@ -30,7 +31,8 @@ namespace clientmenu
     struct MenuPixels
     {
         float blur = 0, panel = 0, rows = 0;
-        bool HasBlur() const { return blur > 0 || panel > 0 || rows > 0; }
+        std::shared_ptr<const tablist::Frame> preview;
+        bool HasBlur() const { return blur > 0 || panel > 0 || rows > 0 || (preview && preview->blur); }
         UINT width;
         UINT height;
         std::vector<BYTE> bgra;
@@ -389,7 +391,8 @@ namespace clientmenu
             const std::shared_ptr<const MenuPixels>& menu, const std::shared_ptr<const NoticePixels>& notice,
             float* drawnProgress = nullptr, float opacity = menuOpacity.load(), float offset = 0,
             bool includeArtwork = true, NoticeSample* sampledNotice = nullptr, bool retainNotice = false,
-            double now = double(GetTickCount64()), const std::shared_ptr<const tablist::Frame>& tab = {})
+            double now = double(GetTickCount64()), const std::shared_ptr<const tablist::Frame>& held = {},
+            fpscounter::Background fps = {})
         {
             if (queue_.Get() != queue && !Initialize(queue)) return E_NOINTERFACE;
             Ptr<ID3D12Resource> buffer;
@@ -417,7 +420,11 @@ namespace clientmenu
             if (!menu) opacity = 0;
             const FrameBlur blur(menu.get(), opacity, notice != nullptr);
             const auto bitmap = notice && notice->outgoing && now < notice->animation.start ? notice->outgoing : notice;
-            if (tab && tab != uploadedTab_.lock())
+            const auto tab = menu ? menu->preview : held;
+            const float tabAlpha = menu ? menu->Alpha(opacity) : 1.f;
+            const bool showTab = tab && tab->screenWidth == size.width && tab->screenHeight == size.height && tabAlpha > 0;
+            const bool showFps = fps.Fits(size.width, size.height);
+            if (showTab && tab != uploadedTab_.lock())
             {
                 const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
                     D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -427,7 +434,11 @@ namespace clientmenu
                 if (FAILED(result)) return result;
                 uploadedTab_ = tab;
             }
-            const bool copyScene = blur.Active() || notice;
+            const bool copyScene = blur.Active() || notice || (showTab && tab->blur) || showFps;
+            constexpr auto deviation = D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION;
+            if ((showTab && tab->blur && FAILED(tabBlur_->SetValue(deviation, tabAlpha * tab->blur))) ||
+                (showFps && FAILED(fpsBlur_->SetValue(deviation, kDefaultPanelBlur * fps.alpha / 255.f))))
+                return E_FAIL;
             if (copyScene || includeArtwork)
                 result = PrepareBitmaps(size, pixelFormat, includeArtwork ? menu : nullptr, blur, bitmap);
             if (FAILED(result)) return result;
@@ -479,18 +490,31 @@ namespace clientmenu
                         }
                     }
                 }
+                // Both HUD masks read the original game frame. All text,
+                // faces and the separate layered FPS popup stay sharp.
+                const auto panelBlur = [&](ID2D1Effect* effect, D2D1_RECT_F bounds)
+                {
+                    canvas_->PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_ALIASED);
+                    canvas_->DrawImage(effect, nullptr, &destination);
+                    canvas_->PopAxisAlignedClip();
+                };
+                if (showFps) panelBlur(fpsBlur_.Get(), D2D1::RectF(float(fps.rect.left), float(fps.rect.top),
+                    float(fps.rect.right), float(fps.rect.bottom)));
+                D2D1_RECT_F tabArea{};
+                if (showTab)
+                {
+                    tabArea = D2D1::RectF(float(tab->x), float(tab->y),
+                        float(tab->x) + tab->width, float(tab->y) + tab->height);
+                    if (tab->blur) panelBlur(tabBlur_.Get(), tabArea);
+                }
                 const float progress = notice ? notice->Progress(now) : 0.f;
                 if (drawnProgress) *drawnProgress = progress;
                 // Sample the original scene through the rounded mask before
                 // compositing either sharp foreground, even at zero menu blur.
                 if (progress > 0) BlurNotice(destination, progress, bitmap->widths);
                 canvas_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-                if (tab && tab->screenWidth == size.width && tab->screenHeight == size.height)
-                {
-                    const auto area = D2D1::RectF(float(tab->x), float(tab->y),
-                        float(tab->x) + tab->width, float(tab->y) + tab->height);
-                    canvas_->DrawBitmap(tabBitmap_.Get(), &area, 1.f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-                }
+                if (showTab)
+                    canvas_->DrawBitmap(tabBitmap_.Get(), &tabArea, tabAlpha, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
                 if (menu && includeArtwork)
                     artwork_.Draw(canvas_.Get(), size, menu.get(), opacity, offset);
                 if (progress > 0)
@@ -524,6 +548,8 @@ namespace clientmenu
             blur_.Reset();
             panelBlur_.Reset();
             rowBlur_.Reset();
+            tabBlur_.Reset();
+            fpsBlur_.Reset();
             noticeBlur_.Reset();
             canvas_.Reset();
             interop_.Reset();
@@ -603,7 +629,7 @@ namespace clientmenu
                 FAILED(factory->CreateDevice(dxgi.Get(), &device2d)) ||
                 FAILED(device2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &canvas_)) ||
                 !CreateBlur(blur_) || !CreateBlur(panelBlur_) || !CreateBlur(rowBlur_) ||
-                !CreateBlur(noticeBlur_) ||
+                !CreateBlur(tabBlur_) || !CreateBlur(fpsBlur_) || !CreateBlur(noticeBlur_) ||
                 FAILED(noticeBlur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, .5f * kNoticeBlur)))
             {
                 Reset();
@@ -634,6 +660,8 @@ namespace clientmenu
                 blur_->SetInput(0, scene_.Get());
                 panelBlur_->SetInput(0, scene_.Get());
                 rowBlur_->SetInput(0, scene_.Get());
+                tabBlur_->SetInput(0, scene_.Get());
+                fpsBlur_->SetInput(0, scene_.Get());
                 noticeBlur_->SetInput(0, scene_.Get());
             }
             const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
@@ -676,7 +704,7 @@ namespace clientmenu
         Ptr<ID3D11On12Device> interop_;
         Ptr<ID2D1DeviceContext> canvas_;
         Ptr<ID2D1Effect> blur_, panelBlur_, rowBlur_;
-        Ptr<ID2D1Effect> noticeBlur_;
+        Ptr<ID2D1Effect> noticeBlur_, tabBlur_, fpsBlur_;
         Ptr<ID2D1Bitmap1> scene_;
         MenuArtwork artwork_;
         Ptr<ID2D1BitmapBrush> startupOpacity_;

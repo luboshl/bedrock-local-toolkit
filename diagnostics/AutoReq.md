@@ -2,7 +2,7 @@
 
 ## Exact-mode requeue
 
-**Live requeue is unavailable on this build.** Home displays this even when the opt-in is saved. The old Game Overview action delegated the destination to Hive. It could not prove an exact variant and depended on a form arriving several seconds after elimination. The module no longer chooses that action.
+**Live requeue is unavailable on this build.** The switch shows the saved opt-in. A notification above the menu explains the limitation. The old Game Overview action delegated the destination to Hive. It could not prove an exact variant and depended on a form arriving several seconds after elimination. The module no longer chooses that action.
 
 The [controller](../GameMod/AutoReq.h) records one canonical destination in the current authenticated match. The [runtime](../GameMod/AutoReqRuntime.h) accepts an independently identified mode or a correlated reply to an exclusive probe. Local final death or elimination starts the delay on receipt, including during play and with no form. Respawn evidence, contradictory observations, a stale match, a busy queue or a lost owner retire the attempt. The first dispatch consumes it before the receiver runs. A separate observation in the next match must confirm the destination.
 

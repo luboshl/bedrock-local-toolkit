@@ -149,25 +149,40 @@ namespace tablist
             }
             uintptr_t node = 0, previous = head;
             if (!Read(head, 0, node)) return false;
+            // Reserve the first slot for the local UUID even when the map
+            // puts it beyond the visible prefix. Skip non-visible names and skins.
             std::array<Id, 64> seen{};
-            list.players.reserve((std::min)(count, size_t(64)));
-            for (size_t i = 0; i < count && i < seen.size(); ++i)
+            list.players.reserve((std::min)(count, seen.size()));
+            list.players.emplace_back();
+            size_t visited = 0;
+            while (visited < count)
             {
                 struct Node { uintptr_t next, prev; Id key; uint64_t actor; Id uuid; } row{};
                 if (node == head || !Read(node, 0, row) || row.prev != previous || row.key == Id{} ||
-                    row.key != row.uuid || std::find(seen.begin(), seen.begin()+i, row.key) != seen.begin()+i)
-                    return false;
-                seen[i] = row.key;
-                auto& player = list.players.emplace_back();
-                player.local = row.key == local;
-                if (!Text(node, 0x38, player.name)) return false;
-                if (settings.avatars && node <= UINTPTR_MAX - 0x20)
-                    Avatar(node + 0x20, player.face); // Leave unsupported or missing skins blank.
+                    row.key != row.uuid) return false;
+                if (visited < seen.size())
+                {
+                    const auto end = seen.begin() + visited;
+                    if (std::find(seen.begin(), end, row.key) != end) return false;
+                    seen[visited] = row.key;
+                }
+                ++visited;
+                const bool self = row.key == local;
+                if (self || list.players.size() < seen.size())
+                {
+                    auto& player = self ? list.players.front() : list.players.emplace_back();
+                    player.local = self;
+                    if (!Text(node, 0x38, player.name)) return false;
+                    if (settings.avatars && node <= UINTPTR_MAX - 0x20)
+                        Avatar(node + 0x20, player.face); // Leave unsupported or missing skins blank.
+                }
                 previous = node;
                 node = row.next;
+                if (list.players.size() == seen.size() && list.players.front().local) break;
             }
             uintptr_t last = 0;
-            if (count > seen.size()) return node != head && Read(node, 8, last) && last == previous;
+            if (!list.players.front().local) return false;
+            if (visited < count) return node != head && Read(node, 8, last) && last == previous;
             return node == head && Read(head, 8, last) && last == previous;
         }
     };

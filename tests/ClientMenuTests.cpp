@@ -19,7 +19,7 @@ void TestMotion()
     MenuPixels menu;
     Check(MenuScale(0) == .85f && OpeningAlpha(0) == 0 && MenuScale(1) == 1 && OpeningAlpha(1) == 1,
         "menu scale and opacity endpoints");
-    for (double duration : {10., 300., 500.})
+    for (double duration : {10., 140., 300., 340., 500.})
     {
         const Motion opening{0, 1, 0, duration}, closing{1, 0, 0, duration};
         for (int ms = 0; ms <= duration; ++ms)
@@ -454,9 +454,9 @@ void TestHudFit(HDC dc)
         return result;
     };
     const auto full = capture(1280, 720, {});
-    Check(std::find(full.fpsPixels.begin(), full.fpsPixels.end(), 0xff00bfffu) != full.fpsPixels.end() &&
-        std::find(full.fovPixels.begin(), full.fovPixels.end(), 0xff00bfffu) == full.fovPixels.end(),
-        "only FPS numbers use the module cyan");
+    Check(std::find(full.fpsPixels.begin(), full.fpsPixels.end(), 0xff00baffu) != full.fpsPixels.end() &&
+        std::find(full.fovPixels.begin(), full.fovPixels.end(), 0xff00baffu) == full.fovPixels.end(),
+        "the FPS counter uses Main Color and leaves FOV white");
     const LONG pairWidth = full.fps.right + margin + 1280 - full.fov.left;
     for (const LONG width : {pairWidth, 540L})
     {
@@ -851,16 +851,16 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 {
                     return pixel(track.X + track.Width * fraction, track.Y + track.Height / 2);
                 };
-                Check(at(.2f) == 0xff00baff && at(.8f) == 0xffa1a1a1 && at(.5f) == 0xffffffff,
-                    "opaque cyan progress, white thumb and grey remaining track");
+                Check(at(.2f) == 0xff00baff && at(.8f) == 0xffa1a1a1 && at(.5f) == 0xff00baff,
+                    "progress and thumb use the same accent with a grey remaining track");
                 const auto& thumb = layout.scrollThumb;
                 Check(pixel(thumb.X + thumb.Width / 2, thumb.Y + thumb.Height / 2) == 0xffffffff &&
                     thumb.Width >= 4 && thumb.X > layout.viewport.GetRight(), "thick white scrollbar in its own gutter");
                 if (width >= 1280)
                 {
                     const float x = track.X + track.Width / 2, y = track.Y + track.Height / 2;
-                    Check(pixel(x + parts.thumb * .41f, y + parts.thumb * .41f) != 0xffffffff &&
-                        pixel(x, y + parts.thumb * .4f) == 0xffffffff, "white slider thumb has a circular edge");
+                    Check(pixel(x + parts.thumb * .41f, y + parts.thumb * .41f) != 0xff00baff &&
+                        pixel(x, y + parts.thumb * .4f) == 0xff00baff, "accent slider thumb has a circular edge");
                     for (const auto& item : layout.items)
                     {
                         if (item.control == Avatar) continue;
@@ -908,7 +908,7 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 Check(painter.Draw(bitmap, layout, view), "draw enabled Nametag switch");
                 bitmap.GetPixel(x, y, &left);
                 bitmap.GetPixel(other, y, &right);
-                Check(left.GetValue() == 0xff00bfff && right.GetValue() == left.GetValue(),
+                Check(left.GetValue() == 0xff00baff && right.GetValue() == left.GetValue(),
                     "solid cyan enabled square");
             }
             if (page == Page::Home)
@@ -921,14 +921,14 @@ void TestSurface(const wchar_t* avatarPath, const wchar_t* fontPath, const wchar
                 const auto& tile = layout.Find(MenuZoom)->rect;
                 Gdiplus::Color square;
                 bitmap.GetPixel(int(tile.GetRight() - tile.Height * .5f), int(tile.Y + tile.Height * .5f), &square);
-                bool cyanTitle = false;
+                bool accentTitle = false;
                 for (int y = int(tile.Y); y < tile.GetBottom(); ++y)
                     for (int x = int(tile.X); x < tile.X + tile.Width / 2; ++x)
                     {
                         const auto pixel = pixels.data() + (size_t(y) * width + x) * 4;
-                        cyanTitle |= pixel[0] == 255 && pixel[1] == 191 && pixel[2] == 0 && pixel[3] == 255;
+                        accentTitle |= pixel[0] == 0 && pixel[1] == 136 && pixel[2] == 255 && pixel[3] == 255;
                     }
-                Check(square.GetValue() == 0xff00bfff && cyanTitle, "module title and square stay cyan with custom Main Color");
+                Check(square.GetValue() == 0xffff8800 && accentTitle, "module title and square match custom Main Color");
                 Check(painter.Draw(bitmap, layout, view), "restore disabled Home bitmap");
             }
             const auto baseline = pixels;

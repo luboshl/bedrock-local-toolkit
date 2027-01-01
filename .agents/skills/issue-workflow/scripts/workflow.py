@@ -13,25 +13,13 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
+sys.dont_write_bytecode = True  # Importing the shared helper must leave main clean.
+from sync_main import REPO, check_origin, fetch_main, git, require, synchronize
+
 MAX_REVIEWS = 5
 MAX_FIXES = 2
 ASSESSMENT_PHASES = {"review", "publishing", "verified", "complete", "dispute"}
-REPO = "luboshl/bedrock-local-toolkit"
-ORIGINS = {prefix + REPO + suffix
-           for prefix in ("https://github.com/", "git@github.com:", "ssh://git@github.com/")
-           for suffix in ("", ".git")}
 VERDICTS = ("ChangesRequested", "Clean", "NeedsDecision", "AwaitingManualVerification")
-
-
-def git(root, *args):
-    return subprocess.run(
-        ["git", "-C", root, *args], check=True, encoding="utf-8", stdout=subprocess.PIPE
-    ).stdout.strip()
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
 
 def parse_args():
@@ -43,7 +31,6 @@ def parse_args():
         command.add_argument("issue", type=int)
         if action == "start":
             command.add_argument("--branch")
-            command.add_argument("--allow-dirty-main", action="store_true")
             command.add_argument("--t3-handoff", action="store_true",
                                  help="Reserve the branch and base before T3 creates the worktree.")
         if action == "resume":
@@ -135,26 +122,11 @@ def next_issue():
         cursor = page["endCursor"]
 
 
-def check_origin(root):
-    for flags in ([], ["--push"]):
-        require(git(root, "remote", "get-url", "--all", *flags, "origin") in ORIGINS,
-                "Unexpected origin. Check fetch and push URLs.")
-
-
 def check_branch(root, branch):
     ref = f"refs/heads/{branch}"
     require(not git(root, "for-each-ref", "--format=%(refname)", ref)
             and not git(root, "ls-remote", "--refs", "origin", ref),
             "Branch already exists. Inspect the existing work instead.")
-
-
-def fetch_main(root):
-    git(root, "fetch", "origin", "--no-tags", "--refmap=",
-        "+refs/heads/main:refs/remotes/origin/main")
-    base = git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
-    require(git(root, "ls-remote", "--refs", "origin", "refs/heads/main")
-            == f"{base}\trefs/heads/main", "Fetched main changed. Retry the fetch.")
-    return base
 
 
 def check_publish(root, path, state, sha):
@@ -172,13 +144,15 @@ def start(root, path, args):
     branch = args.branch or f"feature/issue-{args.issue}"
     require(not path.exists() and not path.is_symlink(), "Issue directory already exists.")
     require(git(root, "check-ignore", "--", str(path)), "Worktree location must be ignored.")
-    dirty = git(root, "status", "--porcelain", "--untracked-files=all")
-    require(not dirty or args.allow_dirty_main, "Main checkout has local changes. Ask the user.")
     require(git(root, "check-ref-format", "--branch", branch) == branch,
             "Use a literal issue branch name.")
-    base = fetch_main(root)
+    sync = synchronize(root)
+    if sync["status"] == "updated":
+        # This process is still running the previous workflow and policy.
+        return dict(issue=args.issue, phase="reload", main_sync=sync)
     check_branch(root, branch)
-    state = dict(issue=args.issue, branch=branch, path=str(path), phase="initializing", base=base,
+    state = dict(issue=args.issue, branch=branch, path=str(path), phase="initializing",
+                 base=sync["base"], main_sync=sync,
                  pr=None, reviews=[], attempts={}, disputes=[])
     if args.t3_handoff:
         # Only T3 can bind the existing conversation to the checkout it creates.
@@ -394,6 +368,9 @@ def main(args):
     if args.action == "start":
         require(not snapshots, "Issue already started. Use resume.")
         state = start(root, path, args)
+        if state["phase"] == "reload":
+            print(json.dumps(state, indent=2))
+            return
         save(history, index, state)
         index += 1
     else:

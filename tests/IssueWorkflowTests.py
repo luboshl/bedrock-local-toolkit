@@ -14,6 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".agents/skills/issue-workflow/scripts"))
 sys.dont_write_bytecode = True
+import sync_main
 import workflow as wf
 
 
@@ -84,6 +85,8 @@ class IssueWorkflowTests(unittest.TestCase):
 
         self.history = self.main / ".git/issue-workflow/42"
         self.origins = {git(self.main, "remote", "get-url", "origin")}
+        self.enterContext(patch.object(sync_main, "ORIGINS", self.origins))
+        self.enterContext(patch.object(sync_main, "SCRIPT", self.main / sync_main.SCRIPT.relative_to(ROOT)))
         self.reviews = {}
         repo = {"full_name": wf.REPO}
         self.pr = dict(number=87, state="open", base=dict(ref="main", sha=self.base, repo=repo),
@@ -104,7 +107,7 @@ class IssueWorkflowTests(unittest.TestCase):
             self.pr["head"]["sha"] = args[1]
         output = io.StringIO()
         with (chdir(self.main), redirect_stdout(output), patch.object(sys, "argv", argv),
-              patch.object(wf, "ORIGINS", self.origins), patch.object(wf, "github", self.github)):
+              patch.object(wf, "github", self.github)):
             if error is not None:
                 with self.assertRaisesRegex((ValueError, OSError, subprocess.CalledProcessError), error):
                     wf.main(wf.parse_args())
@@ -127,35 +130,237 @@ class IssueWorkflowTests(unittest.TestCase):
         return self.workflow("record", str(self.prepare(verdict)))
 
     def test_next_does_not_reserve_or_start_issue(self):
+        commit(self.origin, "updated main")
         output = io.StringIO()
         with (chdir(self.main), redirect_stdout(output), patch.object(sys, "argv", ["workflow.py", "next"]),
-              patch.object(wf, "ORIGINS", self.origins), patch.object(wf, "next_issue", return_value=42)):
+              patch.object(wf, "next_issue", return_value=42)):
             wf.main(wf.parse_args())
         self.assertEqual(json.loads(output.getvalue()), {"issue": 42})
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+        self.assertEqual(git(self.main, "rev-parse", "refs/remotes/origin/main"), self.base)
         self.assertFalse(self.history.exists())
         self.assertFalse(self.issue.exists())
 
-    def test_isolation_and_resume(self):
+    def sync(self):
+        # Exercise the standalone entry point used after cleanup.
+        output = io.StringIO()
+        with chdir(self.main), redirect_stdout(output):
+            sync_main.main()
+        return json.loads(output.getvalue())
+
+    def test_post_cleanup_fast_forward_and_noop(self):
         latest = commit(self.origin, "updated main")
-        user_file = self.main / "local.txt"
-        user_file.write_text("pending", encoding="utf-8")
-        self.workflow("start", error="local changes")
+        git(self.main, "config", "branch.main.mergeOptions", "--squash")
+        git(self.main, "config", "merge.autoStash", "true")
+        ignored = self.main / ".local/notes.md"
+        ignored.parent.mkdir()
+        ignored.write_bytes(b"draft")
+        self.assertEqual(self.sync(), dict(status="updated", before=self.base, base=latest))
+        self.assertEqual(git(self.main, "symbolic-ref", "HEAD"), "refs/heads/main")
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), latest)
+        self.assertEqual(git(self.main, "status", "--porcelain"), "")
+        self.assertEqual(ignored.read_bytes(), b"draft")
+        log = git(self.main, "reflog")
+        self.assertEqual(self.sync(), dict(status="current", before=latest, base=latest))
+        self.assertEqual(git(self.main, "reflog"), log)
+        self.assertFalse(self.history.exists())
+
+    def test_reload_before_reservation_and_resume_pins_original_base(self):
+        latest = commit(self.origin, "updated main")
+        result = self.workflow("start")
+        self.assertEqual(result["phase"], "reload")
+        self.assertEqual(result["main_sync"], dict(status="updated", before=self.base, base=latest))
+        self.assertFalse(self.history.exists())
         self.assertFalse(self.issue.exists())
-        state = self.workflow("start", "--allow-dirty-main", "--branch", "fix/42-test")
-        self.assertEqual(Path(state["path"]), self.issue)
-        self.assertEqual(git(self.issue, "rev-parse", "HEAD"), latest)
-        self.assertEqual(git(self.issue, "branch", "--show-current"), "fix/42-test")
+        self.assertFalse(git(self.main, "branch", "--list", "feature/issue-42"))
+        state = self.workflow("start")
+        self.assert_clean_checkout(state, self.issue, "feature/issue-42", latest)
+        commit(self.origin, "later")
+        git(self.main, "fetch", "origin")
+        self.assertEqual(self.workflow("resume"), state)
+        self.assert_clean_checkout(state, self.issue, "feature/issue-42", latest)
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), latest)
+
+    def test_t3_reload_and_resume(self):
+        latest = commit(self.origin, "updated main")
+        self.assertEqual(self.workflow("start", "--t3-handoff")["phase"], "reload")
+        self.assertFalse(self.history.exists())
+        pending = self.workflow("start", "--t3-handoff")
+        self.assertEqual(pending["phase"], "handoff")
+        self.assertEqual(pending["base"], latest)
+        git(self.main, "worktree", "add", "-b", pending["branch"], str(self.t3),
+            "refs/remotes/origin/main")
+        commit(self.origin, "later")
+        git(self.main, "fetch", "origin")
+        ready = self.workflow("resume", "--worktree", str(self.t3))
+        self.assertEqual(self.workflow("resume"), ready)
+        self.assert_clean_checkout(ready, self.t3, "feature/issue-42", latest)
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), latest)
+
+    def test_independent_local_edits(self):
+        latest = commit(self.origin, "updated main")
+        for kind in ("untracked", "unstaged", "staged"):
+            with self.subTest(kind=kind):
+                path = self.main / ("notes.md" if kind == "untracked" else "file.txt")
+                path.write_bytes(b"local")
+                if kind == "staged":
+                    git(self.main, "add", "file.txt")
+                status = git(self.main, "status", "--porcelain")
+                result = self.sync()
+                self.assertEqual(result["status"], "skipped")
+                self.assertIn(kind, result["reason"].lower())
+                self.assertEqual(result["base"], latest)
+                self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+                self.assertEqual(git(self.main, "status", "--porcelain"), status)
+                self.assertEqual(path.read_bytes(), b"local")
+                if kind == "untracked":
+                    path.unlink()
+
+    def test_ignored_collision_preserves_data_and_allows_issue(self):
+        name = ".local/notes.md"
+        for root, data in ((self.main, b"private"), (self.origin, b"upstream")):
+            (root / ".local").mkdir()
+            (root / name).write_bytes(data)
+        git(self.origin, "add", "-f", name)
+        latest = commit(self.origin, "updated main")
+        state = self.workflow("start")
+        self.assertEqual(state["main_sync"]["status"], "skipped")
+        self.assertEqual((self.main / name).read_bytes(), b"private")
         self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
-        self.assertEqual(git(self.main, "status", "--porcelain"), "?? local.txt")
-        self.assertEqual(user_file.read_text(encoding="utf-8"), "pending")
+        self.assertEqual(git(self.main, "status", "--porcelain"), "")
+        self.assert_clean_checkout(state, self.issue, "feature/issue-42", latest)
+
+    def test_other_branch_and_detached_head(self):
+        latest = commit(self.origin, "updated main")
+        git(self.main, "switch", "-c", "other")
+        self.assertIn("other", self.sync()["reason"])
+        self.assertEqual(git(self.main, "branch", "--show-current"), "other")
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+        git(self.main, "switch", "--detach")
+        state = self.workflow("start")
+        self.assertIn("Detached", state["main_sync"]["reason"])
+        self.assertEqual(git(self.main, "branch", "--show-current"), "")
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+        self.assert_clean_checkout(state, self.issue, "feature/issue-42", latest)
+
+    def test_git_operations(self):
+        commit(self.origin, "updated main")
+        for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START",
+                     "rebase-apply", "rebase-merge", "sequencer"):
+            with self.subTest(marker=name):
+                marker = self.main / ".git" / name
+                directory = name.islower()
+                if directory:
+                    marker.mkdir()
+                else:
+                    marker.write_text(self.base, encoding="ascii")
+                result = self.sync()
+                self.assertEqual(result["status"], "skipped")
+                self.assertIn("operation", result["reason"])
+                self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+                if directory:
+                    marker.rmdir()
+                else:
+                    marker.unlink()
+
+    def test_local_commits_and_divergence(self):
+        local = commit(self.main, "private work")
+        self.assertIn("ahead", self.sync()["reason"])
+        latest = commit(self.origin, "updated main")
+        state = self.workflow("start")
+        self.assertIn("Diverged", state["main_sync"]["reason"])
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), local)
+        self.assertEqual((self.main / "file.txt").read_bytes(), b"private work")
+        self.assert_clean_checkout(state, self.issue, "feature/issue-42", latest)
+
+    def test_rejects_wrong_checkout_and_source(self):
+        commit(self.origin, "updated main")
+        git(self.main, "worktree", "add", "-b", "other", str(self.t3))
+        with chdir(self.t3), self.assertRaisesRegex(ValueError, "main checkout"):
+            sync_main.main()
+        with patch.object(sync_main, "SCRIPT", self.t3 / "sync_main.py"):
+            self.workflow("start", error="main checkout")
+        git(self.main, "remote", "set-url", "origin", "wrong")
+        self.workflow("start", error="Unexpected origin")
+        self.assertFalse(self.history.exists())
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+
+    def test_remote_moves_between_fetch_and_verification(self):
+        original = sync_main.git
+
+        def move_remote(root, *args):
+            if args[0] == "ls-remote":
+                commit(self.origin, "new tip")
+            return original(root, *args)
+
+        with patch.object(sync_main, "git", move_remote):
+            self.workflow("start", "--t3-handoff", error="Fetched main changed")
+        self.assertFalse(self.history.exists())
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+
+    def test_failed_post_update_check_cannot_reserve(self):
+        latest = commit(self.origin, "updated main")
+        original = sync_main.git
+
+        def edit_after_merge(root, *args):
+            result = original(root, *args)
+            if args[0] == "merge":
+                (root / "notes.md").write_bytes(b"new local work")
+            return result
+
+        with patch.object(sync_main, "git", edit_after_merge):
+            self.workflow("start", error="after fast-forward")
+        self.assertFalse(self.history.exists())
+        self.assertFalse(self.issue.exists())
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), latest)
+        self.assertEqual((self.main / "notes.md").read_bytes(), b"new local work")
+
+    def prepare_local_changes(self):
+        tracked = self.main / "file.txt"
+        tracked.write_bytes(b"staged edit")
+        git(self.main, "add", "file.txt")
+        tracked.write_bytes(b"working copy edit")
+        (self.main / "local.txt").write_bytes(b"untracked draft")
+        return commit(self.origin, "updated main")
+
+    def assert_main_preserved(self):
+        self.assertEqual(git(self.main, "branch", "--show-current"), "main")
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+        self.assertEqual(git(self.main, "status", "--porcelain", "--untracked-files=all"),
+                         "MM file.txt\n?? local.txt")
+        self.assertEqual(git(self.main, "show", ":file.txt"), "staged edit")
+        self.assertEqual((self.main / "file.txt").read_bytes(), b"working copy edit")
+        self.assertEqual((self.main / "local.txt").read_bytes(), b"untracked draft")
+
+    def assert_clean_checkout(self, state, path, branch, latest):
+        self.assertEqual(state["phase"], "implement")
+        self.assertEqual(Path(state["path"]), path)
+        self.assertEqual(state["branch"], branch)
+        self.assertEqual(state["base"], latest)
+        self.assertEqual(git(path, "branch", "--show-current"), branch)
+        self.assertEqual(git(path, "rev-parse", "HEAD"), latest)
+        self.assertEqual(git(path, "status", "--porcelain", "--untracked-files=all"), "")
+        self.assertEqual((path / "file.txt").read_bytes(), b"updated main")
+        self.assertFalse((path / "local.txt").exists())
+
+    def test_isolation_and_resume(self):
+        latest = self.prepare_local_changes()
+        state = self.workflow("start", "--branch", "fix/42-test")
+        self.assertEqual(state["main_sync"]["status"], "skipped")
+        self.assert_main_preserved()
+        self.assert_clean_checkout(state, self.issue, "fix/42-test", latest)
         self.workflow("start", error="already started")
         self.assertEqual(self.workflow("resume"), state)
+        self.assert_main_preserved()
+        self.assert_clean_checkout(state, self.issue, "fix/42-test", latest)
         git(self.issue, "switch", "-c", "different")
         self.workflow("resume", error="Unexpected repository or branch")
 
     def test_t3_handoff_and_resume_through_completion(self):
-        latest = commit(self.origin, "updated main")
+        latest = self.prepare_local_changes()
         pending = self.workflow("start", "--t3-handoff")
+        self.assertEqual(pending["main_sync"]["status"], "skipped")
+        self.assert_main_preserved()
         self.assertEqual(pending["phase"], "handoff")
         self.assertEqual(pending["base"], latest)
         self.assertIsNone(pending["path"])
@@ -169,11 +374,10 @@ class IssueWorkflowTests(unittest.TestCase):
         git(self.main, "worktree", "add", "-b", pending["branch"], str(self.t3), latest)
         self.assertEqual(self.workflow("resume"), pending)
         ready = self.workflow("resume", "--worktree", str(self.t3))
-        self.assertEqual(ready["phase"], "implement")
-        self.assertEqual(Path(ready["path"]), self.t3)
+        self.assert_clean_checkout(ready, self.t3, "feature/issue-42", latest)
         self.assertEqual(self.workflow("resume", "--worktree", str(self.t3)), ready)
-        self.assertEqual(git(self.main, "branch", "--show-current"), "main")
-        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
+        self.assertEqual(self.workflow("resume"), ready)
+        self.assert_main_preserved()
         self.assertFalse(self.issue.exists())
         head = commit(self.t3, "implementation")
         self.assertEqual(self.workflow("resume"), ready)
@@ -181,6 +385,7 @@ class IssueWorkflowTests(unittest.TestCase):
         self.workflow("review", "87", head)
         self.publish("Clean")
         self.assertEqual(self.workflow("complete", "87", head)["phase"], "complete")
+        self.assert_main_preserved()
 
     def test_t3_rejects_mismatched_and_dirty_checkouts(self):
         pending = self.workflow("start", "--t3-handoff", "--branch", "fix/42-test")
@@ -220,6 +425,8 @@ class IssueWorkflowTests(unittest.TestCase):
         git(self.main, "remote", "set-url", "origin", str(self.main / "missing"))
         self.origins.add(git(self.main, "remote", "get-url", "origin"))
         self.workflow("start", error="fetch")
+        self.assertFalse(self.history.exists())
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.base)
         self.assertFalse(self.issue.exists())
         self.assertFalse(git(self.main, "branch", "--list", "feature/issue-42"))
 
@@ -332,6 +539,7 @@ class IssueWorkflowTests(unittest.TestCase):
         git(self.main, "tag", "origin/main")
         git(self.main, "config", "remote.origin.fetch", "+refs/heads/topic:refs/remotes/origin/topic")
         latest = commit(self.origin, "updated")
+        self.assertEqual(self.workflow("start")["phase"], "reload")
         self.assertEqual(self.workflow("start")["base"], latest)
         self.assertEqual(git(self.issue, "rev-parse", "HEAD"), latest)
 

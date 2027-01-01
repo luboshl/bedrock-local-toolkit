@@ -35,7 +35,17 @@ Optional live gaps belong in the report. A missing observation alone does not re
 
 ## Resume
 
-Read `python $wf resume <issue>` from the main checkout. Compare its branch, PR, phase, last
+An initial `start` result of `reload` has no reservation to resume. Follow the
+[reload instructions](../SKILL.md#synchronize-before-reservation) for the same issue.
+For an existing reservation, never synchronize main or change its pinned base during
+recovery. Any `main_sync` field in the ledger describes the original start.
+
+Before continuing, [assess local changes](../SKILL.md#local-changes) against the original
+assignment. Recover prior instructions from the conversation and T3 continuation. Keep
+the user's inclusion and exclusion decisions across sessions. Check what is already in
+the issue worktree before assigning any remaining approved edits to an implementer.
+
+Run `python $wf resume <issue>` from the main checkout. Compare its branch, PR, phase, last
 reserved SHA and IDs with Git status, remote head, review submissions, thread replies, CI
 and prior user decisions. Reuse an existing implementer when possible. After a lost session,
 brief a replacement from the reconciled evidence. Preserve local changes and all counters.

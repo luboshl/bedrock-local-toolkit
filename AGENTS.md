@@ -6,11 +6,21 @@ This is a local add-on for Minecraft Bedrock on Windows: a C# launcher and a cus
 
 - [SPECIFICATION.md](SPECIFICATION.md) is the canonical source for supported-build, behavior, and security requirements. Before changing game behavior or a security mechanism, read and follow the relevant sections. If anything is unclear, stop and ask for clarification; do not duplicate or relax requirements without authorization.
 
+## Discussion and requirements
+
+- Keep conclusions from discussions, analysis and exploration in the conversation. Change tracked files only on explicit request. Agreement on a proposal alone does not authorize documentation edits or implementation.
+- Keep working drafts, visualizations and temporary discussion materials in the ignored `.local/` directory at the repository root. Do not create a worktree just for discussion.
+- When the user asks you to open an issue, record the agreed requirements. Keep unselected alternatives and open questions out of the requirements.
+- During implementation, update affected parts of `SPECIFICATION.md`, other documentation and project instructions in the same worktree. Record durable technical findings in `FINDINGS.md`. Verify that the documentation matches the result before finishing the task.
+- Use a separate worktree for a standalone documentation change. Reuse the task's existing worktree when continuing. Keep the main checkout clean unless the user explicitly directs otherwise. Leave existing local changes intact.
+
 ## Technical Changes
 
-- Before starting or resuming work on a GitHub issue, check the working tree. If there are unrelated local changes, describe them to the user and ask how to proceed. Wait for the user's decision before switching branches or editing files. Never overwrite or discard local changes.
-- When implementing a GitHub issue for the first time, run `git fetch origin` after checking the working tree and resolving how to handle any unrelated local changes. If the fetch fails, report the failure and pause before creating the branch or starting implementation. After a successful fetch, create a dedicated branch from the updated `origin/main`. For the [interactive issue workflow](.agents/skills/issue-workflow/SKILL.md), use the verified worktree created by T3 handoff when available, or the main repository's `.worktrees/issue-<number>/` for the Git fallback. Leave the main checkout unchanged. Otherwise use `git switch --create <issue-branch> origin/main`.
-- When resuming work on an issue or addressing pull request feedback, use the existing branch for that issue.
+- Before starting or resuming a GitHub issue, check the main checkout and any existing issue worktree. If there are unrelated local changes, describe them and wait for the user's decision before fetching, switching branches or editing. The only exception concerns changes in main when using [issue-workflow in a separate worktree](.agents/skills/issue-workflow/SKILL.md#local-changes). Leave unrelated or already incorporated changes in main and proceed automatically. Honor prior instructions and ask only about specific related edits whose inclusion is unclear.
+- For a new issue, after the applicable checks above, run `git fetch origin`. If fetching fails, report it and pause before creating a branch or implementing. Create a dedicated branch from the freshly fetched `origin/main`.
+  - In `issue-workflow`, `start` handles the fetch and [local main synchronization](#local-main-synchronization) before reservation. Use the verified T3 worktree or the Git fallback at `.worktrees/issue-<number>/`.
+  - Outside the workflow, use `git worktree add -b <issue-branch> <path> origin/main` by default. Use `git switch --create <issue-branch> origin/main` only if the user explicitly chooses the main checkout. Resolve any uncertainty about preserving local changes with the user before switching. Never overwrite or discard local changes.
+- When resuming an issue or addressing pull request feedback, reuse its existing branch and worktree.
 - Keep all human-readable text in the repository in English, regardless of the language used to communicate with the user. This includes documentation, code comments, notes, tests, and user-facing strings such as logs and errors. Preserve identifiers and other literals whose exact wording is required by an API, file format, or game.
 - Write all GitHub issues and pull requests in English, regardless of the language used to communicate with the user.
 - Before editing, inspect the affected code and relevant sections of the specification and technical findings. Preserve the principles in [FINDINGS.md](FINDINGS.md), especially the distinction between cumulative GameInput state and actual input deltas.
@@ -19,6 +29,14 @@ This is a local add-on for Minecraft Bedrock on Windows: a C# launcher and a cus
 - When updating documentation, remove obsolete or one-off notes; `FINDINGS.md` is not a chronological work log.
 
 For code changes, run the relevant checks; use `.\build.ps1 -Test` for a full build and native tests.
+
+## Local main synchronization
+
+- Both skills use [sync_main.py](.agents/skills/issue-workflow/scripts/sync_main.py) from the trusted primary checkout. Verify its path and both origin URLs. Fetch and verify `refs/remotes/origin/main` against the live branch. Never start work from a stale ref after a failed check.
+- In `issue-workflow`, synchronize only when starting a new issue, before reservation and worktree creation. After a fast-forward, reload the trusted instructions, skills, roles and tools before retrying the same start. Todo selection, standalone review and resume never update local main. Resume keeps the original worktree, branch and base.
+- In `merge-release-and-cleanup`, synchronize last after a confirmed merge, even if release failed or cleanup stopped early. Report synchronization separately. Never repeat a release to retry synchronization.
+- Only fast-forward a clean primary checkout on `main` with no Git operation in progress. Require HEAD to be an ancestor of the verified commit. Leave equal revisions alone. Use `git merge --ff-only --no-squash --no-autostash --no-overwrite-ignore <verified-sha>` and verify branch, HEAD and cleanliness afterwards. Never switch branches, overwrite ignored files, reset, stash, rebase or create a merge commit for synchronization.
+- Report the reason for a safe skip. Local changes (including staged or untracked files), another branch, detached HEAD, Git operations, local commits or divergence leave the checkout intact. A safe skip permits new work from verified `origin/main`.
 
 ## Offline visual verification first
 

@@ -41,8 +41,14 @@ Link the issue and PR in T3 when available.
 
 ## Entry points
 
-- `$issue-workflow` without an issue number automatically selects one issue. Check the
-  working tree per AGENTS.md first. From trusted main run `python $wf next` once.
+For issue starts and resumes, first inspect trusted main with
+`git --no-optional-locks status --short --branch --untracked-files=all`,
+`git worktree list --porcelain` and `git branch -avv`. Check existing reservations under
+`.git/issue-workflow/` for work in progress. For automatic selection, defer judgments about
+local changes until you know the selected issue and its acceptance criteria.
+
+- `$issue-workflow` without an issue number automatically selects one issue.
+  From trusted main run `python $wf next` once.
   It reads [Bedrock Local Toolkit, view 1](https://github.com/users/luboshl/projects/3/views/1)
   through the local GitHub CLI. With the saved filter `status:Todo,"In Progress"`,
   priority is top to bottom. Take the first open `Todo` issue in this repository,
@@ -56,10 +62,10 @@ Link the issue and PR in T3 when available.
 - `$issue-workflow review 136` means **PR**. Read the PR and linked issue. Use the review
   procedure below once, without the issue ledger. Publish only to that PR after rechecking
   base and head. Verify the actual review receipt. No worktree, fixes or automatic retry.
-- `$issue-workflow 135` starts an **issue**. Check status and follow AGENTS.md first. Verify
-  acceptance criteria, existing branches, worktrees and linked PRs. Never duplicate work.
-- `$issue-workflow resume 135` continues that **issue**. Check status in both checkouts where
-  present and follow the [recovery rules](references/escalation-policy.md).
+- `$issue-workflow 135` starts an **issue**. Verify acceptance criteria and check for
+  existing work and linked PRs. Never duplicate work.
+- `$issue-workflow resume 135` continues that **issue**. Reuse its branch and worktree
+  following the [recovery rules](references/escalation-policy.md#resume).
 
 Locate the trusted main checkout on entry and again after a handoff. Use the parent of
 `git rev-parse --path-format=absolute --git-common-dir` and verify it against the main
@@ -69,13 +75,15 @@ Run **every** helper command with that main directory as the shell working direc
 In PowerShell set `$wf = '.agents/skills/issue-workflow/scripts/workflow.py'`.
 Substitute actual arguments. Stop on any failed transition. Keep one orchestrator per issue.
 
-1. For a new issue follow [worktree selection](#worktree-selection). For existing work
-   run `python $wf resume 135` and follow the recorded phase. Use `--allow-dirty-main`
-   only with explicit authorization. Verify the returned root, branch and base. Never
-   dispatch the implementer while the phase is `handoff`.
+1. Assess [local changes](#local-changes) before reservation or continuation. For a new
+   issue follow [worktree selection](#worktree-selection). For existing work run
+   `python $wf resume 135` and follow the recorded phase. Verify the returned root,
+   branch and base. Never dispatch the implementer while the phase is `handoff`.
 2. Give the implementer the verified worktree path, branch, revision, requirements and relevant
-   PR evidence. Have it implement, run local checks including `.\build.ps1 -Test` for code
-   changes, follow the offline-first order below and commit locally. Verify the returned commit,
+   PR evidence. Supply only the approved parts of local edits still missing there.
+   Have it implement the change, update and verify affected documentation and instructions,
+   run local checks including `.\build.ps1 -Test` for code changes, follow the offline-first
+   order below and commit locally. Verify the returned commit,
    diff, scope, worktree status and evidence. After live checks, confirm that the implementer
    reported whether Minecraft exited. Stop here for local-only work. Apply the CI checks
    below before pushing that exact commit and before creating or updating the PR.
@@ -93,6 +101,56 @@ Substitute actual arguments. Stop on any failed transition. Keep one orchestrato
    findings, build, automated tests, CI and live results separately. Preserve the worktree
    until after manual merge and verification that no local work would be lost.
 
+## Local changes
+
+The orchestrator decides which changes relate to the assignment. The helper neither
+classifies nor copies them. Preserve main's files, index, HEAD and branch except for
+the [clean fast-forward at start](#synchronize-before-reservation). Never
+stash, reset, clean up or commit in main. If the user wants to prepare main themselves,
+wait for them before reserving work, creating a worktree or continuing.
+
+1. Read the issue and prior user instructions. Inspect staged changes with
+   `git diff --cached`, unstaged changes with `git diff` and new files listed by
+   `git ls-files --others --exclude-standard`. Compare individual edits and untracked
+   content with the requirements. A matching path alone proves nothing. One section of
+   `SPECIFICATION.md` can concern this issue while another belongs to a different task.
+2. For a new issue with potentially related edits, verify the fetch and push URLs,
+   fetch `origin/main` and compare against that revision before asking. Stop on fetch
+   failure. The helper still fetches and pins the exact base at `start`. On resume,
+   check status in both checkouts where present. Compare with the recorded base,
+   existing issue commits, index and working files.
+3. If an edit is unrelated or its content is already present in the base or issue,
+   leave it in main and proceed without asking. Honor earlier inclusion or exclusion decisions.
+   Only if the scope of a related edit remains unclear, describe the specific parts and
+   ask whether to include them. Wait before `start` or further work on the issue.
+4. Recheck against the verified worktree before implementation and after interruptions.
+   During implementation, apply each approved part only if it is still missing there.
+   Preserve other edits even within the same file. Never copy a mixed file wholesale.
+   If new changes fall outside the decision, assess them separately. Verify the resulting
+   diff against the approved scope and confirm the original changes remain in main.
+
+## Synchronize before reservation
+
+Only a new issue's `start` calls the shared [sync_main.py](scripts/sync_main.py)
+from trusted main. It checks the primary path and both origin URLs, fetches
+`refs/remotes/origin/main` and verifies the SHA against the live branch. It follows
+the [project synchronization rules](../../../AGENTS.md#local-main-synchronization).
+Never synchronize for `next`, standalone review or `resume`. Resume keeps the original
+branch, worktree and recorded base even if origin has advanced.
+
+For **both** start commands below, inspect `main_sync` and the phase before proceeding.
+
+- If `phase` is `reload`, the clean primary `main` advanced. Nothing was reserved or
+  created. Reload AGENTS.md, the specification, findings, skills, references, roles
+  and helper scripts from updated trusted main. Recheck the assignment and local
+  decisions under those instructions. Retry the same issue's start in a fresh process
+  without selecting another Todo. Never hand off or delegate from a `reload` result.
+- On `current` or `skipped`, use the verified fetched SHA in `base` for the worktree.
+  Report the skip reason. Leave the primary checkout alone. A safe skip does not
+  block Git or T3. Never substitute local HEAD for the fetched base.
+- On a failed fetch, source check or post-update verification, stop without reserving
+  or creating a worktree. Report the failure and preserve the checkout for inspection.
+
 ## Worktree selection
 
 For a **new issue** discover `t3_worktree_status` and `t3_worktree_handoff` at runtime.
@@ -102,7 +160,8 @@ reconciliation. Never use a handoff for a standalone review or an existing check
 
 - **Git fallback.** If the tools are absent (including plain Codex sessions) or the
   thread already has a worktree, run `python $wf start 135 --branch feature/135-short-description`.
-  This creates `.worktrees/issue-135/`. Use the returned path for the implementer and
+  Require phase `implement` after synchronization. This creates `.worktrees/issue-135/`.
+  Use the returned path for the implementer and
   report where the thread remains. Continue at step 2 without requiring a manual switch.
 - **T3 with an unattached thread.** Run
   `python $wf start 135 --branch feature/135-short-description --t3-handoff`.
@@ -112,11 +171,14 @@ reconciliation. Never use a handoff for a standalone review or an existing check
   `startFromOrigin: true`, `runSetupScript: false` and a nonempty `continuationPrompt`.
   Keep the same orchestrator thread. Include the actual issue, trusted main path,
   branch, base SHA and all user constraints (especially local-only limits) in the prompt.
+  Carry forward decisions on specific local edits, including exclusions and any work
+  already incorporated. Describe scope without embedding private files or diffs.
   Use the following continuation, substituting those values before sending it.
 
   > Continue `$issue-workflow resume 135` from the trusted skill at `<main>`. The pending
-  > T3 handoff is for `<branch>` at `<base SHA>`. Preserve `<user constraints>`. Check
-  > `t3_worktree_status` and complete the handoff from the main checkout before step 2.
+  > T3 handoff is for `<branch>` at `<base SHA>`. Preserve `<user constraints>` and
+  > `<local change decisions and progress>`. Check `t3_worktree_status`, reassess local
+  > changes and complete the handoff from the main checkout before step 2.
   > Do not start a new issue or create another worktree.
 
 On continuation, if the handoff receipt is available, require `startedFromOrigin: true`

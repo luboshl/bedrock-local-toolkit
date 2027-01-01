@@ -3494,6 +3494,11 @@ namespace
         packs::Phase Save(const std::wstring& roaming, bool (*cancelled)())
         {
             if (!baseline || cancelled()) return packs::Phase::Refused;
+            // The immutable baseline can predate the native page opening.
+            // Keep the exact pre-write bytes for both backup and cancellation.
+            auto current = std::make_shared<PackBaseline>(*baseline);
+            packs::native::RefreshFormatting(current->selection);
+            baseline = std::move(current);
             written = packs::native::SaveSnapshot(roaming, baseline->path,
                 baseline->selection, std::move(snapshot), cancelled);
             if (cancelled()) return packs::Phase::Refused;
@@ -3577,6 +3582,14 @@ namespace
         catch (...) { return false; }
     }
 
+    void LogPackDecision(const char* reason)
+    {
+        if (g_statusLogPath.empty()) return;
+        char line[120]{};
+        const int length = sprintf_s(line, "event=%s time_ms=%llu\r\n", reason, GetTickCount64());
+        if (length > 0) g_diagnosticWriter.Submit(g_statusLogPath.c_str(), line, size_t(length));
+    }
+
     // Only the settings poller scans manifests and opens selection files.
     void PollNativePacks()
     {
@@ -3589,10 +3602,13 @@ namespace
             {
                 const auto next = g_packChange.Save(packs::Roaming(), [] { return g_packChange.Cancelled(); });
                 if (next == Phase::Written) g_packSaveUnconfirmed.store(false);
+                LogPackDecision(next == Phase::Written ? "packs-selection-written" : "packs-save-cancelled");
                 g_packRequest.phase.store(next);
                 return;
             }
-            catch (...) {}
+            catch (const packs::ScanError&) { LogPackDecision("packs-selection-mismatch"); }
+            catch (const packs::TextureError&) { LogPackDecision("packs-texture-rejected"); }
+            catch (...) { LogPackDecision("packs-save-failed"); }
             g_packRequest.phase.store(Phase::Refused);
             return;
         }
@@ -3698,12 +3714,7 @@ namespace
         const auto next = valid ? g_packRuntime.Advance(request, g_gameModuleBase, game,
             now - context.saving, gameplay, reason) : (phase == Phase::Resuming ? Phase::TimedOut : Phase::Refused);
         if (next == phase) return;
-        if (!g_statusLogPath.empty())
-        {
-            char line[120]{};
-            const int length = sprintf_s(line, "event=%s time_ms=%llu\r\n", reason, GetTickCount64());
-            g_diagnosticWriter.Submit(g_statusLogPath.c_str(), line, size_t(length));
-        }
+        LogPackDecision(reason);
         request.phase.store(next);
         g_fpsCounter.RequestSettingsPoll();
     }

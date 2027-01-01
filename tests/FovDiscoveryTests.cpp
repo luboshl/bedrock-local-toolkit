@@ -3452,6 +3452,31 @@ namespace
 
     void TestDeferredPackChecks()
     {
+        constexpr size_t count = std::size(packs::profile::stages);
+        struct Suspension
+        {
+            size_t lostAt, unexpectedAt, calls = 0, resumes = 0;
+            bool Verified() const { return calls != lostAt; }
+            bool Suspend(uintptr_t method)
+            {
+                Check(calls < count && packs::profile::stages[calls].method == method,
+                    "suspend in the exact profiled order");
+                return calls++ != unexpectedAt;
+            }
+            bool Resume() { ++resumes; return true; }
+        };
+        for (size_t i = 0; i <= count; ++i)
+        {
+            packs::Runtime runtime;
+            const char* reason{};
+            Suspension lost{i, count};
+            Check(!runtime.SuspendAndResume(lost, reason) && lost.calls == i && !lost.resumes,
+                "loss of the owner before any stage or resume stops all native work");
+            Suspension checked{count + 1, i};
+            Check(runtime.SuspendAndResume(checked, reason) == (i == count) &&
+                checked.calls == (i < count ? i + 1 : count) && checked.resumes == (i == count ? 1u : 0u),
+                "only a complete suspension authorizes exactly one graphics resume");
+        }
         struct Steps
         {
             int mismatch;
@@ -3680,10 +3705,10 @@ namespace
         {
             static bool Matches(uintptr_t base) { return base == 0x140000000; }
             static bool Excluded(uintptr_t, uintptr_t) { return excluded; }
-            static Phase Dispatch(packs::Runtime&, uintptr_t, uintptr_t game, uintptr_t, const char*&)
+            static Phase Dispatch(packs::Runtime&, uintptr_t, const packs::Request& op, const char*&)
             {
                 ++dispatches;
-                if (immediate) *reinterpret_cast<BYTE*>(game + 0x2DC) = 2;
+                if (immediate) *reinterpret_cast<BYTE*>(op.game + 0x2DC) = 2;
                 return Phase::Resuming;
             }
         };
@@ -4025,6 +4050,39 @@ namespace
             "a newly selected pack can be turned off");
         const Snapshot disable{{{baseKey}}, {}};
         Check(refuses(active, enable, firstOptions), "a stale previous model cannot drive another save");
+        {
+            const auto pretty = std::string("\n[\n\t\n\t{\n\t\t\"pack_id\" : \"472a174c-d441-42b9-bc4b-ad367a0a23db\",") +
+                "\n\t\t\"version\" : [ 1, 0, 0 ]\n\t}\n]\n";
+            auto prior = std::make_shared<PackBaseline>();
+            prior->path = firstOptions;
+            prior->selection = active;
+            const auto overwrite = [&](const std::string& bytes) { std::ofstream(selectionFile, std::ios::binary) << bytes; };
+            const auto refuse = [&](std::string bytes) {
+                overwrite(bytes);
+                auto copy = active;
+                bool refused = false;
+                try { RefreshFormatting(copy); }
+                catch (const packs::ScanError&) { refused = true; }
+                Check(refused && copy.original == selectedBytes && packs::ReadFileBytes(active.file) == bytes,
+                    "never adopt changed selection tokens");
+            };
+            refuse("[]");
+            refuse(pretty.substr(0, pretty.find('}')) + ",\"extra\":1}]");
+            Check(SelectionTokens(R"(["a\" b"])") != SelectionTokens(R"(["a\"b"])"),
+                "spaces in quoted metadata survive normalization even after escaped quotes");
+            overwrite(pretty);
+            NativePackChange edit;
+            edit.baseline = prior;
+            edit.snapshot = disable;
+            Check(edit.Save(root.wstring(), never) == packs::Phase::Written &&
+                edit.written.bytes == "[]" && prior->selection.original == selectedBytes &&
+                edit.baseline->selection.original == pretty && packs::ReadFileBytes(backupFile) == pretty,
+                "deactivation after native reformatting preserves the exact pre-write backup");
+            edit.committed = false;
+            edit.Retire();
+            Check(packs::ReadFileBytes(active.file) == pretty, "a cancelled write restores the reformatted generation");
+            overwrite(selectedBytes);
+        }
         auto cleared = SaveSnapshot(root.wstring(), firstOptions, active, disable, never);
         Check(cleared.bytes == "[]" && packs::ReadFileBytes(active.file + L".blt.bak") == selectedBytes &&
             packs::Restore(active, cleared), "selection backup and checked restoration");

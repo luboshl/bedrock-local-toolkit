@@ -26,10 +26,11 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
     modes.add_parser("next", help="Read the first Todo issue in Bedrock Local Toolkit view 1.")
-    for action in ("start", "resume", "check-publish", "review", "prepare", "record", "fix", "complete"):
+    for action in ("start", "inspect", "resume", "check-publish", "review", "prepare", "record", "fix", "complete"):
         command = modes.add_parser(action)
-        command.add_argument("issue", type=int)
+        command.add_argument("task", help="Positive issue number or chat-<slug>.")
         if action == "start":
+            command.add_argument("--brief", help="Short sanitized chat assignment.")
             command.add_argument("--branch")
             command.add_argument("--t3-handoff", action="store_true",
                                  help="Reserve the branch and base before T3 creates the worktree.")
@@ -141,7 +142,13 @@ def check_publish(root, path, state, sha):
 
 
 def start(root, path, args):
-    branch = args.branch or f"feature/issue-{args.issue}"
+    if args.issue is None:
+        brief = (args.brief or "").strip()
+        require(brief and len(brief) <= 500 and brief.isprintable(),
+                "Provide a single-line chat brief of up to 500 characters.")
+    else:
+        require(args.brief is None, "Only chat tasks accept a brief.")
+    branch = args.branch or f"feature/{path.name}"
     require(not path.exists() and not path.is_symlink(), "Issue directory already exists.")
     require(git(root, "check-ignore", "--", str(path)), "Worktree location must be ignored.")
     require(git(root, "check-ref-format", "--branch", branch) == branch,
@@ -149,11 +156,13 @@ def start(root, path, args):
     sync = synchronize(root)
     if sync["status"] == "updated":
         # This process is still running the previous workflow and policy.
-        return dict(issue=args.issue, phase="reload", main_sync=sync)
+        return dict(task=args.task, issue=args.issue, phase="reload", main_sync=sync)
     check_branch(root, branch)
-    state = dict(issue=args.issue, branch=branch, path=str(path), phase="initializing",
+    state = dict(task=args.task, issue=args.issue, branch=branch, path=str(path), phase="initializing",
                  base=sync["base"], main_sync=sync,
                  pr=None, reviews=[], attempts={}, disputes=[])
+    if args.issue is None:
+        state["brief"] = brief
     if args.t3_handoff:
         # Only T3 can bind the existing conversation to the checkout it creates.
         state.update(t3=True, phase="handoff", path=None)
@@ -354,10 +363,14 @@ def main(args):
         check_origin(root)
         print(json.dumps({"issue": next_issue()}))
         return
-    require(args.issue > 0, "Expected a positive issue number.")
-    path = root / ".worktrees" / f"issue-{args.issue}"
+    require(len(args.task) <= 64 and re.fullmatch(r"[1-9][0-9]*|chat-[a-z0-9]+(?:-[a-z0-9]+)*", args.task),
+            "Expected a positive issue number or chat-<slug> (64 characters maximum).")
+    args.issue = int(args.task) if args.task.isdecimal() else None
+    name = f"issue-{args.issue}" if args.issue else args.task
+    path = root / ".worktrees" / name
     require(path.resolve() == path, "Unexpected worktree redirection.")
-    history = common / "issue-workflow" / str(args.issue)
+    history = common / "issue-workflow" / args.task
+    require(history.resolve() == history, "Unexpected history redirection.")
     # Append one exclusive snapshot per transition. Concurrent writers cannot both
     # reserve the same turn. An incomplete snapshot stops recovery for inspection.
     snapshots = sorted(history.glob("*.json"))
@@ -366,7 +379,7 @@ def main(args):
     index = len(snapshots) + 1
     check_origin(root)
     if args.action == "start":
-        require(not snapshots, "Issue already started. Use resume.")
+        require(not snapshots, "Task already started. Use resume.")
         state = start(root, path, args)
         if state["phase"] == "reload":
             print(json.dumps(state, indent=2))
@@ -376,8 +389,19 @@ def main(args):
     else:
         require(snapshots, "Missing local history. Reconcile GitHub and Git before continuing.")
         state = json.loads(snapshots[-1].read_text(encoding="utf-8"))
-        require(state["issue"] == args.issue and "base" in state,
+        # Legacy numeric snapshots identify the task by issue alone.
+        require(state.get("task", str(state["issue"])) == args.task
+                and state["issue"] == args.issue and "base" in state
+                and (args.issue or state.get("brief")),
                 "Issue workspace or ledger version mismatch. Reconcile manually.")
+
+    if args.action == "inspect":
+        # Recovery after merge must work even when cleanup removed the checkout.
+        if state["phase"] == "complete":
+            review = state["reviews"][-1]
+            verify_submission(state, review, review["id"])
+        print(json.dumps(state, indent=2))
+        return
 
     reported = args.worktree if args.action == "resume" else None
     if state.get("t3"):

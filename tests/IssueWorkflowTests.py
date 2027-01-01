@@ -70,6 +70,8 @@ class ProjectSelectionTests(unittest.TestCase):
 
 
 class IssueWorkflowTests(unittest.TestCase):
+    task = "42"
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -101,7 +103,7 @@ class IssueWorkflowTests(unittest.TestCase):
         return self.reviews[int(suffix.split("/")[-1])]
 
     def workflow(self, action, *args, error=None):
-        argv = ["workflow.py", action, "42", *args]
+        argv = ["workflow.py", action, self.task, *args]
         if action == "review":
             argv += ["--publisher", "123"]
             self.pr["head"]["sha"] = args[1]
@@ -128,6 +130,78 @@ class IssueWorkflowTests(unittest.TestCase):
 
     def publish(self, verdict="ChangesRequested"):
         return self.workflow("record", str(self.prepare(verdict)))
+
+    def use_chat(self):
+        self.task = "chat-settings-filter"
+        self.history = self.history.parent / self.task
+        self.issue = self.issue.parent / self.task
+        self.pr["head"]["ref"] = "feature/" + self.task
+
+    def test_chat_identity_and_brief(self):
+        self.workflow("start", "--brief", "Wrong assignment", error="Only chat")
+        for task in ("0", "01", "../42", "chat-", "chat-../x", "chat-a\\b", "chat-x.",
+                     "chat-UPPER", "chat-a--b", "chat-a-", "chat-ü", "chat-" + "a" * 60):
+            with self.subTest(task=task):
+                self.task = task
+                self.workflow("start", error="positive issue")
+                self.workflow("inspect", error="positive issue")
+        self.use_chat()
+        self.workflow("start", error="chat brief")
+        for brief in (" ", "a\nb", "b" * 501):
+            self.workflow("start", "--brief", brief, error="chat brief")
+        self.assertFalse(self.history.parent.exists())
+
+    def test_chat_fix_review_and_post_merge_inspection(self):
+        self.use_chat()
+        with patch.object(wf, "next_issue", side_effect=AssertionError):
+            state = self.workflow("start", "--brief", "Filter settings")
+        self.assertEqual(state["task"], self.task)
+        self.assertIsNone(state["issue"])
+        self.assertEqual(state["brief"], "Filter settings")
+        self.assertEqual(Path(state["path"]), self.issue)
+        self.workflow("start", "--brief", "Other work", error="already started")
+        self.assertEqual(self.workflow("resume"), state)
+        head = commit(self.issue, "filter")
+        self.workflow("check-publish", head)
+        self.workflow("review", "87", head)
+        self.publish()
+        self.workflow("fix", "R001")
+        self.assertEqual(self.workflow("resume")["attempts"], {"R001": 1})
+        head = commit(self.issue, "handle empty filter")
+        self.workflow("review", "87", head)
+        self.publish("Clean")
+        done = self.workflow("complete", "87", head)
+        self.assertEqual(self.workflow("resume"), done)
+        self.pr.update(state="closed", merged=True)
+        git(self.main, "worktree", "remove", str(self.issue))
+        self.assertEqual(self.workflow("inspect"), done)
+        self.reviews[2]["body"] = "edited"
+        self.workflow("inspect", error="authorized submission")
+
+    def test_chat_handoff_preserves_reservation(self):
+        self.use_chat()
+        args = ("--brief", "Filter settings", "--t3-handoff")
+        latest = commit(self.origin, "updated main")
+        self.assertEqual(self.workflow("start", *args)["phase"], "reload")
+        pending = self.workflow("start", *args)
+        self.assertEqual(self.workflow("inspect"), pending)
+        git(self.main, "worktree", "add", "-b", pending["branch"], str(self.t3), latest)
+        ready = self.workflow("resume", "--worktree", str(self.t3))
+        self.assert_clean_checkout(ready, self.t3, "feature/chat-settings-filter", latest)
+        self.assertEqual(self.workflow("resume"), ready)
+        self.assertEqual(ready["brief"], "Filter settings")
+
+    def test_legacy_numeric_history(self):
+        state = self.workflow("start")
+        self.assertEqual(state["issue"], 42)
+        state.pop("task", None)
+        (self.history / "0002.json").write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.workflow("resume"), state)
+        self.workflow("review", "87", self.base)
+        self.publish("AwaitingManualVerification")
+        done = self.workflow("complete", "87", self.base, "--manual-verified")
+        self.assertEqual(done["phase"], "complete")
+        self.assertEqual(self.workflow("inspect")["reviews"][-1]["verdict"], "AwaitingManualVerification")
 
     def test_next_does_not_reserve_or_start_issue(self):
         commit(self.origin, "updated main")

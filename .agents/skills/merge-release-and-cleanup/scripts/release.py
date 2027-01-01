@@ -27,7 +27,10 @@ def next_version(tag):
     return f"{match[1]}.{int(match[2]) + 1}"
 
 
-def run(head=None, dispatch=False):
+def run(head=None, dispatch=False, expected_base=None, expected_merge=None, expected_version=None):
+    pins = (expected_base, expected_merge, expected_version)
+    if any(value is not None for value in pins) and not (head and all(pins)):
+        raise ValueError("Provide the head, base, merge SHA and preview version together.")
     if dispatch and not head:
         raise ValueError("Dispatch requires the merged PR head SHA.")
     if head and not re.fullmatch(r"[0-9a-f]{40}", head):
@@ -35,6 +38,8 @@ def run(head=None, dispatch=False):
 
     latest = query("releases/latest", ".tag_name")
     version = next_version(latest)
+    if expected_version and version != expected_version:
+        raise ValueError("The preview version changed.")
     print(f"Latest release: {latest}. Requested version: {version}.", flush=True)
     if query(f"actions/workflows/{WORKFLOW}", ".state") != "active":
         raise ValueError("Create Release Tag is inactive.")
@@ -46,11 +51,13 @@ def run(head=None, dispatch=False):
         return
     merge = query(
         "commits/main",
-        "select((.parents | length) == 2) | [.sha, .parents[1].sha] | @tsv",
+        "select((.parents | length) == 2) | [.sha, .parents[0].sha, .parents[1].sha] | @tsv",
     ).split()
-    if len(merge) != 2 or merge[1] != head:
+    if len(merge) != 3 or merge[2] != head:
         raise ValueError("The tip of main is not the expected PR merge.")
-    sha = merge[0]
+    sha, base, _ = merge
+    if expected_merge and (sha, base) != (expected_merge, expected_base):
+        raise ValueError("Unexpected merge commit or first parent.")
     print(f"Merge commit: {sha}", flush=True)
     if query(f"compare/{latest}...{sha}", ".status") != "ahead":
         raise ValueError(f"The merge must be newer than release {latest}.")
@@ -65,9 +72,12 @@ def run(head=None, dispatch=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--head", help="Verify the merged PR head against main")
+    parser.add_argument("--expected-base", help="Pre-merge main SHA")
+    parser.add_argument("--expected-merge", help="Confirmed PR merge SHA")
+    parser.add_argument("--expected-version", help="Numeric patch version from preview")
     parser.add_argument("--dispatch", action="store_true", help="Start Create Release Tag")
     args = parser.parse_args()
     try:
-        run(args.head, args.dispatch)
+        run(args.head, args.dispatch, args.expected_base, args.expected_merge, args.expected_version)
     except (ValueError, subprocess.CalledProcessError, OSError) as error:
         sys.exit(str(error))

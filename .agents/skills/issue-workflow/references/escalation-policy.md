@@ -1,6 +1,6 @@
 # Escalation and recovery
 
-The helper records reservations in the main Git directory under `issue-workflow/<issue>/`.
+The helper records reservations in the main Git directory under `issue-workflow/<ID>/`.
 It checks Git and reads public GitHub PR and review metadata. The orchestrator must still
 verify CI, decisions, disclosure safety and review content. Never edit snapshots, mint
 replacement IDs or create another branch to evade limits.
@@ -22,7 +22,7 @@ Only a successful reservation permits the implementer to act. A pure dispute per
 fresh assessment of the same revision after a substantive reply. If accepted, close the
 withdrawn thread. If the objection persists, ask the user. An unchanged implementation,
 a return to an earlier tree, an empty reply or a round without progress stops the loop.
-Never create empty commits. Limit each finding to two fix attempts and the whole issue to
+Never create empty commits. Limit each finding to two fix attempts and the whole task to
 five review reservations. Leave room for verification after a fix.
 
 Immediately pause on CannotFix, conflicting requirements, missing permissions, exhausted
@@ -35,6 +35,11 @@ Optional live gaps belong in the report. A missing observation alone does not re
 
 ## Resume
 
+Use the original issue number or chat ID and the same user limits. For chat tasks
+recover the sanitized brief and check the original conversation for acceptance criteria.
+For [`$ship`](../../ship/SKILL.md#recovery), inspect history and live PR state first.
+Only use the steps below before merge. Return to the ship gate after completion.
+
 An initial `start` result of `reload` has no reservation to resume. Follow the
 [reload instructions](../SKILL.md#synchronize-before-reservation) for the same issue.
 For an existing reservation, never synchronize main or change its pinned base during
@@ -45,7 +50,7 @@ assignment. Recover prior instructions from the conversation and T3 continuation
 the user's inclusion and exclusion decisions across sessions. Check what is already in
 the issue worktree before assigning any remaining approved edits to an implementer.
 
-Run `python $wf resume <issue>` from the main checkout. Compare its branch, PR, phase, last
+Run `python $wf resume <ID>` from the main checkout. Compare its branch, PR, phase, last
 reserved SHA and IDs with Git status, remote head, review submissions, thread replies, CI
 and prior user decisions. Reuse an existing implementer when possible. After a lost session,
 brief a replacement from the reconciled evidence. Preserve local changes and all counters.
@@ -54,7 +59,7 @@ brief a replacement from the reconciled evidence. Preserve local changes and all
   Plain `resume` only reports the pending reservation. Compare T3 status with the reserved
   branch, `git worktree list` and the local and remote refs. If attached to the expected
   checkout, finish [worktree selection](../SKILL.md#worktree-selection) with
-  `resume <issue> --worktree "<absolute path>"`. If T3 is unavailable, the same command
+  `resume <ID> --worktree "<absolute path>"`. If T3 is unavailable, the same command
   can verify an existing checkout after matching its registered path, branch and base.
   If the move definitely never started and both branch and worktree are absent, reuse
   the existing reservation for the T3 call. On ambiguity or mismatch, pause for

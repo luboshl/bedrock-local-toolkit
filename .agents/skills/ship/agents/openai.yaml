@@ -1,0 +1,5 @@
+interface:
+  display_name: "Ship"
+  short_description: "Implement, review, merge, release a patch and clean up"
+policy:
+  allow_implicit_invocation: false

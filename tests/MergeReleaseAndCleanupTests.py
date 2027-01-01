@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 import release
 
 
+BASE = "d" * 40
 HEAD = "a" * 40
 MERGE = "b" * 40
 
@@ -24,7 +25,7 @@ class MergeReleaseAndCleanupTests(unittest.TestCase):
             "releases/latest": "v1.2.3",
             "actions/workflows/create-release-tag.yml": "active",
             "git/matching-refs/tags/v1.2.4": "refs/tags/v1.2.4-pre01\nrefs/tags/v1.2.40",
-            "commits/main": f"{MERGE}\t{HEAD}",
+            "commits/main": f"{MERGE}\t{BASE}\t{HEAD}",
             f"compare/v1.2.3...{MERGE}": "ahead",
         }
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
@@ -56,6 +57,15 @@ class MergeReleaseAndCleanupTests(unittest.TestCase):
         self.dispatch.assert_called_once()
         self.assertIn("/actions/workflows/create-release-tag.yml", self.output.getvalue())
 
+    def test_pinned_dispatch_checks_preview_and_both_parents(self):
+        for base, merge, version in ((HEAD, MERGE, "1.2.4"), (BASE, HEAD, "1.2.4"),
+                                     (BASE, MERGE, "1.2.5"), (BASE, None, "1.2.4")):
+            with self.assertRaises(ValueError):
+                release.run(HEAD, True, base, merge, version)
+        self.dispatch.assert_not_called()
+        release.run(HEAD, True, BASE, MERGE, "1.2.4")
+        self.dispatch.assert_called_once()
+
     def test_requires_full_head(self):
         for head in (None, HEAD[:8]):
             with self.assertRaises(ValueError):
@@ -65,7 +75,7 @@ class MergeReleaseAndCleanupTests(unittest.TestCase):
     def test_unsafe_dispatch_is_rejected(self):
         for path, response in (
             ("commits/main", ""),
-            ("commits/main", f"{MERGE}\t{'c' * 40}"),
+            ("commits/main", f"{MERGE}\t{BASE}\t{'c' * 40}"),
             ("git/matching-refs/tags/v1.2.4", "refs/tags/v1.2.4"),
             ("actions/workflows/create-release-tag.yml", "disabled_manually"),
             (f"compare/v1.2.3...{MERGE}", "identical"),
